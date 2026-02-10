@@ -1391,16 +1391,27 @@ byte *Image_LoadTGA (fshandle_t *fin, int *width, int *height)
 	}
 	else
 	{
-		if (targa_header.image_type!=2 && targa_header.image_type!=10)
+		if (targa_header.image_type!=2 && targa_header.image_type!=3 && targa_header.image_type!=10)
 		{
-			Con_Warning ("Image_LoadTGA: %s is not a type 2 or type 10 targa (%i)\n", loadfilename, targa_header.image_type);
+			Con_Warning ("Image_LoadTGA: %s is not a type 2, 3, or 10 targa (%i)\n", loadfilename, targa_header.image_type);
 			goto invalid;
 		}
 
-		if (targa_header.colormap_type !=0 || (targa_header.pixel_size!=32 && targa_header.pixel_size!=24))
+		if (targa_header.image_type == 3)
 		{
-			Con_Warning ("Image_LoadTGA: %s is not a 24bit or 32bit targa\n", loadfilename);
-			goto invalid;
+			if (targa_header.colormap_type != 0 || targa_header.pixel_size != 8)
+			{
+				Con_Warning ("Image_LoadTGA: %s is not an 8bit grayscale targa\n", loadfilename);
+				goto invalid;
+			}
+		}
+		else
+		{
+			if (targa_header.colormap_type !=0 || (targa_header.pixel_size!=32 && targa_header.pixel_size!=24))
+			{
+				Con_Warning ("Image_LoadTGA: %s is not a 24bit or 32bit targa\n", loadfilename);
+				goto invalid;
+			}
 		}
 	}
 
@@ -1498,6 +1509,26 @@ byte *Image_LoadTGA (fshandle_t *fin, int *width, int *height)
 					*pixbuf++ = alphabyte;
 					break;
 				}
+			}
+		}
+	}
+	else if (targa_header.image_type==3) // Uncompressed grayscale images
+	{
+		for(row=rows-1; row>=0; row--)
+		{
+			realrow = upside_down ? row : rows - 1 - row;
+			pixbuf = targa_rgba + realrow*columns*4;
+
+			for(column=0; column<columns; column++)
+			{
+				byte gray;
+
+				if (!Buf_ReadByte(buf, &gray))
+					goto truncated;
+				*pixbuf++ = gray; // R
+				*pixbuf++ = gray; // G
+				*pixbuf++ = gray; // B
+				*pixbuf++ = 255; // A
 			}
 		}
 	}
