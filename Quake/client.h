@@ -153,6 +153,8 @@ typedef struct dlblock_s
 	dlblock_state_t state;
 	double requesttime;
 	unsigned int requests;	//exclude retransmitted chunks from RTT samples.
+	unsigned int requestseq;	//per-file send order for guarded fast retransmit.
+	unsigned int later_acks;	//distinct later-requested replies received while pending.
 	struct dlblock_s *next;
 } dlblock_t;
 
@@ -246,6 +248,7 @@ typedef struct
 		double	chunkcredit;
 		double	chunkcredit_time;
 		double	chunkloss_time;
+		unsigned int chunkrequestseq;
 		qboolean chunksequence_valid;
 		unsigned int chunksequence;	//reject old-file datagrams after a reliable start marker.
 		dlblock_t *dlblocks;

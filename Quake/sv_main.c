@@ -4065,52 +4065,11 @@ qboolean SV_SendClientDatagram (client_t *client)
 
 	SV_VoiceSendPacket(client, &msg);
 
-	if (client->download.file && client->download.chunked && msg.cursize)
+	if (!(client->download.file && client->download.chunked))
 	{
-		if (NET_SendUnreliableMessage(client->netconnection, &msg) == -1)
-		{
-			/* SV_DropClient uses host_client; keep the coupling explicit here. */
-			host_client = client;
-			SV_DropClient(false);
-			return false;
-		}
-		SZ_Clear(&msg);
+		msg.maxsize = q_min(PACKET_CAPACITY, (int)client->limit_unreliable);
+		(void)Host_AppendDownloadData(client, &msg);
 	}
-
-	if (client->download.file && client->download.chunked)
-	{
-		enum { MAX_CHUNKED_DOWNLOAD_PACKETS = 32 };
-		int dlpackets = 0;
-		int allowance = Host_ChunkDownloadAllowance(client);
-
-		while (client->download.chunkqueue_count && dlpackets < MAX_CHUNKED_DOWNLOAD_PACKETS &&
-			allowance >= DL_CHUNK_PACKET_SIZE)
-		{
-			qboolean appended;
-
-			msg.maxsize = q_min(PACKET_CAPACITY, (int)client->limit_unreliable);
-			msg.maxsize = q_min(msg.maxsize, allowance);
-			msg.cursize = 0;
-			appended = Host_AppendDownloadData(client, &msg);
-			if (!appended)
-				break;
-			allowance -= msg.cursize;
-			client->download.chunkcredit = q_max(0.0, client->download.chunkcredit - msg.cursize);
-			if (msg.cursize &&
-				NET_SendUnreliableMessage(client->netconnection, &msg) == -1)
-			{
-				host_client = client;
-				SV_DropClient(false);
-				return false;
-			}
-			SZ_Clear(&msg);
-			dlpackets++;
-		}
-		return true;
-	}
-
-	msg.maxsize = q_min(PACKET_CAPACITY, (int)client->limit_unreliable);
-	(void)Host_AppendDownloadData(client, &msg);
 
 
 // send the datagram
@@ -4121,6 +4080,75 @@ qboolean SV_SendClientDatagram (client_t *client)
 	}
 
 	return true;
+}
+
+static void SV_SendChunkedDownloads (void)
+{
+	enum { PACKET_CAPACITY = MAX_DATAGRAM + 1000 };
+	byte		buf[PACKET_CAPACITY];
+	sizebuf_t	msg;
+	int			allowances[MAX_SCOREBOARD];
+	int			count = q_min(svs.maxclients, MAX_SCOREBOARD);
+	unsigned int start;
+	qboolean	any_remaining;
+
+	if (count <= 0)
+		return;
+
+	start = svs.download_chunkcursor;
+	if (!Host_DistributeChunkDownloadAllowance(allowances, count))
+		return;
+
+	msg.allowoverflow = false;
+	msg.data = buf;
+
+	/* Interleave packets round-robin across clients so one client's burst does
+	 * not delay another client's chunks in the same tick. */
+	do
+	{
+		int step;
+		any_remaining = false;
+
+		for (step = 0; step < count; step++)
+		{
+			int idx = (int)((start + (unsigned int)step) % (unsigned int)count);
+			client_t *client = &svs.clients[idx];
+			qboolean appended;
+
+			if (allowances[idx] < DL_CHUNK_PACKET_SIZE)
+				continue;
+			if (!client->active || !client->netconnection ||
+				!client->download.file || !client->download.chunked ||
+				!client->download.chunkqueue_count)
+			{
+				allowances[idx] = 0;
+				continue;
+			}
+
+			msg.maxsize = q_min(PACKET_CAPACITY, (int)client->limit_unreliable);
+			msg.maxsize = q_min(msg.maxsize, allowances[idx]);
+			msg.cursize = 0;
+			appended = Host_AppendDownloadData(client, &msg);
+			if (!appended)
+			{
+				allowances[idx] = 0;
+				continue;
+			}
+			allowances[idx] -= msg.cursize;
+			svs.download_chunkcredit = q_max(0.0, svs.download_chunkcredit - msg.cursize);
+			if (msg.cursize &&
+				NET_SendUnreliableMessage(client->netconnection, &msg) == -1)
+			{
+				/* SV_DropClient uses host_client; keep the coupling explicit here. */
+				host_client = client;
+				SV_DropClient(false);
+				allowances[idx] = 0;
+				continue;
+			}
+			if (allowances[idx] >= DL_CHUNK_PACKET_SIZE && client->download.chunkqueue_count)
+				any_remaining = true;
+		}
+	} while (any_remaining);
 }
 
 /*
@@ -4515,6 +4543,7 @@ void SV_SendClientMessages (void)
 		}
 	}
 
+	SV_SendChunkedDownloads ();
 
 // clear muzzle flashes
 	SV_CleanupEnts ();

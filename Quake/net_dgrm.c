@@ -2087,8 +2087,7 @@ int	Datagram_GetMessage (qsocket_t *sock)
 				Con_DPrintf("Got a stale datagram\n");
 				if (NETDIAG_SOCK(sock)) // woods #netgraph
 					NetDiag_Stale ();
-				ret = 0;
-				break;
+				continue;
 			}
 			if (sequence != sock->unreliableReceiveSequence)
 			{

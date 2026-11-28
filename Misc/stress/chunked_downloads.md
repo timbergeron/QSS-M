@@ -1,25 +1,29 @@
 # Chunked download pacing
 
 `sv_downloadrate` limits the server's total chunked download traffic in KiB/s.
-The default is `1024`, shared equally between active chunked downloads. Set it
-in the server configuration, for example `sv_downloadrate 256` for a smaller
-upload allowance. The setting is archived. Zero or negative values remove the
-rate limit; the ceiling of 32 chunks per client per tick still applies. At
-72 Hz that permits `32 × 1029 × 72 = 2,370,816` bytes/s per client (about
-2.3 MiB/s), before transport overhead. Positive values, including fractions
-below one, are clamped to 1–65536 KiB/s.
+The default is `1024`, shared round-robin across clients with queued chunk
+requests. Set it in the server configuration, for example `sv_downloadrate 256`
+for a smaller upload allowance. The setting is archived. Zero or negative values
+remove the rate limit; the ceilings of 64 chunks per client per tick and 256
+chunks per server tick still apply. At the dedicated server's default 20 Hz tick
+rate, 64 chunks per tick allows a single client to sustain the default
+`1024` KiB/s (about 51 chunks per tick including headers) and up to 1,280 KiB/s
+unlimited. Positive values, including fractions below one, are clamped to
+1–65536 KiB/s.
 
 | Cvar | Default | Flags | Description |
 | --- | --- | --- | --- |
-| `sv_downloadrate` | `1024` | Archive | Total chunked download KiB/s, shared between active downloads; <= 0 unlimited; positive values clamp to 1–65536. |
+| `sv_downloadrate` | `1024` | Archive | Total chunked download KiB/s, shared round-robin across active queued downloads; <= 0 unlimited; positive values clamp to 1–65536. |
 
 The accounting includes chunk data and its download message header; network
 transport overhead is additional. It does not limit gameplay, HTTP downloads,
-or the older non-chunked download path. The token bucket retains at most 100 ms
-of credit, bounded between one and 32 chunks, so stalls cannot accumulate a
-large burst. An idle downloader's unused share is not redistributed. Chunked
-traffic does not consult a client's `rate` setting; its limits are the server
-allowance and the download request pacer.
+or the older non-chunked download path. The shared token bucket retains at most
+100 ms of credit, bounded between one and 256 chunks, so stalls cannot
+accumulate a large burst. Because distribution rotates round-robin across
+clients with queued chunks after gameplay datagrams are sent, idle downloaders
+do not hold back active ones and service does not depend on client slot order.
+Chunked traffic does not consult a client's `rate` setting; its limits are the
+server allowance and the download request pacer.
 
 The client starts with eight outstanding requests and grows its window up to
 128, matching the server queue capacity. Loss reduces that window, at most
@@ -35,10 +39,17 @@ simulation (171 versus 360 KiB/s at 100 ms RTT).
 Smoothed RTT, its variation, and minimum RTT persist between files on the same
 connection; each file still starts with a small window.
 
-Requests are paced using elapsed time and measured response latency. Both the
+Requests are paced using elapsed time and measured response latency (floored at
+10 ms once an RTT sample exists, or 50 ms before the first sample). Both the
 receive and send paths service the pacer; frames still determine when it can
-run. Up to 250 ms can accrue per call, capped at 32 requests of credit. Retries
-back off to at most two seconds between attempts.
+run. Up to 250 ms can accrue per call, capped at 32 requests of credit. Timeout
+retries keep a 250 ms minimum delay and back off to at most two seconds between
+attempts. On unreliable downloads with a measured RTT, guarded fast retransmit
+can re-request a missing chunk sooner once at least four later-requested chunks
+have arrived and an RTT plus reorder margin (`25 ms` to `150 ms`) has elapsed;
+repeated losses on the same chunk fall back to the exponential timeout schedule
+so mild server reordering or a permanently dropped chunk cannot cause a resend
+loop.
 These are bounded heuristics, not a guarantee of optimal throughput or latency
 on every connection.
 

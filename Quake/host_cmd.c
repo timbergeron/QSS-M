@@ -13066,8 +13066,6 @@ static void Host_Download_f(void)
 		host_client->download.ackpos = 0;
 		host_client->download.chunkqueue_head = 0;
 		host_client->download.chunkqueue_count = 0;
-		host_client->download.chunkcredit = 0;
-		host_client->download.chunkcredit_time = realtime;
 		
 		fsize = -1;
 		if (!COM_DownloadNameOkay(fname))
@@ -13177,32 +13175,106 @@ static void Host_StartDownload_f(void)
 	else
 		SV_ClientPrintf("no download started\n");
 }
-// Returns the chunk-message bytes this client can send now.
-int Host_ChunkDownloadAllowance(client_t *client)
+// Distributes the server's shared chunked download budget round-robin across
+// clients with queued chunk requests. Returns total chunks assigned this tick.
+int Host_DistributeChunkDownloadAllowance(int *allowances, int maxclients)
 {
 	double rate = sv_downloadrate.value;
-	double burst, elapsed;
-	int i, downloading = 0;
+	int assigned[MAX_SCOREBOARD];
+	int count = q_min(maxclients, MAX_SCOREBOARD);
+	int available_chunks = 0;
+	int total_assigned = 0;
+	int start, last_served = -1;
+	int i;
+	qboolean any_chunked = false, any_queued = false;
+
+	if (!allowances || !svs.clients || count <= 0)
+		return 0;
+
+	memset(allowances, 0, (size_t)count * sizeof(*allowances));
+	memset(assigned, 0, (size_t)count * sizeof(*assigned));
+
+	for (i = 0; i < count; i++)
+	{
+		const client_t *client = &svs.clients[i];
+		if (!client->active || !client->download.file || !client->download.chunked)
+			continue;
+		any_chunked = true;
+		if (client->download.chunkqueue_count)
+			any_queued = true;
+	}
 
 	if (rate <= 0)
 	{
-		client->download.chunkcredit_time = realtime;
-		return 32 * DL_CHUNK_PACKET_SIZE;
+		svs.download_chunkcredit = 0.0;
+		svs.download_chunkcredit_time = realtime;
+		if (!any_queued)
+			return 0;
+		available_chunks = DL_MAX_CHUNK_BURST;
 	}
-	/* Share the configured total fairly, independently of client iteration order. */
-	if (!(rate >= 1))
-		rate = 1;
-	rate = q_min(rate, 65536.0) * 1024;
-	for (i = 0; i < svs.maxclients; i++)
-		if (svs.clients[i].active && svs.clients[i].download.file && svs.clients[i].download.chunked)
-			downloading++;
-	rate /= q_max(1, downloading);
-	/* Up to 100 ms of credit, with an absolute 32-chunk burst ceiling. */
-	burst = CLAMP((double)DL_CHUNK_PACKET_SIZE, rate * 0.1, 32.0 * DL_CHUNK_PACKET_SIZE);
-	elapsed = CLAMP(0.0, realtime - client->download.chunkcredit_time, 0.1);
-	client->download.chunkcredit_time = realtime;
-	client->download.chunkcredit = q_min(burst, client->download.chunkcredit + elapsed * rate);
-	return (int)(client->download.chunkcredit / DL_CHUNK_PACKET_SIZE) * DL_CHUNK_PACKET_SIZE;
+	else
+	{
+		double burst, elapsed;
+
+		if (!(rate >= 1.0))
+			rate = 1.0;
+		rate = q_min(rate, 65536.0) * 1024.0;
+		if (!any_chunked)
+		{
+			svs.download_chunkcredit = 0.0;
+			svs.download_chunkcredit_time = realtime;
+			return 0;
+		}
+		/* Up to 100 ms of shared credit, bounded between one chunk and the
+		 * server-wide per-tick burst ceiling. */
+		burst = CLAMP((double)DL_CHUNK_PACKET_SIZE, rate * 0.1,
+			(double)DL_MAX_CHUNK_BURST * DL_CHUNK_PACKET_SIZE);
+		if (svs.download_chunkcredit_time <= 0.0 || realtime < svs.download_chunkcredit_time)
+			svs.download_chunkcredit_time = realtime;
+		elapsed = CLAMP(0.0, realtime - svs.download_chunkcredit_time, 0.1);
+		svs.download_chunkcredit_time = realtime;
+		svs.download_chunkcredit = q_min(burst, svs.download_chunkcredit + elapsed * rate);
+		if (!any_queued)
+			return 0;
+		available_chunks = (int)(svs.download_chunkcredit / DL_CHUNK_PACKET_SIZE);
+		if (available_chunks <= 0)
+			return 0;
+	}
+
+	start = (int)(svs.download_chunkcursor % (unsigned int)count);
+	while (available_chunks > 0)
+	{
+		qboolean progress = false;
+		int step;
+
+		for (step = 0; step < count && available_chunks > 0; step++)
+		{
+			int idx = (start + step) % count;
+			const client_t *client = &svs.clients[idx];
+
+			if (!client->active || !client->download.file || !client->download.chunked)
+				continue;
+			if ((unsigned int)assigned[idx] >= client->download.chunkqueue_count ||
+				assigned[idx] >= DL_MAX_CHUNK_PACKETS_PER_CLIENT)
+				continue;
+
+			assigned[idx]++;
+			available_chunks--;
+			total_assigned++;
+			last_served = idx;
+			progress = true;
+		}
+		if (!progress)
+			break;
+	}
+
+	if (last_served >= 0)
+		svs.download_chunkcursor = (unsigned int)((last_served + 1) % count);
+
+	for (i = 0; i < count; i++)
+		allowances[i] = assigned[i] * DL_CHUNK_PACKET_SIZE;
+
+	return total_assigned;
 }
 
 static void Host_PopDownloadChunk(client_t *client)

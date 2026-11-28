@@ -163,8 +163,11 @@ static void setup(unsigned int size) {
     assert(!fseek(server.download.file, 19, SEEK_SET));
     realtime = 1; finished = packets = requests_sent = seek_count = 0;
     DL_InitChunkedPacing();
-    server.active = true; server.download.chunkcredit_time = realtime;
-    svs.clients = &server; svs.maxclients = 1; sv_downloadrate.value = 1024;
+    memset(&svs, 0, sizeof(svs));
+    server.active = true;
+    svs.clients = &server; svs.maxclients = 1;
+    svs.download_chunkcredit_time = realtime;
+    sv_downloadrate.value = 1024;
 }
 
 static int queued_requests(sizebuf_t *buf, unsigned int *chunks) {
@@ -291,17 +294,20 @@ static double transfer(int latency_ms, int loss_interval, int server_budget, qbo
     setup(sizeof(expected));
     for (frame = 0; frame < 72 * 180 && !finished; frame++) {
         realtime = 1 + frame / 72.0;
-        int allowance = Host_ChunkDownloadAllowance(&server);
         /* Model requests arriving after one-way delay, then the server tick. */
         while (outhead < outtail && outbound[outhead].due <= frame) {
             unsigned int chunk = outbound[outhead++].chunk;
             if (readycount < capacity) ready[(readyhead + readycount++) % capacity] = chunk;
         }
+        int allowance = 0;
+        server.download.chunkqueue_count = readycount;
+        Host_DistributeChunkDownloadAllowance(&allowance, 1);
+        server.download.chunkqueue_count = 0;
         for (int sent = 0; readycount && sent < server_budget && allowance >= DL_CHUNK_PACKET_SIZE; sent++) {
             unsigned int chunk = ready[readyhead];
             readyhead = (readyhead + 1) % capacity; readycount--; wire_chunks++;
             allowance -= DL_CHUNK_PACKET_SIZE;
-            server.download.chunkcredit = q_max(0.0, server.download.chunkcredit - DL_CHUNK_PACKET_SIZE);
+            svs.download_chunkcredit = q_max(0.0, svs.download_chunkcredit - DL_CHUNK_PACKET_SIZE);
             if (loss_interval && wire_chunks % loss_interval == 0) continue;
             assert(intail < (int)countof(inbound));
             inbound[intail++] = (event_t){frame + delay, chunk};
@@ -336,45 +342,142 @@ static double transfer(int latency_ms, int loss_interval, int server_budget, qbo
 
 static void check_rate_limit(void) {
     setup(1024);
-    client_t *clients = calloc(4, sizeof(*clients)); assert(clients);
-    unsigned int bytes[4] = {0};
+    client_t *clients = calloc(5, sizeof(*clients)); assert(clients);
+    int allowances[5];
+    unsigned int bytes[5] = {0};
+    unsigned int total = 0;
     for (int i = 0; i < 4; i++) {
         clients[i].active = true; clients[i].download.file = server.download.file;
-        clients[i].download.chunked = true; clients[i].download.chunkcredit_time = realtime;
+        clients[i].download.chunked = true;
+        clients[i].download.chunkqueue_count = DL_MAX_CHUNK_QUEUE;
     }
-    svs.clients = clients; svs.maxclients = 4; sv_downloadrate.value = 256;
+    memset(&svs, 0, sizeof(svs));
+    svs.clients = clients; svs.maxclients = 4;
+    svs.download_chunkcredit_time = realtime; sv_downloadrate.value = 256;
     for (int tick = 1; tick <= 1000; tick++) {
         realtime = 1 + tick / 100.0;
+        Host_DistributeChunkDownloadAllowance(allowances, 4);
         for (int i = 0; i < 4; i++) {
-            int allowance = Host_ChunkDownloadAllowance(&clients[i]);
-            assert(allowance >= 0 && allowance <= 32 * DL_CHUNK_PACKET_SIZE);
-            clients[i].download.chunkcredit -= allowance;
-            bytes[i] += allowance;
+            assert(allowances[i] >= 0 && allowances[i] <= DL_MAX_CHUNK_PACKETS_PER_CLIENT * DL_CHUNK_PACKET_SIZE);
+            svs.download_chunkcredit = q_max(0.0, svs.download_chunkcredit - allowances[i]);
+            bytes[i] += (unsigned int)allowances[i];
+            total += (unsigned int)allowances[i];
         }
     }
-    assert(bytes[0] * 4 <= 256 * 1024 * 10);
-    assert(bytes[0] * 4 > 255 * 1024 * 10);
-    for (int i = 1; i < 4; i++) assert(bytes[i] == bytes[0]);
+    assert(total <= 256 * 1024 * 10);
+    assert(total > 255 * 1024 * 10);
+    unsigned int minb = bytes[0], maxb = bytes[0];
+    for (int i = 1; i < 4; i++) {
+        if (bytes[i] < minb) minb = bytes[i];
+        if (bytes[i] > maxb) maxb = bytes[i];
+    }
+    assert(maxb - minb <= DL_CHUNK_PACKET_SIZE);
+
+    /* A 20 Hz dedicated server must sustain the default 1024 KiB/s rate. */
+    memset(&svs, 0, sizeof(svs));
+    svs.clients = clients; svs.maxclients = 1;
+    realtime = 1.0; svs.download_chunkcredit_time = realtime;
+    sv_downloadrate.value = 1024;
+    total = 0;
+    for (int tick = 1; tick <= 200; tick++) {
+        realtime = 1.0 + tick * 0.05;
+        Host_DistributeChunkDownloadAllowance(allowances, 1);
+        assert(allowances[0] >= 50 * DL_CHUNK_PACKET_SIZE && allowances[0] <= DL_MAX_CHUNK_PACKETS_PER_CLIENT * DL_CHUNK_PACKET_SIZE);
+        svs.download_chunkcredit = q_max(0.0, svs.download_chunkcredit - allowances[0]);
+        total += (unsigned int)allowances[0];
+    }
+    assert(total <= 1024 * 1024 * 10);
+    assert(total > 1020 * 1024 * 10);
+
+    /* Idle downloaders (open file, empty queue) must not starve an active client. */
+    memset(&svs, 0, sizeof(svs));
+    svs.clients = clients; svs.maxclients = 4;
+    for (int i = 0; i < 3; i++) clients[i].download.chunkqueue_count = 0;
+    clients[3].download.chunkqueue_count = DL_MAX_CHUNK_QUEUE;
+    realtime = 1.0; svs.download_chunkcredit_time = realtime;
+    sv_downloadrate.value = 1024;
+    total = 0;
+    for (int tick = 1; tick <= 200; tick++) {
+        realtime = 1.0 + tick * 0.05;
+        Host_DistributeChunkDownloadAllowance(allowances, 4);
+        assert(!allowances[0] && !allowances[1] && !allowances[2]);
+        svs.download_chunkcredit = q_max(0.0, svs.download_chunkcredit - allowances[3]);
+        total += (unsigned int)allowances[3];
+    }
+    assert(total <= 1024 * 1024 * 10);
+    assert(total > 1020 * 1024 * 10);
+
+    /* Asymmetric queues are work-conserving and independent of slot order. */
+    memset(&svs, 0, sizeof(svs));
+    svs.clients = clients; svs.maxclients = 4;
+    clients[0].download.chunkqueue_count = 2;
+    clients[1].download.chunkqueue_count = 0;
+    clients[2].download.chunkqueue_count = 0;
+    clients[3].download.chunkqueue_count = DL_MAX_CHUNK_QUEUE;
+    realtime = 1.0; svs.download_chunkcredit_time = realtime;
+    sv_downloadrate.value = 1024;
+    realtime = 1.05;
+    int chunks_assigned = Host_DistributeChunkDownloadAllowance(allowances, 4);
+    assert(chunks_assigned == 50);
+    assert(allowances[0] == 2 * DL_CHUNK_PACKET_SIZE);
+    assert(allowances[3] == 48 * DL_CHUNK_PACKET_SIZE);
+
+    /* Small per-tick credit (~1 chunk/tick) still rotates fairly across all 4 slots. */
+    for (int i = 0; i < 4; i++) {
+        clients[i].download.chunkqueue_count = DL_MAX_CHUNK_QUEUE;
+        bytes[i] = 0;
+    }
+    memset(&svs, 0, sizeof(svs));
+    svs.clients = clients; svs.maxclients = 4;
+    realtime = 1.0; svs.download_chunkcredit_time = realtime;
+    sv_downloadrate.value = 100;
+    for (int tick = 1; tick <= 400; tick++) {
+        realtime = 1.0 + tick / 100.0;
+        Host_DistributeChunkDownloadAllowance(allowances, 4);
+        for (int i = 0; i < 4; i++) {
+            svs.download_chunkcredit = q_max(0.0, svs.download_chunkcredit - allowances[i]);
+            bytes[i] += (unsigned int)allowances[i];
+        }
+    }
+    minb = maxb = bytes[0];
+    for (int i = 1; i < 4; i++) {
+        if (bytes[i] < minb) minb = bytes[i];
+        if (bytes[i] > maxb) maxb = bytes[i];
+    }
+    assert(maxb - minb <= DL_CHUNK_PACKET_SIZE);
+
     /* A long stall cannot accumulate an unbounded burst. */
+    sv_downloadrate.value = 256;
     realtime += 100;
-    assert(Host_ChunkDownloadAllowance(&clients[0]) <= 7 * DL_CHUNK_PACKET_SIZE);
-    /* Changing rates and player counts cannot spend the old larger balance. */
+    assert(Host_DistributeChunkDownloadAllowance(allowances, 4) <= 25);
+    for (int i = 0; i < 4; i++)
+        assert(allowances[i] <= 7 * DL_CHUNK_PACKET_SIZE);
+    /* Changing rates cannot spend the old larger balance. */
     sv_downloadrate.value = 1;
-    assert(Host_ChunkDownloadAllowance(&clients[0]) <= DL_CHUNK_PACKET_SIZE);
+    assert(Host_DistributeChunkDownloadAllowance(allowances, 4) <= 1);
     sv_downloadrate.value = 0;
     realtime += 10;
-    assert(Host_ChunkDownloadAllowance(&clients[0]) == 32 * DL_CHUNK_PACKET_SIZE);
-    assert(clients[0].download.chunkcredit_time == realtime);
+    assert(Host_DistributeChunkDownloadAllowance(allowances, 4) == 4 * DL_MAX_CHUNK_PACKETS_PER_CLIENT);
+    for (int i = 0; i < 4; i++)
+        assert(allowances[i] == DL_MAX_CHUNK_PACKETS_PER_CLIENT * DL_CHUNK_PACKET_SIZE);
+    assert(svs.download_chunkcredit_time == realtime);
+    /* Five unlimited clients still respect the shared per-tick burst ceiling. */
+    clients[4].active = true; clients[4].download.file = server.download.file;
+    clients[4].download.chunked = true;
+    clients[4].download.chunkqueue_count = DL_MAX_CHUNK_QUEUE;
+    svs.maxclients = 5;
     sv_downloadrate.value = -1;
     realtime += 10;
-    assert(Host_ChunkDownloadAllowance(&clients[0]) == 32 * DL_CHUNK_PACKET_SIZE);
-    assert(clients[0].download.chunkcredit_time == realtime);
+    assert(Host_DistributeChunkDownloadAllowance(allowances, 5) == DL_MAX_CHUNK_BURST);
+    assert(svs.download_chunkcredit_time == realtime);
+    svs.maxclients = 4;
     sv_downloadrate.value = 0.5;
-    assert(Host_ChunkDownloadAllowance(&clients[0]) <= DL_CHUNK_PACKET_SIZE);
+    assert(Host_DistributeChunkDownloadAllowance(allowances, 4) <= 1);
     sv_downloadrate.value = NAN;
-    assert(Host_ChunkDownloadAllowance(&clients[0]) <= DL_CHUNK_PACKET_SIZE);
-    free(clients); svs.clients = &server; svs.maxclients = 1;
-    puts("PASS: shared bandwidth cap, equal service, bounded stalls and rate changes");
+    assert(Host_DistributeChunkDownloadAllowance(allowances, 4) <= 1);
+    free(clients);
+    memset(&svs, 0, sizeof(svs)); svs.clients = &server; svs.maxclients = 1;
+    puts("PASS: shared round-robin cap, 20 Hz rate, idle redistribution, bounded stalls and rate changes");
 }
 
 static void check_sequence_marker(void) {
@@ -525,12 +628,101 @@ static void check_rtt_minimum_aging(void) {
     puts("PASS: RTT minimum ages across path/file changes independently of ACK frequency");
 }
 
+static void check_fast_retransmit_and_low_rtt(void) {
+    unsigned int chunks[64];
+    /* A single reordered later reply (e.g. only chunk 4) must NOT trigger fast
+     * retransmit even past fast_delay; four distinct later replies are required. */
+    setup(sizeof(expected));
+    DLC_RequestDownloadChunks();
+    assert(queued_requests(&captured, chunks) == 8);
+    realtime = 1.02;
+    receive_chunk(4, true); /* single later reply + duplicate */
+    assert(cls.download.dlblocks->start == 0 && cls.download.dlblocks->later_acks == 1);
+    realtime = 1.10; /* past fast_delay (~0.045), well below 0.25 s RTO floor */
+    DLC_RequestDownloadChunks();
+    int n = queued_requests(&captured, chunks);
+    for (int i = 0; i < n; i++) assert(chunks[i] != 0);
+    assert(cls.download.dlblocks->start == 0 && cls.download.dlblocks->state == DLB_PENDING &&
+           cls.download.dlblocks->requests == 1);
+
+    /* Three distinct later replies still stay below the 4-reply threshold. */
+    setup(sizeof(expected));
+    DLC_RequestDownloadChunks();
+    assert(queued_requests(&captured, chunks) == 8);
+    realtime = 1.02;
+    receive_chunk(1, false); receive_chunk(2, false); receive_chunk(3, false);
+    assert(cls.download.dlblocks->start == 0 && cls.download.dlblocks->later_acks == 3);
+    realtime = 1.10;
+    DLC_RequestDownloadChunks();
+    n = queued_requests(&captured, chunks);
+    for (int i = 0; i < n; i++) assert(chunks[i] != 0);
+    assert(cls.download.dlblocks->start == 0 && cls.download.dlblocks->requests == 1);
+
+    /* Fresh file: 4 distinct later chunks arrive early -> age guard prevents immediate
+     * resend, then fast retransmit fires well before the 250 ms RTO floor. */
+    setup(sizeof(expected));
+    DLC_RequestDownloadChunks();
+    assert(queued_requests(&captured, chunks) == 8);
+    realtime = 1.02;
+    receive_chunk(1, false); receive_chunk(2, false); receive_chunk(3, false); receive_chunk(4, false);
+    assert(cls.download.dlblocks->start == 0 && cls.download.dlblocks->later_acks == 4);
+    /* Window grew to 12, 4 pending (0, 5, 6, 7). Age guard holds chunk 0 at 0.02 s. */
+    cls.download.chunkcredit = 0; cls.download.chunkcredit_time = realtime;
+    DLC_RequestDownloadChunks();
+    assert(!captured.cursize);
+    assert(cls.download.dlblocks->start == 0 && cls.download.dlblocks->state == DLB_PENDING &&
+           cls.download.dlblocks->requests == 1);
+    realtime = 1.05; /* elapsed 0.05 >= fast_delay (~0.045), well below 0.25 s RTO floor */
+    DLC_RequestDownloadChunks();
+    n = queued_requests(&captured, chunks);
+    assert(n > 0 && chunks[0] == 0);
+    assert(cls.download.dlblocks->start == 0 && cls.download.dlblocks->requests == 2 &&
+           cls.download.dlblocks->later_acks == 0);
+
+    /* Once retries on the same chunk reach the cap, fall back to timeout backoff. */
+    cls.download.dlblocks->requests = 4;
+    cls.download.dlblocks->requesttime = realtime;
+    cls.download.dlblocks->later_acks = 8;
+    realtime = 1.15; /* past fast_delay, well before 2.0 s capped timeout */
+    DLC_RequestDownloadChunks();
+    n = queued_requests(&captured, chunks);
+    for (int i = 0; i < n; i++) assert(chunks[i] != 0);
+    assert(cls.download.dlblocks->state == DLB_PENDING && cls.download.dlblocks->requests == 4);
+
+    /* Reliable fallback never uses fast retransmit. */
+    setup(sizeof(expected));
+    cls.download.chunkreliable = true;
+    cls.download.chunkrtt = 0.02; cls.download.chunkrttvar = 0.01;
+    DLC_RequestDownloadChunks();
+    assert(queued_requests(&cls.message, chunks) == 8);
+    realtime = 1.10;
+    cls.download.dlblocks->later_acks = 8;
+    DLC_RequestDownloadChunks();
+    assert(!cls.message.cursize);
+
+    /* Known low RTT (<50 ms) paces against measured RTT (floored at 10 ms),
+     * while unknown RTT keeps the 50 ms initial pacing floor. */
+    setup(sizeof(expected));
+    cls.download.chunkrtt = 0.01; cls.download.chunkwindow = 16; cls.download.chunkcredit = 0;
+    realtime += 0.01;
+    DLC_RequestDownloadChunks();
+    assert(queued_requests(&captured, chunks) == 16);
+
+    setup(sizeof(expected));
+    cls.download.chunkrtt = 0; cls.download.chunkwindow = 16; cls.download.chunkcredit = 0;
+    realtime += 0.01;
+    DLC_RequestDownloadChunks();
+    assert(queued_requests(&captured, chunks) == 3);
+    puts("PASS: guarded fast retransmit, distinct-reply count, reorder margin, backoff and low-RTT pacing");
+}
+
 int main(void) {
     if (!BEFORE) check_scheduler();
     if (!BEFORE) check_rate_limit();
     if (!BEFORE) check_sequence_marker();
     if (!BEFORE) check_pacing_and_fallback();
     if (!BEFORE) check_rtt_minimum_aging();
+    if (!BEFORE) check_fast_retransmit_and_low_rtt();
     transfer(0, 0, SERVER_BUDGET, false);
     transfer(50, 0, SERVER_BUDGET, false);
     transfer(100, 0, SERVER_BUDGET, false);
@@ -551,7 +743,9 @@ def run(directory, baseline=False):
     client = (directory / f"{prefix}cl_main.c").read_text()
     host = (directory / f"{prefix}host_cmd.c").read_text()
     server = (directory / f"{prefix}sv_main.c").read_text()
-    budget = re.search(r"MAX_CHUNKED_DOWNLOAD_PACKETS = (\d+)", server)[1]
+    protocol = (directory / "protocol.h").read_text()
+    budget_match = re.search(r"MAX_CHUNKED_DOWNLOAD_PACKETS = (\d+)", server) if baseline else re.search(r"#define\s+DL_MAX_CHUNK_PACKETS_PER_CLIENT\s+(\d+)", protocol)
+    budget = budget_match[1]
     source = f"#define BEFORE {int(baseline)}\n#define SERVER_BUDGET {budget}\n" + PRELUDE
     declarations = ["static qboolean DL_SendDownloadCommand(", "static qboolean DL_SendNextDownloadChunk("] if baseline else ["static qboolean DL_WriteNextDownloadChunk("]
     source += "static void DL_InitChunkedPacing(void) {}\n" if baseline else function(client, "static void DL_InitChunkedPacing(")
@@ -571,7 +765,7 @@ def run(directory, baseline=False):
     else:
         source += function(client, "static qboolean DL_ParseUnsigned(")
         source += function(client, "static void CL_Download_Sequence_f(")
-    source += "int Host_ChunkDownloadAllowance(client_t *client) {(void)client; return 32 * DL_CHUNK_PACKET_SIZE;}\n" if baseline else function(host, "int Host_ChunkDownloadAllowance(")
+    source += "int Host_DistributeChunkDownloadAllowance(int *allowances, int maxclients) { if (maxclients > 0) allowances[0] = 32 * DL_CHUNK_PACKET_SIZE; return maxclients > 0 ? 32 : 0; }\n" if baseline else function(host, "int Host_DistributeChunkDownloadAllowance(")
     source += CHECKS
     flags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "sdl3"], text=True))
     with tempfile.TemporaryDirectory(prefix="qssm-chunk-test-") as tmp:

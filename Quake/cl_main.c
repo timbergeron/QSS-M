@@ -4515,6 +4515,8 @@ static dlblock_t *DL_NewBlock(unsigned int start, unsigned int end, dlblock_stat
 	b->state = state;
 	b->requesttime = 0;
 	b->requests = 0;
+	b->requestseq = 0;
+	b->later_acks = 0;
 	b->next = NULL;
 	return b;
 }
@@ -4868,14 +4870,15 @@ static void DL_InitChunkedPacing(void)
 	cls.download.chunkcredit_time = realtime;
 	cls.download.chunkloss_time = realtime;
 	cls.download.chunkprogress_time = 0;	//start the stall timer with the first request.
+	cls.download.chunkrequestseq = 0;
 }
 
 static void DLC_RequestDownloadChunks(void)
 {
-	enum { MAX_PENDING_CHUNKS = DL_MAX_CHUNK_QUEUE, MAX_REQUESTS = 32 };
+	enum { MAX_PENDING_CHUNKS = DL_MAX_CHUNK_QUEUE, MAX_REQUESTS = 32, FAST_RETRANSMIT_GAP = 4 };
 	byte data[1024];
 	sizebuf_t message;
-	double retry_delay;
+	double retry_delay, fast_delay = 0.0;
 	double elapsed, pace_rtt;
 	dlblock_t *b, *missing = NULL;
 	int pending = 0, requests = 0;
@@ -4893,7 +4896,15 @@ static void DLC_RequestDownloadChunks(void)
 	retry_delay = cls.download.chunkrtt > 0
 		? CLAMP(0.25, cls.download.chunkrtt + 4 * cls.download.chunkrttvar, 2.0)
 		: 1.0;
-	pace_rtt = q_max(0.05, cls.download.chunkrtt);
+	if (!cls.download.chunkreliable && cls.download.chunkrtt > 0)
+	{
+		/* Require both several later-requested replies and an RTT+reorder age
+		 * margin before fast-retransmitting so mild server reordering does not
+		 * trigger spurious resends. Keep the 250 ms timeout floor intact. */
+		double reorder = CLAMP(0.025, 0.25 * cls.download.chunkrtt + cls.download.chunkrttvar, 0.15);
+		fast_delay = q_min(retry_delay, cls.download.chunkrtt + reorder);
+	}
+	pace_rtt = cls.download.chunkrtt > 0 ? q_max(0.01, cls.download.chunkrtt) : 0.05;
 	elapsed = CLAMP(0.0, realtime - cls.download.chunkcredit_time, 0.25);
 	cls.download.chunkcredit_time = realtime;
 	cls.download.chunkcredit = q_min(q_min(cls.download.chunkwindow, MAX_REQUESTS),
@@ -4913,15 +4924,21 @@ static void DLC_RequestDownloadChunks(void)
 				Con_Printf("Download stalled; switching to reliable chunk requests\n");
 			}
 			/* Back off repeated losses, including a completely lost request
-			 * batch. A delayed retransmission cannot supply a reliable RTT. */
+			 * batch. A delayed retransmission cannot supply a reliable RTT.
+			 * Fast retransmit handles transient losses; once retries reach the
+			 * cap on the same chunk, fall back to the exponential timeout. */
 			unsigned int backoff = b->requests > 1 ? q_min(b->requests - 1, 3u) : 0;
 			double delay = q_min(2.0, retry_delay * (1u << backoff));
-			if (fallback || realtime - b->requesttime >= delay)
+			qboolean fast_loss = !fallback && fast_delay > 0.0 && b->requests < 4 &&
+				b->later_acks >= FAST_RETRANSMIT_GAP &&
+				realtime - b->requesttime >= fast_delay;
+			if (fallback || fast_loss || realtime - b->requesttime >= delay)
 			{
 				if (!fallback)
 					loss = true;
 				b->state = DLB_MISSING;
 				b->requesttime = 0;
+				b->later_acks = 0;
 			}
 			else
 				pending++;
@@ -4973,6 +4990,8 @@ static void DLC_RequestDownloadChunks(void)
 
 		b->state = DLB_PENDING;
 		b->requesttime = realtime;
+		b->requestseq = ++cls.download.chunkrequestseq;
+		b->later_acks = 0;
 		if (!cls.download.chunkprogress_time)
 			cls.download.chunkprogress_time = realtime;
 		if (b->requests < 4)
@@ -4999,6 +5018,13 @@ static void DL_RecordChunkRTT(unsigned int offset)
 			double sample = realtime - b->requesttime;
 			if (b->requests != 1)
 				return;	//the reply could belong to an earlier request.
+			if (b->requestseq)
+			{
+				dlblock_t *p;
+				for (p = cls.download.dlblocks; p; p = p->next)
+					if (p->state == DLB_PENDING && p->requestseq && p->requestseq < b->requestseq)
+						p->later_acks++;
+			}
 			if (sample <= 0)
 				return;
 			if (cls.download.chunkrtt <= 0)

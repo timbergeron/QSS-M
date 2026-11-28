@@ -466,7 +466,7 @@ void Config_BeginEntry (FILE *f, const char *type, const char *name); // woods #
 void Config_EndEntry (FILE *f, const char *type, const char *name); // woods #cfgcomments
 
 qboolean Host_AppendDownloadData(client_t *client, sizebuf_t *buf);
-int Host_ChunkDownloadAllowance(client_t *client);
+int Host_DistributeChunkDownloadAllowance(int *allowances, int maxclients);
 void Host_DownloadAck(client_t *client);
 void CL_ClearIgnoredChats(void);
 void CL_UpdateIgnoredChatSlot(int slot, const char *name);

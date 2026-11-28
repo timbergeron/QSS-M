@@ -37,6 +37,10 @@ typedef struct
 	qboolean	changelevel_issued;	// cleared when at SV_SpawnServer
 
 	char serverinfo[8192];
+
+	double		download_chunkcredit;
+	double		download_chunkcredit_time;
+	unsigned int download_chunkcursor;
 } server_static_t;
 
 //=============================================================================
@@ -309,8 +313,6 @@ typedef struct client_s
 		unsigned int chunkqueue[DL_MAX_CHUNK_QUEUE];
 		unsigned int chunkqueue_head;
 		unsigned int chunkqueue_count;
-		double chunkcredit;
-		double chunkcredit_time;
 		//for more speed, the server should build a collection of blocks to track which parts were actually acked, thereby avoiding redundant resends, but in the intererest of simplicity...
 	} download;
 	qboolean		knowntoqc;			// putclientinserver was called
