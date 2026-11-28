@@ -40489,7 +40489,7 @@ static qboolean M_DownloadMods_RunArchivePart(downloadmodpart_t *part,
 	}
 
 	M_DownloadMods_SetWorkerStatus("extract");
-	if (!ZIP_ExtractQuiet(temp_path, downloadmodinstall.stage_dir))
+	if (!ZIP_ExtractMod(temp_path, downloadmodinstall.stage_dir))
 	{
 		unlink(temp_path);
 		if (M_DownloadMods_WorkerCancelled(error, error_size, aborted))
@@ -40552,7 +40552,7 @@ static qboolean M_DownloadMods_FinalizeSplitZipWorker(char *error,
 		return false;
 
 	M_DownloadMods_SetWorkerStatus("extract");
-	if (!ZIP_ExtractQuiet(joined_path, downloadmodinstall.stage_dir))
+	if (!ZIP_ExtractMod(joined_path, downloadmodinstall.stage_dir))
 	{
 		if (M_DownloadMods_WorkerCancelled(error, error_size, aborted))
 			return false;

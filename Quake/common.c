@@ -7126,7 +7126,7 @@ Extraction Function
 */
 
 static qboolean ZIP_ExtractInternalBody(const char* zipfile, const char* outdir,
-	qboolean quiet, zip_cancel_fn_t cancel_fn)
+	qboolean quiet, qboolean mod_install, zip_cancel_fn_t cancel_fn)
 {
 	qboolean cancelled = false;
 
@@ -7470,6 +7470,24 @@ static qboolean ZIP_ExtractInternalBody(const char* zipfile, const char* outdir,
 			if (*p == '\\') *p = '/';
 		}
 
+		/* The mod installer and numbered PAK loader expect canonical names.
+		 * Normalize extracted names only. In particular, the downloaded ZIP
+		 * and the contents of each PAK stay byte-for-byte unchanged. */
+		if (mod_install) {
+			char *name = strrchr(outpath, '/') + 1;
+			if (strlen(name) == 8 && !q_strncasecmp(name, "pak", 3) &&
+				name[3] >= '0' && name[3] <= '9' &&
+				(!q_strcasecmp(name + 4, ".pak") || !q_strcasecmp(name + 4, ".pk3"))) {
+				for (char *p = name; *p; p++)
+					*p = q_tolower(*p);
+				if (Sys_FileType(outpath) != FS_ENT_NONE) {
+					ZIP_SetExtractError(quiet, "duplicate numbered package: %s", filename);
+					success = false;
+					break;
+				}
+			}
+		}
+
 		// Create parent directories
 		char dirpath[MAX_OSPATH];
 		q_strlcpy(dirpath, outpath, sizeof(dirpath));
@@ -7655,9 +7673,9 @@ static qboolean ZIP_ExtractInternalBody(const char* zipfile, const char* outdir,
 }
 
 static qboolean ZIP_ExtractInternal(const char* zipfile, const char* outdir,
-	qboolean quiet, zip_cancel_fn_t cancel_fn)
+	qboolean quiet, qboolean mod_install, zip_cancel_fn_t cancel_fn)
 {
-	qboolean ok = ZIP_ExtractInternalBody(zipfile, outdir, quiet, cancel_fn);
+	qboolean ok = ZIP_ExtractInternalBody(zipfile, outdir, quiet, mod_install, cancel_fn);
 
 	/* Guarantee a reason on failure: many early returns only print (suppressed
 	 * in quiet mode) without recording an error, which would leave callers such
@@ -7670,12 +7688,12 @@ static qboolean ZIP_ExtractInternal(const char* zipfile, const char* outdir,
 
 qboolean ZIP_Extract(const char* zipfile, const char* outdir)
 {
-	return ZIP_ExtractInternal(zipfile, outdir, false, NULL);
+	return ZIP_ExtractInternal(zipfile, outdir, false, false, NULL);
 }
 
-qboolean ZIP_ExtractQuiet(const char* zipfile, const char* outdir)
+qboolean ZIP_ExtractMod(const char* zipfile, const char* outdir)
 {
-	return ZIP_ExtractInternal(zipfile, outdir, true, NULL);
+	return ZIP_ExtractInternal(zipfile, outdir, true, true, NULL);
 }
 
 /* Quiet extraction that polls cancel_fn between chunks; a true return stops
@@ -7683,7 +7701,7 @@ qboolean ZIP_ExtractQuiet(const char* zipfile, const char* outdir)
 qboolean ZIP_ExtractQuietCancellable(const char* zipfile, const char* outdir,
 	zip_cancel_fn_t cancel_fn)
 {
-	return ZIP_ExtractInternal(zipfile, outdir, true, cancel_fn);
+	return ZIP_ExtractInternal(zipfile, outdir, true, false, cancel_fn);
 }
 
 /*
