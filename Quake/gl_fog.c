@@ -185,11 +185,11 @@ void Fog_Update (float density, float red, float green, float blue, float time)
 	if (time > 0)
 	{
 		//check for a fade in progress
-		if (fade_done > cl.time)
+		if (fade_time > 0 && fade_done > cl.time)
 		{
 			float f;
 
-			f = (fade_done - cl.time) / fade_time;
+			f = CLAMP (0.0, (fade_done - cl.time) / fade_time, 1.0);
 			old_density = f * old_density + (1.0 - f) * fog_density;
 			old_red = f * old_red + (1.0 - f) * fog_red;
 			old_green = f * old_green + (1.0 - f) * fog_green;
@@ -517,9 +517,9 @@ float *Fog_GetGlobalColor (void)
 	float f;
 	int i;
 
-	if (fade_done > cl.time)
+	if (fade_time > 0 && fade_done > cl.time)
 	{
-		f = (fade_done - cl.time) / fade_time;
+		f = CLAMP (0.0, (fade_done - cl.time) / fade_time, 1.0);
 		c[0] = f * old_red + (1.0 - f) * fog_red;
 		c[1] = f * old_green + (1.0 - f) * fog_green;
 		c[2] = f * old_blue + (1.0 - f) * fog_blue;
@@ -593,9 +593,9 @@ float Fog_GetGlobalDensity (void)
 {
 	float f;
 
-	if (fade_done > cl.time)
+	if (fade_time > 0 && fade_done > cl.time)
 	{
-		f = (fade_done - cl.time) / fade_time;
+		f = CLAMP (0.0, (fade_done - cl.time) / fade_time, 1.0);
 		return f * old_density + (1.0 - f) * fog_density;
 	}
 	else
