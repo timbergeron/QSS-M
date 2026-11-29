@@ -77,6 +77,7 @@ double		host_frametime;
 double		host_time;              // woods #smoothcam
 double		realtime;				// without any filtering or bounding
 double		oldrealtime;			// last frame run
+double		host_framestart;		// Sys_DoubleTime at the start of the current frame
 
 int		host_framecount;
 
@@ -3669,6 +3670,7 @@ void _Host_Frame (double time)
 		}
 		return;			// don't run too fast, or packets will flood out
 	}
+	host_framestart = Sys_DoubleTime ();
 	Host_NetfpsProbe_Frame ();
 	if (!isDedicated) // woods  -- don't call the input functions in dedicated servers (vkquake)
 	{ 

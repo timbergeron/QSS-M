@@ -5731,43 +5731,40 @@ static void PF_isfunction(void)
 }
 
 //other stuff
-static void PF_gettimef (void)
+static double PR_GetTime(int timer)
 {
-	int timer = (qcvm->argc > 0)?G_FLOAT(OFS_PARM0):0;
-	switch(timer)
+	switch (timer)
 	{
+	case 0:		// legacy frame-start clock
+	case 3:		// engine uptime
+		return realtime;
+	case 1:		// live system clock
+		return Sys_DoubleTime();
+	case 2:		// elapsed time within this frame
+		if (host_framestart > 0)
+		{
+			double elapsed = Sys_DoubleTime() - host_framestart;
+			return q_max(0.0, elapsed);
+		}
+		return 0;
+	case 5:		// client simulation clock
+		return qcvm == &cl.qcvm ? cl.time : realtime;
 	default:
 		Con_DPrintf("PF_gettime: unsupported timer %i\n", timer);
-	case 0:		//cached time at start of frame
-		G_FLOAT(OFS_RETURN) = realtime;
-		break;
-	case 1:		//actual time
-		G_FLOAT(OFS_RETURN) = Sys_DoubleTime();
-		break;
-	//case 2:	//highres.. looks like time into the frame. no idea
-	//case 3:	//uptime
-	//case 4:	//cd track
-	//case 5:	//client simtime
+		return realtime;
 	}
 }
+
+static void PF_gettimef (void)
+{
+	double timer = qcvm->argc > 0 ? G_FLOAT(OFS_PARM0) : 0;
+	G_FLOAT(OFS_RETURN) = PR_GetTime(timer >= INT_MIN && timer <= INT_MAX ? (int)timer : -1);
+}
+
 static void PF_gettimed (void)
 {
-	int timer = (qcvm->argc > 0)?G_INT(OFS_PARM0):0;
-	switch(timer)
-	{
-	default:
-		Con_DPrintf("PF_gettime: unsupported timer %i\n", timer);
-	case 0:		//cached time at start of frame
-		G_DOUBLE(OFS_RETURN) = realtime;
-		break;
-	case 1:		//actual time
-		G_DOUBLE(OFS_RETURN) = Sys_DoubleTime();
-		break;
-	//case 2:	//highres.. looks like time into the frame. no idea
-	//case 3:	//uptime
-	//case 4:	//cd track
-	//case 5:	//client simtime
-	}
+	int timer = qcvm->argc > 0 ? G_INT(OFS_PARM0) : 0;
+	G_DOUBLE(OFS_RETURN) = PR_GetTime(timer);
 }
 #define STRINGIFY2(x) #x
 #define STRINGIFY(x) STRINGIFY2(x)
@@ -10934,29 +10931,29 @@ void SCR_DrawStatusIndicators(void);
 void SCR_DrawCrosshair (void);
 float CalcFovy (float fov_x, float width, float height);
 extern cvar_t scr_fov;
-static qboolean PF_cl_computerefdef(void)
+static qboolean PF_cl_computerefdef(refdef_t *refdef)
 {
 	float s = PR_GetVMScale();
 	float afov;
 
-	VectorCopy(viewprops.origin, r_refdef.vieworg);
-	VectorCopy(viewprops.angles, r_refdef.viewangles);
-	r_refdef.vrect.x = viewprops.rect_pos[0]*s;
-	r_refdef.vrect.y = viewprops.rect_pos[1]*s;
-	r_refdef.vrect.width = viewprops.rect_size[0]*s;
-	r_refdef.vrect.height = viewprops.rect_size[1]*s;
-	if (r_refdef.vrect.width < 1 || r_refdef.vrect.height < 1)
+	VectorCopy(viewprops.origin, refdef->vieworg);
+	VectorCopy(viewprops.angles, refdef->viewangles);
+	refdef->vrect.x = viewprops.rect_pos[0]*s;
+	refdef->vrect.y = viewprops.rect_pos[1]*s;
+	refdef->vrect.width = viewprops.rect_size[0]*s;
+	refdef->vrect.height = viewprops.rect_size[1]*s;
+	if (refdef->vrect.width < 1 || refdef->vrect.height < 1)
 		return false;
 
 	if (viewprops.scene.projection.orthographic)
 	{
 		float fx = (isfinite(viewprops.fov_x) && viewprops.fov_x > 0) ? viewprops.fov_x : 0;
 		float fy = (isfinite(viewprops.fov_y) && viewprops.fov_y > 0) ? viewprops.fov_y : 0;
-		float aspect = (float)r_refdef.vrect.width / r_refdef.vrect.height;
+		float aspect = (float)refdef->vrect.width / refdef->vrect.height;
 		if (!fx && !fy)
 			fx = isfinite(viewprops.afov) && viewprops.afov > 0 ? viewprops.afov : 90;
-		r_refdef.fov_x = CLAMP(0.001f, fx ? fx : fy * aspect, 1e9f);
-		r_refdef.fov_y = CLAMP(0.001f, fy ? fy : fx / aspect, 1e9f);
+		refdef->fov_x = CLAMP(0.001f, fx ? fx : fy * aspect, 1e9f);
+		refdef->fov_y = CLAMP(0.001f, fy ? fy : fx / aspect, 1e9f);
 	}
 	else if ((isfinite(viewprops.fov_x) && viewprops.fov_x > 0) ||
 		(isfinite(viewprops.fov_y) && viewprops.fov_y > 0))
@@ -10964,11 +10961,11 @@ static qboolean PF_cl_computerefdef(void)
 		float fx = (isfinite(viewprops.fov_x) && viewprops.fov_x > 0) ? CLAMP(1.0f, viewprops.fov_x, 179.0f) : 0;
 		float fy = (isfinite(viewprops.fov_y) && viewprops.fov_y > 0) ? CLAMP(1.0f, viewprops.fov_y, 179.0f) : 0;
 		if (fx <= 0)
-			fx = CLAMP(1.0f, CalcFovy(fy, r_refdef.vrect.height, r_refdef.vrect.width), 179.0f);
+			fx = CLAMP(1.0f, CalcFovy(fy, refdef->vrect.height, refdef->vrect.width), 179.0f);
 		else if (fy <= 0)
-			fy = CLAMP(1.0f, CalcFovy(fx, r_refdef.vrect.width, r_refdef.vrect.height), 179.0f);
-		r_refdef.fov_x = fx;
-		r_refdef.fov_y = fy;
+			fy = CLAMP(1.0f, CalcFovy(fx, refdef->vrect.width, refdef->vrect.height), 179.0f);
+		refdef->fov_x = fx;
+		refdef->fov_y = fy;
 	}
 	else
 	{
@@ -10976,24 +10973,24 @@ static qboolean PF_cl_computerefdef(void)
 		if (!isfinite(afov) || !afov)
 			afov = scr_fov.value;
 		afov = CLAMP(1.0f, afov, 170.0f);
-		if ((float)r_refdef.vrect.width / (float)r_refdef.vrect.height < 4.0f / 3.0f)
+		if ((float)refdef->vrect.width / (float)refdef->vrect.height < 4.0f / 3.0f)
 		{
-			r_refdef.fov_y = afov;
-			r_refdef.fov_x = CalcFovy(r_refdef.fov_y, r_refdef.vrect.height, r_refdef.vrect.width);
+			refdef->fov_y = afov;
+			refdef->fov_x = CalcFovy(refdef->fov_y, refdef->vrect.height, refdef->vrect.width);
 		}
 		else
 		{
-			r_refdef.fov_y = tan(afov * M_PI / 360.0) * (3.0 / 4.0);
-			r_refdef.fov_x = r_refdef.fov_y * r_refdef.vrect.width / r_refdef.vrect.height;
-			r_refdef.fov_x = atan(r_refdef.fov_x) * (360.0 / M_PI);
-			r_refdef.fov_y = atan(r_refdef.fov_y) * (360.0 / M_PI);
+			refdef->fov_y = tan(afov * M_PI / 360.0) * (3.0 / 4.0);
+			refdef->fov_x = refdef->fov_y * refdef->vrect.width / refdef->vrect.height;
+			refdef->fov_x = atan(refdef->fov_x) * (360.0 / M_PI);
+			refdef->fov_y = atan(refdef->fov_y) * (360.0 / M_PI);
 		}
 	}
 	return true;
 }
 static void PF_cl_renderscene(void)
 {
-	if (!PF_cl_computerefdef())
+	if (!PF_cl_computerefdef(&r_refdef))
 		return;	//can't draw nuffin...
 
 	r_refdef.csqc = viewprops.scene;
@@ -11593,14 +11590,14 @@ void PR_SetMenuPreviewRGBColors(int top_r, int top_g, int top_b,
 	}
 }
 
-static void PF_cl_genProjectMatricies(mat4_t viewproj)
+static void PF_cl_genProjectMatricies(const refdef_t *refdef, mat4_t viewproj)
 {
 	mat4_t view;
 	mat4_t proj;
 
 	// Project against the unwarped view for input coordinates.
-	R_BuildViewProjection(&viewprops.scene.projection, r_refdef.fov_x, r_refdef.fov_y, 0, proj);
-	Matrix4_ViewMatrix(r_refdef.viewangles, r_refdef.vieworg, view);
+	R_BuildViewProjection(&viewprops.scene.projection, refdef->fov_x, refdef->fov_y, 0, proj);
+	Matrix4_ViewMatrix(refdef->viewangles, refdef->vieworg, view);
 
 	//combine
 	Matrix4_Multiply(proj, view, viewproj);
@@ -11615,12 +11612,12 @@ static void PF_cl_unproject(void)
 	float s = PR_GetVMScale();
 	VectorCopy(G_VECTOR(OFS_PARM0), pos);
 
-	if (!PF_cl_computerefdef())	//determine correct vrect (in pixels), and compute fovxy accordingly. this could be cached...
+	if (!PF_cl_computerefdef(&r_refdef))	//determine correct vrect (in pixels), and compute fovxy accordingly. this could be cached...
 	{
 		VectorClear(G_VECTOR(OFS_RETURN));
 		return;
 	}
-	PF_cl_genProjectMatricies(viewproj);
+	PF_cl_genProjectMatricies(&r_refdef, viewproj);
 	Matrix4_Invert(viewproj, viewproj_inv);
 
 	//convert virtual coords to (pixel) screenspace
@@ -11659,12 +11656,12 @@ static void PF_cl_project(void)
 	VectorCopy(G_VECTOR(OFS_PARM0), pos);
 	pos[3] = 1;	//w is always 1.
 
-	if (!PF_cl_computerefdef())	//determine correct vrect (in pixels), and compute fovxy accordingly. this could be cached...
+	if (!PF_cl_computerefdef(&r_refdef))	//determine correct vrect (in pixels), and compute fovxy accordingly. this could be cached...
 	{
 		VectorClear(G_VECTOR(OFS_RETURN));
 		return;
 	}
-	PF_cl_genProjectMatricies(viewproj);
+	PF_cl_genProjectMatricies(&r_refdef, viewproj);
 
 	Matrix4_Transform4(viewproj, pos, res);
 	VectorScale(res, 1/res[3], res);
@@ -11687,6 +11684,36 @@ static void PF_cl_project(void)
 	VectorCopy(res, G_VECTOR(OFS_RETURN));
 }
 
+
+static void PF_cs_checkfrustum(void)
+{
+	const float *origin = G_VECTOR(OFS_PARM0);
+	float radius = G_FLOAT(OFS_PARM1);
+	refdef_t refdef;
+	mat4_t viewproj;
+	int axis, sign;
+
+	G_INT(OFS_RETURN) = false;
+	if (!isfinite(radius) || radius < 0 || !PF_cl_computerefdef(&refdef))
+		return;
+	PF_cl_genProjectMatricies(&refdef, viewproj);
+
+	// OpenGL clips each axis to [-w, w]. The planes are row 4 +/- rows 1-3
+	// of the column-major matrix. Scale the radius by the normal length.
+	for (axis = 0; axis < 3; ++axis)
+		for (sign = -1; sign <= 1; sign += 2)
+		{
+			double x = viewproj[3] + sign * (double)viewproj[axis];
+			double y = viewproj[7] + sign * (double)viewproj[axis + 4];
+			double z = viewproj[11] + sign * (double)viewproj[axis + 8];
+			double w = viewproj[15] + sign * (double)viewproj[axis + 12];
+			double distance = x * origin[0] + y * origin[1] + z * origin[2] + w;
+
+			if (!isfinite(distance) || distance < -radius * sqrt(x*x + y*y + z*z))
+				return;
+		}
+	G_INT(OFS_RETURN) = true;
+}
 
 static void PF_cs_setlistener(void)
 {
@@ -12400,6 +12427,7 @@ static struct
 	{"getproperty",		PF_NoSSQC,			PF_cl_getproperty,	309,	PF_cl_getproperty,	309, D("#define getviewprop getproperty\n__variant(float property)", "Retrieve a currently-set (typically view) property, allowing you to read the current viewport or other things. Due to cheat protection, certain values may be unretrievable.")},// (EXT_CSQC_1)
 	{"unproject",		PF_NoSSQC,			PF_cl_unproject,	310,	PF_NoMenu, D("vector (vector v)", "Transform a 2d screen-space point (with depth) into a 3d world-space point, according the various origin+angle+fov etc settings set via setproperty.")},// (EXT_CSQC)
 	{"project",			PF_NoSSQC,			PF_cl_project,		311,	PF_NoMenu, D("vector (vector v)", "Transform a 3d world-space point into a 2d screen-space point, according the various origin+angle+fov etc settings set via setproperty.")},// (EXT_CSQC)
+	{"checkfrustum",	PF_NoSSQC,		PF_cs_checkfrustum,	0,	PF_NoMenu, D("int(vector origin, float radius)", "Reports whether a sphere intersects the current CSQC view frustum.")},
 //	{"drawtextfield",	PF_NoSSQC,			PF_FullCSQCOnly,	0,		PF_NoMenu, D("void(vector pos, vector size, float alignflags, string text)", "Draws a multi-line block of text, including word wrapping and alignment. alignflags bits are RTLB, typically 3.")},// (EXT_CSQC)
 	{"drawline",		PF_NoSSQC,			PF_cl_drawline,	315,	PF_cl_drawline,466, D("void(float width, vector pos1, vector pos2, vector rgb, float alpha, optional float drawflag)", "Draws a 2d line between the two 2d points. Width is ignored, as in FTE; lines are one physical pixel wide.")},// (EXT_CSQC)
 	{"iscachedpic",		PF_NoSSQC,			PF_cl_iscachedpic,	316,	PF_cl_iscachedpic,451,		D("float(string name)", "Checks to see if the image is currently loaded. Engines might lie, or cache between maps.")},// (EXT_CSQC)
