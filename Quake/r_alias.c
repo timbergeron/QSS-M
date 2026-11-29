@@ -4149,11 +4149,9 @@ void R_DrawAliasModelsInstanced (entity_t **ents, int count)
 				&r_alias_inst_recs[r_alias_inst_order[j]]))
 				break;
 
-		if (j - i == 1)
-		{
-			R_DrawAliasModelPrepared(first->ent, &first->lerp, false);
-		}
-		else
+		// Runs of one stay instanced too: inside the shared upload and
+		// program bind they cost a few attrib pointers and one draw, far
+		// less than the per-entity GLSL path's matrix/uniform/attrib churn.
 		{
 			run = &r_alias_inst_runs[nruns++];
 			run->first = ndata;
