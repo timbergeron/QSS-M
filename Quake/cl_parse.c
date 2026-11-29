@@ -756,8 +756,11 @@ static void CLFTE_ParseEntitiesUpdate(void)
 					Con_SafePrintf("%3i:     Reset all\n", msg_readcount);
 				for (newnum = 1; newnum < cl.num_entities; newnum++)
 				{
-					CL_EntityNum(newnum)->netstate.pmovetype = 0;
-					CL_EntityNum(newnum)->model = NULL;
+					ent = CL_EntityNum(newnum);
+					ent->netstate.pmovetype = 0;
+					ent->update_type = false;
+					ent->model = NULL;
+					ent->spawntime = 0;
 				}
 				InvalidateTraceLineCache();
 				cl.requestresend = false;	//we got it.
