@@ -18560,6 +18560,7 @@ static enum game_e
 	GAME_ALWAYSRUN,
 	GAME_ROLLANGLE,
 	GAME_FOV,
+	GAME_VISUALCOMFORT,
 	GAME_FLASHES,
 	GAME_WEAPONBOB,
 	GAME_DAMAGEKICK,
@@ -18596,6 +18597,30 @@ static struct
 static int M_Game_ItemY(int index)
 {
 	return 20 + (index - gamemenu.scroll) * 8;
+}
+
+static const struct
+{
+	cvar_t *cvar;
+	float value;
+} game_visualcomfort[] = {
+	{&cl_bob, 0},
+	{&cl_rollangle, 0},
+	{&v_kicktime, 0},
+	{&v_kickroll, 0},
+	{&v_kickpitch, 0},
+	{&r_waterwarp, 0},
+	{&gl_polyblend, 2}
+};
+
+static qboolean M_Game_VisualComfortApplied(void)
+{
+	for (int i = 0; i < Q_COUNTOF(game_visualcomfort); ++i)
+	{
+		if (game_visualcomfort[i].cvar->value != game_visualcomfort[i].value)
+			return false;
+	}
+	return true;
 }
 
 static qboolean team_rgb_active;
@@ -19323,6 +19348,8 @@ static const char* M_Game_GetItemText(int index)
 		return "Strafe Angle Tilt";
 	case GAME_FOV:
 		return "Field of View";
+	case GAME_VISUALCOMFORT:
+		return "Visual Comfort";
 	case GAME_FLASHES:
 		return "Screen Flashes";
 	case GAME_WEAPONBOB:
@@ -19480,6 +19507,10 @@ static void M_Game_AdjustSliders(int dir)
 {
 	int curr_alwaysrun, target_alwaysrun;
 	float f;
+
+	if (game_cursor == GAME_VISUALCOMFORT)
+		return;
+
 	S_LocalSound("misc/menu3.wav");
 
 	M_LivePreview_WantAndKick (M_Game_LivePreviewId (), M_Game_ItemY(game_cursor));
@@ -19659,6 +19690,18 @@ static void M_Game_AdjustSliders(int dir)
 	}
 }
 
+static void M_Game_ActivateItem(void)
+{
+	if (game_cursor != GAME_VISUALCOMFORT)
+	{
+		M_Game_AdjustSliders(1);
+		return;
+	}
+
+	for (int i = 0; i < Q_COUNTOF(game_visualcomfort); ++i)
+		Cvar_SetValueQuick(game_visualcomfort[i].cvar, game_visualcomfort[i].value);
+}
+
 void M_Game_Draw(void)
 {
 	//qpic_t* p;
@@ -19717,6 +19760,11 @@ void M_Game_Draw(void)
 			r = (scr_fov.value - 60) / 70.0;  // 70 is range (130-60)
 			if (!show_hint)
 				M_DrawSlider(MENU_SLIDER_X, y, r, scr_fov.value, "%.0f");
+			break;
+
+		case GAME_VISUALCOMFORT:
+			text = "    Visual Comfort";
+			value = M_Game_VisualComfortApplied() ? "applied" : "apply";
 			break;
 
 		case GAME_FLASHES:
@@ -20016,7 +20064,7 @@ void M_Game_Key(int k)
 		}
 		else
 		{
-			M_Game_AdjustSliders(1);
+			M_Game_ActivateItem();
 		}
 		break;
 	}
@@ -20025,7 +20073,7 @@ void M_Game_Key(int k)
 	case K_KP_ENTER:
 	case K_ABUTTON:
 		m_entersound = true;
-		M_Game_AdjustSliders(1);
+		M_Game_ActivateItem();
 		break;
 
 	case K_UPARROW:
@@ -24047,7 +24095,7 @@ static const char * const menusearch_sound_labels[] = {
 	"Water FX", "Ambient Level", "Stop Sound", "Mute", "Audio Browser", "VoIP"
 };
 static const char * const menusearch_game_labels[] = {
-	"Always Run", "Strafe Angle Tilt", "Field of View", "Screen Flashes", "Weapon Bob",
+	"Always Run", "Strafe Angle Tilt", "Field of View", "Visual Comfort", "Screen Flashes", "Weapon Bob",
 	"Damage Kick", "Gun Damage Tint", "Gun Auto Switch", "Console Chat", "R2G Swap Rockets",
 	"True Lightning", "Straight Shaft", "Deadbody Filter", "Mute MM1 Chat", "View Model",
 	"Force Team Color", "Force Enemy Color", "3Wave CTF Models", "Player Xray", "Textureless"
@@ -24415,6 +24463,7 @@ static const char *MenuSearch_GameKeywords(int index)
 	case GAME_ALWAYSRUN: return "autorun speed movement walk running";
 	case GAME_ROLLANGLE: return "strafe angle banking tilt lean motion comfort";
 	case GAME_FOV: return "fov field view angle zoom camera motion comfort";
+	case GAME_VISUALCOMFORT: return "preset reduced motion accessibility motion sickness shake bob tilt underwater warp flash vignette gl_polyblend";
 	case GAME_FLASHES: return "screen flash lightning damage brightness accessibility photosensitivity";
 	case GAME_WEAPONBOB: return "gun weapon sway bob motion animation comfort";
 	case GAME_DAMAGEKICK: return "camera shake recoil damage knockback motion comfort";
