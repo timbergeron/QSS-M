@@ -1098,8 +1098,13 @@ void GLSLGamma_BeginFrame (void)
 	glViewport (0, 0, glwidth, glheight);
 	{
 		byte *rgb = (byte *)(d_8to24table + ((int)r_clearcolor.value & 0xFF));
-		glClearColor (rgb[0]/255.0f, rgb[1]/255.0f, rgb[2]/255.0f, 1.0f);
+		r_gl_clearcolor[0] = rgb[0]/255.0f;
+		r_gl_clearcolor[1] = rgb[1]/255.0f;
+		r_gl_clearcolor[2] = rgb[2]/255.0f;
+		r_gl_clearcolor[3] = 1.0f;
+		glClearColor (r_gl_clearcolor[0], r_gl_clearcolor[1], r_gl_clearcolor[2], r_gl_clearcolor[3]);
 	}
+	r_csqc_scissor_active = false;
 	glDisable (GL_SCISSOR_TEST);
 	glColorMask (GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 	glDepthMask (GL_TRUE);
@@ -1777,52 +1782,55 @@ R_SetupGL
 */
 void R_SetupGL (void)
 {
-	int scale;
-	int viewx, viewy, vieww, viewh;
-
-	//johnfitz -- rewrote this section
-	if (!r_refdef.drawworld)
-		scale = 1;	//don't rescale. we can't handle rescaling transparent parts.
-	else
-		scale =  CLAMP(1, (int)r_scale.value, 4); // ericw -- see R_WarpScaleView
-	viewx = glx + r_refdef.vrect.x;
-	viewy = gly + glheight - r_refdef.vrect.y - r_refdef.vrect.height;
-	vieww = r_refdef.vrect.width / scale;
-	viewh = r_refdef.vrect.height / scale;
-	glViewport (viewx, viewy, vieww, viewh);
-	r_viewport[0] = viewx;
-	r_viewport[1] = viewy;
-	r_viewport[2] = vieww;
-	r_viewport[3] = viewh;
-	//johnfitz
-
-	#if 1	//Spike: these should be equivelent. gpus tend not to use doubles in favour of speed, so no loss there.
+	if (!r_teleport_view)
 	{
-		R_BuildViewProjection(&r_refdef.csqc.projection, r_fovx, r_fovy, frustum_skew, r_projection_matrix);
+		int scale;
+		int viewx, viewy, vieww, viewh;
+
+		//johnfitz -- rewrote this section
+		if (!r_refdef.drawworld)
+			scale = 1;	//don't rescale. we can't handle rescaling transparent parts.
+		else
+			scale =  CLAMP(1, (int)r_scale.value, 4); // ericw -- see R_WarpScaleView
+		viewx = glx + r_refdef.vrect.x;
+		viewy = gly + glheight - r_refdef.vrect.y - r_refdef.vrect.height;
+		vieww = r_refdef.vrect.width / scale;
+		viewh = r_refdef.vrect.height / scale;
+		glViewport (viewx, viewy, vieww, viewh);
+		r_viewport[0] = viewx;
+		r_viewport[1] = viewy;
+		r_viewport[2] = vieww;
+		r_viewport[3] = viewh;
+		//johnfitz
+
+		#if 1	//Spike: these should be equivelent. gpus tend not to use doubles in favour of speed, so no loss there.
+		{
+			R_BuildViewProjection(&r_refdef.csqc.projection, r_fovx, r_fovy, frustum_skew, r_projection_matrix);
+			glMatrixMode(GL_PROJECTION);
+			glLoadMatrixf(r_projection_matrix);
+
+			Matrix4_ViewMatrix(r_refdef.viewangles, r_refdef.vieworg, r_world_matrix);
+			glMatrixMode(GL_MODELVIEW);
+			glLoadMatrixf(r_world_matrix);
+		}
+		#else
 		glMatrixMode(GL_PROJECTION);
-		glLoadMatrixf(r_projection_matrix);
+		glLoadIdentity ();
+		GL_SetFrustum (r_fovx, r_fovy); //johnfitz -- use r_fov* vars
 
-		Matrix4_ViewMatrix(r_refdef.viewangles, r_refdef.vieworg, r_world_matrix);
+//		glCullFace(GL_BACK); //johnfitz -- glquake used CCW with backwards culling -- let's do it right
+
 		glMatrixMode(GL_MODELVIEW);
-		glLoadMatrixf(r_world_matrix);
-    }
-	#else
-	glMatrixMode(GL_PROJECTION);
-	glLoadIdentity ();
-	GL_SetFrustum (r_fovx, r_fovy); //johnfitz -- use r_fov* vars
+		glLoadIdentity ();
 
-//	glCullFace(GL_BACK); //johnfitz -- glquake used CCW with backwards culling -- let's do it right
-
-	glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity ();
-
-    glRotatef (-90,  1, 0, 0);	    // put Z going up
-    glRotatef (90,  0, 0, 1);	    // put Z going up
-    glRotatef (-r_refdef.viewangles[2],  1, 0, 0);
-    glRotatef (-r_refdef.viewangles[0],  0, 1, 0);
-    glRotatef (-r_refdef.viewangles[1],  0, 0, 1);
-    glTranslatef (-r_refdef.vieworg[0],  -r_refdef.vieworg[1],  -r_refdef.vieworg[2]);
-    #endif
+		glRotatef (-90,  1, 0, 0);	    // put Z going up
+		glRotatef (90,  0, 0, 1);	    // put Z going up
+		glRotatef (-r_refdef.viewangles[2],  1, 0, 0);
+		glRotatef (-r_refdef.viewangles[0],  0, 1, 0);
+		glRotatef (-r_refdef.viewangles[1],  0, 0, 1);
+		glTranslatef (-r_refdef.vieworg[0],  -r_refdef.vieworg[1],  -r_refdef.vieworg[2]);
+		#endif
+	}
 	r_view_matrices_valid = true;
 
 	//
@@ -1847,6 +1855,10 @@ R_Clear -- johnfitz -- rewritten and gutted
 GLuint r_stencil_used_mask = ~0u;
 GLuint r_alias_stencil_dirty_mask = 0;
 qboolean r_stencil_defer_clear = false;
+GLfloat r_gl_clearcolor[4] = {0.15f, 0.15f, 0.15f, 0.0f};
+GLboolean r_stereo_colormask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
+qboolean r_csqc_scissor_active = false;
+GLint r_csqc_scissor_box[4] = {0, 0, 0, 0};
 
 void R_Clear (void)
 {
@@ -4322,7 +4334,7 @@ void R_RenderScene (void)
 	r_stencil_defer_clear = false;
 
 #ifdef PSET_SCRIPT
-	if (r_refdef.drawworld)
+	if (r_refdef.drawworld && !(r_teleport_view && r_telestyle_detail.value < 2))
 		R_DrawItemTimers ();
 #endif
 
@@ -4365,7 +4377,7 @@ void R_RenderScene (void)
 	// Translucent weapons need a depth prepass to hide their internal surfaces.
 	// Draw them after world transparency and particles, so that weapon depth
 	// cannot reject background effects that should remain visible through them.
-	if (r_drawentities.value)
+	if (r_drawentities.value && !r_teleport_view)
 	{
 		int i;
 		// Scripted particles leave fixed-function fog off; the legacy alias path needs it.
@@ -4806,6 +4818,8 @@ void R_RenderView (void)
 		AngleVectors (r_refdef.viewangles, vpn, vright, vup);
 
 		//render left eye (red)
+		r_stereo_colormask[0] = GL_TRUE; r_stereo_colormask[1] = GL_FALSE;
+		r_stereo_colormask[2] = GL_FALSE; r_stereo_colormask[3] = GL_TRUE;
 		glColorMask(1, 0, 0, 1);
 		VectorMA (r_refdef.vieworg, -0.5f * eyesep, vright, r_refdef.vieworg);
 		frustum_skew = 0.5 * eyesep * NEARCLIP / fdepth;
@@ -4815,6 +4829,8 @@ void R_RenderView (void)
 
 		//render right eye (cyan)
 		glClear (GL_DEPTH_BUFFER_BIT);
+		r_stereo_colormask[0] = GL_FALSE; r_stereo_colormask[1] = GL_TRUE;
+		r_stereo_colormask[2] = GL_TRUE; r_stereo_colormask[3] = GL_TRUE;
 		glColorMask(0, 1, 1, 1);
 		VectorMA (r_refdef.vieworg, 1.0f * eyesep, vright, r_refdef.vieworg);
 		frustum_skew = -frustum_skew;
@@ -4823,6 +4839,8 @@ void R_RenderView (void)
 		R_RenderScene ();
 
 		//restore
+		r_stereo_colormask[0] = GL_TRUE; r_stereo_colormask[1] = GL_TRUE;
+		r_stereo_colormask[2] = GL_TRUE; r_stereo_colormask[3] = GL_TRUE;
 		glColorMask(1, 1, 1, 1);
 		VectorMA (r_refdef.vieworg, -0.5f * eyesep, vright, r_refdef.vieworg);
 		frustum_skew = 0.0f;

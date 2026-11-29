@@ -229,7 +229,7 @@ unsigned int r_teleport_visframe;
  * comes into view. Results are read only once available, never waited for. */
 #define TELEPORT_QUERY_RING 3
 #define TELEPORT_FACE_QUERIES 4
-#define TELEPORT_HIDDEN_REFRESH 4
+#define TELEPORT_HIDDEN_REFRESH 16
 /* Shared refraction: a teleporter is a thin slab, so both of its faces point at
  * the eye, one just behind the other, and the farther is only seen through the
  * nearer (r_telealpha) or past its edge. Up to this far apart, the farther
@@ -243,6 +243,7 @@ typedef struct
 	vec3_t normal, center;
 	float dist;
 	float screenmins[2], screenmaxs[2]; /* union of the coplanar faces in texture coordinates */
+	GLuint fbo[2]; /* dedicated FBO per image to avoid attachment churn */
 	GLuint image[2]; /* refraction, reflection */
 	mleaf_t *pvsleaf[2]; /* last merged leaf per pass; reset on collection each view */
 	qboolean ready;
@@ -260,10 +261,11 @@ typedef struct
 static teleport_plane_t teleport_planes[MAX_TELEPORT_PLANES];
 static int teleport_numplanes, teleport_width, teleport_height;
 static unsigned int teleport_frame = 1, teleport_screenframe; /* main views; view of teleport_screenmatrix */
-/* 2: teleporter views draw everything; 1: no model outlines or entity shadows
- * in them; 0: no particles either. They are half-resolution and distorted. */
+/* 2: teleporter views draw everything; 1: no model outlines, entity shadows,
+ * grass blades, or item timers in them; 0: no particles either. They are
+ * half-resolution and distorted. */
 cvar_t r_telestyle_detail = {"r_telestyle_detail", "1", CVAR_ARCHIVE};
-static GLuint teleport_fbo, teleport_depth, teleport_program;
+static GLuint teleport_depth, teleport_program;
 static qboolean teleport_failed;
 static mat4_t teleport_viewmatrix, teleport_projection;
 static mat4_t teleport_screenmatrix;
@@ -449,16 +451,16 @@ static void R_TeleportDeleteTargets (void)
 	int i;
 	for (i = 0; i < MAX_TELEPORT_PLANES; i++)
 	{
+		if (teleport_planes[i].fbo[0] || teleport_planes[i].fbo[1])
+			GL_DeleteFramebuffersFunc(2, teleport_planes[i].fbo);
 		glDeleteTextures(2, teleport_planes[i].image);
 		if (gl_occlusion_able)
 			GL_DeleteQueriesFunc(TELEPORT_QUERY_RING * TELEPORT_FACE_QUERIES, &teleport_planes[i].query[0][0]);
 		memset(&teleport_planes[i], 0, sizeof(teleport_planes[i]));
 	}
-	if (teleport_fbo)
-		GL_DeleteFramebuffersFunc(1, &teleport_fbo);
 	if (teleport_depth)
 		GL_DeleteRenderbuffersFunc(1, &teleport_depth);
-	teleport_fbo = teleport_depth = 0;
+	teleport_depth = 0;
 	teleport_width = teleport_height = teleport_numplanes = 0;
 	GL_ClearBindings();
 }
@@ -485,6 +487,11 @@ void R_TeleportStyleChanged (cvar_t *var)
 	{
 		for (i = 0; i < MAX_TELEPORT_PLANES; i++)
 		{
+			if (teleport_planes[i].fbo[1])
+			{
+				GL_DeleteFramebuffersFunc(1, &teleport_planes[i].fbo[1]);
+				teleport_planes[i].fbo[1] = 0;
+			}
 			glDeleteTextures(1, &teleport_planes[i].image[1]);
 			teleport_planes[i].image[1] = 0;
 			teleport_planes[i].imageframe[1] = 0;
@@ -645,10 +652,12 @@ static void R_TeleportMergePVS (int index, const vec3_t center)
 /* Forget a slot's plane but keep its GL objects for reuse. */
 static void R_TeleportResetPlane (teleport_plane_t *plane)
 {
-	GLuint image[2], query[TELEPORT_QUERY_RING][TELEPORT_FACE_QUERIES];
+	GLuint fbo[2], image[2], query[TELEPORT_QUERY_RING][TELEPORT_FACE_QUERIES];
+	memcpy(fbo, plane->fbo, sizeof(fbo));
 	memcpy(image, plane->image, sizeof(image));
 	memcpy(query, plane->query, sizeof(query));
 	memset(plane, 0, sizeof(*plane));
+	memcpy(plane->fbo, fbo, sizeof(fbo));
 	memcpy(plane->image, image, sizeof(image));
 	memcpy(plane->query, query, sizeof(query));
 }
@@ -952,11 +961,9 @@ static void R_TeleportFrustum (const teleport_plane_t *plane, int image)
 
 static qboolean R_TeleportTarget (teleport_plane_t *plane, int image)
 {
-	qboolean newfbo = !teleport_fbo;
-	qboolean newimage = !plane->image[image];
-	if (!teleport_fbo)
+	qboolean newtarget = !plane->fbo[image] || !plane->image[image];
+	if (!teleport_depth)
 	{
-		GL_GenFramebuffersFunc(1, &teleport_fbo);
 		GL_GenRenderbuffersFunc(1, &teleport_depth);
 		GL_BindRenderbufferFunc(GL_RENDERBUFFER, teleport_depth);
 		GL_RenderbufferStorageFunc(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, teleport_width, teleport_height);
@@ -974,20 +981,22 @@ static qboolean R_TeleportTarget (teleport_plane_t *plane, int image)
 		glBindTexture(GL_TEXTURE_2D, 0);
 		GL_ClearBindings();
 	}
-	GL_BindFramebufferFunc(GL_FRAMEBUFFER, teleport_fbo);
-	GL_FramebufferTexture2DFunc(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, plane->image[image], 0);
-	if (newfbo)
+	if (!plane->fbo[image])
+		GL_GenFramebuffersFunc(1, &plane->fbo[image]);
+	GL_BindFramebufferFunc(GL_FRAMEBUFFER, plane->fbo[image]);
+	if (newtarget)
 	{
+		GL_FramebufferTexture2DFunc(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, plane->image[image], 0);
 		GL_FramebufferRenderbufferFunc(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, teleport_depth);
 		GL_FramebufferRenderbufferFunc(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, teleport_depth);
-	}
-	/* All targets retain the same size/format until DeleteTargets. Validate
-	 * each new attachment once instead of querying the driver for every view. */
-	if ((newfbo || newimage) && GL_CheckFramebufferStatusFunc(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-	{
-		Con_Warning("Teleporter framebuffer unavailable; using classic teleporters\n");
-		teleport_failed = true;
-		return false;
+		/* All targets retain the same size/format until DeleteTargets. Validate
+		 * each new attachment once instead of querying the driver for every view. */
+		if (GL_CheckFramebufferStatusFunc(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+		{
+			Con_Warning("Teleporter framebuffer unavailable; using classic teleporters\n");
+			teleport_failed = true;
+			return false;
+		}
 	}
 	R_TeleportScissor(plane, image);
 	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -1135,6 +1144,7 @@ void R_TeleportAbort (void)
 	teleport_restore.active = false;
 }
 
+
 void R_TeleportPrepare (void)
 {
 	mat4_t mirror;
@@ -1207,130 +1217,207 @@ void R_TeleportPrepare (void)
 	R_TeleportSharePlanes();
 
 	savedents = teleport_savedents;
-
-	for (i = 0; i < teleport_numplanes && !teleport_failed; i++)
 	{
-		teleport_plane_t *plane = &teleport_planes[i];
-		int firstpass = 0, lastpass = style == 3 ? 1 : 0;
-		if (plane->seenframe != teleport_frame)
-			continue;
-		if (plane->shareof >= 0)
-		{	/* refraction comes from the plane in front; only a reflection is its own */
-			if (style != 3)
+		qboolean hidden_refreshed = false;
+
+		for (i = 0; i < teleport_numplanes && !teleport_failed; i++)
+		{
+			teleport_plane_t *plane = &teleport_planes[i];
+			int firstpass = 0, lastpass = style == 3 ? 1 : 0;
+			qboolean has_images = true, query_hidden;
+			if (plane->seenframe != teleport_frame)
 				continue;
-			firstpass = 1;
-		}
-		if (plane->shareof >= 0 ? R_TeleportPlaneHidden(plane, 1, 1) : R_TeleportGroupHidden(i, style))
-		{	/* hidden in the views just drawn: show its last images */
-			plane->ready = true;
-			continue;
-		}
-		if (!teleport_restore.active)
-		{
-			memcpy(savedents, cl_visedicts, teleport_restore.savedcount * sizeof(*savedents));
-			teleport_restore.savedentity = currententity;
-			teleport_restore.savedref = r_refdef;
-			teleport_restore.savedleaf = r_viewleaf;
-			VectorCopy(r_origin, teleport_restore.savedorigin);
-			VectorCopy(vpn, teleport_restore.savedvpn);
-			VectorCopy(vright, teleport_restore.savedright);
-			VectorCopy(vup, teleport_restore.savedup);
-			memcpy(teleport_restore.savedview, r_world_matrix, sizeof(mat4_t));
-			memcpy(teleport_restore.savedprojection, r_projection_matrix, sizeof(mat4_t));
-			teleport_restore.savedfbo = gl_draw_framebuffer;
-			teleport_restore.savedreadfbo = gl_read_framebuffer;
-			teleport_restore.savedrenderbuffer = gl_renderbuffer;
-			glGetIntegerv(GL_FRONT_FACE, &teleport_restore.savedfront);
-			glGetIntegerv(GL_SCISSOR_BOX, teleport_restore.savedscissor);
-			glGetFloatv(GL_COLOR_CLEAR_VALUE, teleport_restore.clearcolor);
-			glGetBooleanv(GL_COLOR_WRITEMASK, teleport_restore.colormask);
-			teleport_restore.scissor = glIsEnabled(GL_SCISSOR_TEST);
-			glGetBooleanv(GL_DEPTH_WRITEMASK, &teleport_restore.depthmask);
-			glGetIntegerv(GL_STENCIL_WRITEMASK, &teleport_restore.stencilmask);
-			teleport_restore.stenciltest = glIsEnabled(GL_STENCIL_TEST);
-			teleport_restore.skyroom = skyroom_drawn;
-			teleport_restore.active = true;
-			skyroom_drawn = false;
-			r_teleport_view = true;
-#ifndef SDL_THREADS_DISABLED
-			RSceneCache_WaitForWorker();
-#endif
-		}
-		for (pass = firstpass; pass <= lastpass; pass++)
-		{
-			vec3_t clipnormal, pvsorigin;
-			float clipdist;
-			if (!R_TeleportTarget(plane, pass))
-				break;
-			r_refdef = teleport_restore.savedref;
-			VectorCopy(teleport_restore.savedvpn, vpn);
-			VectorCopy(teleport_restore.savedright, vright);
-			VectorCopy(teleport_restore.savedup, vup);
-			memcpy(teleport_viewmatrix, teleport_restore.savedview, sizeof(mat4_t));
-			memcpy(teleport_projection, teleport_restore.savedprojection, sizeof(mat4_t));
-			r_teleport_reflection = pass == 1;
-			VectorScale(plane->normal, pass ? 1.0f : -1.0f, clipnormal);
-			clipdist = pass ? plane->dist : -plane->dist;
-			VectorMA(plane->center, 0.1f, clipnormal, pvsorigin);
-			r_viewleaf = Mod_PointInLeaf(pvsorigin, cl.worldmodel);
-			if (r_viewleaf->contents == CONTENTS_SOLID || r_viewleaf->contents == CONTENTS_SKY)
-				r_viewleaf = teleport_restore.savedleaf;
-			r_teleport_pvs = teleport_vis + (i * 2 + pass) * (size_t)teleport_pvsbytes;
-			if (++r_teleport_visframe == 0)
-			{
-				/* Keep zero available for newly allocated entities on wraparound. */
-				for (j = 0; j < cl.num_statics; j++)
-					cl.static_entities[j].ent->teleportvisframe = 0;
-				r_teleport_visframe = 1;
+			if (plane->shareof >= 0)
+			{	/* refraction comes from the plane in front; only a reflection is its own */
+				if (style != 3)
+					continue;
+				firstpass = 1;
 			}
-			if (pass)
-			{
-				memset(mirror, 0, sizeof(mirror));
-				for (j = 0; j < 3; j++)
-				{
-					for (k = 0; k < 3; k++)
-						mirror[j*4+k] = (j == k ? 1.0f : 0.0f) - 2.0f * plane->normal[j] * plane->normal[k];
-					mirror[12+j] = 2.0f * plane->dist * plane->normal[j];
-				}
-				mirror[15] = 1.0f;
-				Matrix4_Multiply(teleport_restore.savedview, mirror, teleport_viewmatrix);
-				VectorMA(teleport_restore.savedref.vieworg, -2.0f * (DotProduct(teleport_restore.savedref.vieworg, plane->normal) - plane->dist), plane->normal, r_refdef.vieworg);
-				VectorMA(teleport_restore.savedvpn, -2.0f * DotProduct(teleport_restore.savedvpn, plane->normal), plane->normal, vpn);
-				VectorMA(teleport_restore.savedright, -2.0f * DotProduct(teleport_restore.savedright, plane->normal), plane->normal, vright);
-				VectorMA(teleport_restore.savedup, -2.0f * DotProduct(teleport_restore.savedup, plane->normal), plane->normal, vup);
-				VectorAngles(vpn, vup, r_refdef.viewangles);
-			}
-			VectorCopy(r_refdef.vieworg, r_origin);
-			R_SetFrustum(r_fovx, r_fovy);
-			R_TeleportClip(clipnormal, clipdist);
-			R_TeleportFrustum(plane, pass);
-			cl_numvisedicts = 0;
-			for (j = 0; j < teleport_restore.savedcount; j++)
-				if (!savedents[j]->is_static)
-					cl_visedicts[cl_numvisedicts++] = savedents[j];
-			/* CL_RelinkEntities hides our body in the first-person view. */
-			if (pass && cl.viewentity > 0 && cl.viewentity < cl.num_entities && cl_numvisedicts < cl_maxvisedicts)
-			{
-				for (j = 0; j < cl_numvisedicts; j++)
-					if (cl_visedicts[j] == &cl.entities[cl.viewentity])
-						break;
-				reflectedplayer = cl.entities[cl.viewentity];
-				reflectedplayer.angles[0] *= 0.3f;
-				cl_visedicts[j] = &reflectedplayer;
-				if (j == cl_numvisedicts)
-					cl_numvisedicts++;
-			}
-			/* World lightmaps are built against currententity (the world entity
-			 * R_RenderScene set before calling us). The previous subview's
-			 * R_RenderScene leaves it NULL or stale. */
-			currententity = teleport_restore.savedentity;
-			R_MarkSurfaces();
-			R_RenderScene();
-		}
-		plane->ready = !teleport_failed;
-		if (plane->ready)
 			for (pass = firstpass; pass <= lastpass; pass++)
-				plane->imageframe[pass] = teleport_frame;
+				if (!plane->imageframe[pass])
+					has_images = false;
+			query_hidden = R_TeleportQueryHidden(plane);
+			if (query_hidden && plane->shareof < 0)
+			{
+				for (j = 0; j < teleport_numplanes; j++)
+					if (teleport_planes[j].seenframe == teleport_frame && teleport_planes[j].shareof == i &&
+						!R_TeleportQueryHidden(&teleport_planes[j]))
+					{
+						query_hidden = false;
+						break;
+					}
+			}
+			if (query_hidden && has_images)
+			{
+				if ((plane->shareof >= 0 ? R_TeleportPlaneHidden(plane, 1, 1) : R_TeleportGroupHidden(i, style)) ||
+					hidden_refreshed)
+				{	/* hidden in the views just drawn: show its last images; stagger
+					 * periodic refreshes to at most one hidden plane per view. */
+					plane->ready = true;
+					continue;
+				}
+				hidden_refreshed = true;
+			}
+			if (!teleport_restore.active)
+			{
+				memcpy(savedents, cl_visedicts, teleport_restore.savedcount * sizeof(*savedents));
+				teleport_restore.savedentity = currententity;
+				teleport_restore.savedref = r_refdef;
+				teleport_restore.savedleaf = r_viewleaf;
+				VectorCopy(r_origin, teleport_restore.savedorigin);
+				VectorCopy(vpn, teleport_restore.savedvpn);
+				VectorCopy(vright, teleport_restore.savedright);
+				VectorCopy(vup, teleport_restore.savedup);
+				memcpy(teleport_restore.savedview, r_world_matrix, sizeof(mat4_t));
+				memcpy(teleport_restore.savedprojection, r_projection_matrix, sizeof(mat4_t));
+				teleport_restore.savedfbo = gl_draw_framebuffer;
+				teleport_restore.savedreadfbo = gl_read_framebuffer;
+				teleport_restore.savedrenderbuffer = gl_renderbuffer;
+				/* Use engine-tracked GL state instead of glGet* / glIsEnabled, which
+				 * forces a full GL-thread/GPU pipeline sync (~1.3ms/frame on Apple GL). */
+				teleport_restore.savedfront = GL_CW;
+				memcpy(teleport_restore.savedscissor, r_csqc_scissor_box, sizeof(teleport_restore.savedscissor));
+				memcpy(teleport_restore.clearcolor, r_gl_clearcolor, sizeof(teleport_restore.clearcolor));
+				memcpy(teleport_restore.colormask, r_stereo_colormask, sizeof(teleport_restore.colormask));
+				teleport_restore.scissor = r_csqc_scissor_active ? GL_TRUE : GL_FALSE;
+				teleport_restore.depthmask = GL_TRUE;
+				teleport_restore.stencilmask = ~0u;
+				teleport_restore.stenciltest = GL_FALSE;
+				if (developer.value > 0)
+				{
+					static unsigned int teleport_state_checks;
+					if ((teleport_state_checks++ & 255u) == 0)
+					{
+						GLint front = 0, stencilmask = 0, scissorbox[4] = {0, 0, 0, 0};
+						GLboolean depthmask = GL_FALSE, stenciltest, scissor, colormask[4] = {0, 0, 0, 0};
+						GLfloat clearcolor[4] = {0, 0, 0, 0};
+						GLuint stencil_expect = (gl_stencilbits > 0 && gl_stencilbits < 32) ? ((1u << gl_stencilbits) - 1u) : ~0u;
+						int c;
+						glGetIntegerv(GL_FRONT_FACE, &front);
+						glGetBooleanv(GL_DEPTH_WRITEMASK, &depthmask);
+						stenciltest = glIsEnabled(GL_STENCIL_TEST);
+						glGetIntegerv(GL_STENCIL_WRITEMASK, &stencilmask);
+						scissor = glIsEnabled(GL_SCISSOR_TEST);
+						if (scissor)
+							glGetIntegerv(GL_SCISSOR_BOX, scissorbox);
+						glGetBooleanv(GL_COLOR_WRITEMASK, colormask);
+						glGetFloatv(GL_COLOR_CLEAR_VALUE, clearcolor);
+						if (front != teleport_restore.savedfront)
+							Con_DWarning("R_TeleportPrepare: GL_FRONT_FACE drift (%d != %d)\n", front, teleport_restore.savedfront);
+						if ((depthmask != GL_FALSE) != (teleport_restore.depthmask != GL_FALSE))
+							Con_DWarning("R_TeleportPrepare: GL_DEPTH_WRITEMASK drift (%d != %d)\n", (int)depthmask, (int)teleport_restore.depthmask);
+						if ((stenciltest != GL_FALSE) != (teleport_restore.stenciltest != GL_FALSE))
+							Con_DWarning("R_TeleportPrepare: GL_STENCIL_TEST drift (%d != %d)\n", (int)stenciltest, (int)teleport_restore.stenciltest);
+						if (gl_stencilbits > 0 && (((GLuint)stencilmask & stencil_expect) != stencil_expect))
+							Con_DWarning("R_TeleportPrepare: GL_STENCIL_WRITEMASK drift (0x%x != 0x%x)\n", (unsigned int)stencilmask, (unsigned int)stencil_expect);
+						if ((scissor != GL_FALSE) != (teleport_restore.scissor != GL_FALSE))
+							Con_DWarning("R_TeleportPrepare: GL_SCISSOR_TEST drift (%d != %d)\n", (int)scissor, (int)teleport_restore.scissor);
+						else if (scissor && memcmp(scissorbox, teleport_restore.savedscissor, sizeof(scissorbox)))
+							Con_DWarning("R_TeleportPrepare: GL_SCISSOR_BOX drift (%d,%d,%d,%d != %d,%d,%d,%d)\n",
+								scissorbox[0], scissorbox[1], scissorbox[2], scissorbox[3],
+								teleport_restore.savedscissor[0], teleport_restore.savedscissor[1],
+								teleport_restore.savedscissor[2], teleport_restore.savedscissor[3]);
+						for (c = 0; c < 4; c++)
+							if ((colormask[c] != GL_FALSE) != (teleport_restore.colormask[c] != GL_FALSE))
+							{
+								Con_DWarning("R_TeleportPrepare: GL_COLOR_WRITEMASK drift\n");
+								break;
+							}
+						for (c = 0; c < 4; c++)
+							if (fabsf(clearcolor[c] - teleport_restore.clearcolor[c]) > 1e-4f)
+							{
+								Con_DWarning("R_TeleportPrepare: GL_COLOR_CLEAR_VALUE drift (%.3f,%.3f,%.3f,%.3f != %.3f,%.3f,%.3f,%.3f)\n",
+									clearcolor[0], clearcolor[1], clearcolor[2], clearcolor[3],
+									teleport_restore.clearcolor[0], teleport_restore.clearcolor[1],
+									teleport_restore.clearcolor[2], teleport_restore.clearcolor[3]);
+								break;
+							}
+					}
+				}
+				teleport_restore.skyroom = skyroom_drawn;
+				teleport_restore.active = true;
+				skyroom_drawn = false;
+				r_teleport_view = true;
+#ifndef SDL_THREADS_DISABLED
+				if (style != 3)
+					RSceneCache_WaitForWorker();
+#endif
+			}
+			for (pass = firstpass; pass <= lastpass; pass++)
+			{
+				vec3_t clipnormal, pvsorigin;
+				float clipdist;
+				if (!R_TeleportTarget(plane, pass))
+					break;
+				r_refdef = teleport_restore.savedref;
+				VectorCopy(teleport_restore.savedvpn, vpn);
+				VectorCopy(teleport_restore.savedright, vright);
+				VectorCopy(teleport_restore.savedup, vup);
+				memcpy(teleport_viewmatrix, teleport_restore.savedview, sizeof(mat4_t));
+				memcpy(teleport_projection, teleport_restore.savedprojection, sizeof(mat4_t));
+				r_teleport_reflection = pass == 1;
+				VectorScale(plane->normal, pass ? 1.0f : -1.0f, clipnormal);
+				clipdist = pass ? plane->dist : -plane->dist;
+				VectorMA(plane->center, 0.1f, clipnormal, pvsorigin);
+				r_viewleaf = Mod_PointInLeaf(pvsorigin, cl.worldmodel);
+				if (r_viewleaf->contents == CONTENTS_SOLID || r_viewleaf->contents == CONTENTS_SKY)
+					r_viewleaf = teleport_restore.savedleaf;
+				r_teleport_pvs = teleport_vis + (i * 2 + pass) * (size_t)teleport_pvsbytes;
+				if (++r_teleport_visframe == 0)
+				{
+					/* Keep zero available for newly allocated entities on wraparound. */
+					for (j = 0; j < cl.num_statics; j++)
+						cl.static_entities[j].ent->teleportvisframe = 0;
+					r_teleport_visframe = 1;
+				}
+				if (pass)
+				{
+					memset(mirror, 0, sizeof(mirror));
+					for (j = 0; j < 3; j++)
+					{
+						for (k = 0; k < 3; k++)
+							mirror[j*4+k] = (j == k ? 1.0f : 0.0f) - 2.0f * plane->normal[j] * plane->normal[k];
+						mirror[12+j] = 2.0f * plane->dist * plane->normal[j];
+					}
+					mirror[15] = 1.0f;
+					Matrix4_Multiply(teleport_restore.savedview, mirror, teleport_viewmatrix);
+					VectorMA(teleport_restore.savedref.vieworg, -2.0f * (DotProduct(teleport_restore.savedref.vieworg, plane->normal) - plane->dist), plane->normal, r_refdef.vieworg);
+					VectorMA(teleport_restore.savedvpn, -2.0f * DotProduct(teleport_restore.savedvpn, plane->normal), plane->normal, vpn);
+					VectorMA(teleport_restore.savedright, -2.0f * DotProduct(teleport_restore.savedright, plane->normal), plane->normal, vright);
+					VectorMA(teleport_restore.savedup, -2.0f * DotProduct(teleport_restore.savedup, plane->normal), plane->normal, vup);
+					VectorAngles(vpn, vup, r_refdef.viewangles);
+				}
+				VectorCopy(r_refdef.vieworg, r_origin);
+				R_TeleportClip(clipnormal, clipdist);
+				R_TeleportFrustum(plane, pass);
+				cl_numvisedicts = 0;
+				for (j = 0; j < teleport_restore.savedcount; j++)
+					if (!savedents[j]->is_static)
+						cl_visedicts[cl_numvisedicts++] = savedents[j];
+				/* CL_RelinkEntities hides our body in the first-person view. */
+				if (pass && cl.viewentity > 0 && cl.viewentity < cl.num_entities && cl_numvisedicts < cl_maxvisedicts)
+				{
+					for (j = 0; j < cl_numvisedicts; j++)
+						if (cl_visedicts[j] == &cl.entities[cl.viewentity])
+							break;
+					reflectedplayer = cl.entities[cl.viewentity];
+					reflectedplayer.angles[0] *= 0.3f;
+					cl_visedicts[j] = &reflectedplayer;
+					if (j == cl_numvisedicts)
+						cl_numvisedicts++;
+				}
+				/* World lightmaps are built against currententity (the world entity
+				 * R_RenderScene set before calling us). The previous subview's
+				 * R_RenderScene leaves it NULL or stale. */
+				currententity = teleport_restore.savedentity;
+				R_MarkSurfaces();
+				R_RenderScene();
+			}
+			plane->ready = !teleport_failed;
+			if (plane->ready)
+				for (pass = firstpass; pass <= lastpass; pass++)
+					plane->imageframe[pass] = teleport_frame;
+		}
 	}
 	for (i = 0; i < teleport_numplanes; i++)
 	{
@@ -1349,10 +1436,20 @@ void R_TeleportPrepare (void)
 	 * an empty list, then restore exactly the original visible entities. */
 	cl_numvisedicts = 0;
 	R_MarkSurfaces();
+#ifndef SDL_THREADS_DISABLED
+	RSceneCache_FinishTeleport();
+#endif
 	memcpy(cl_visedicts, savedents, teleport_restore.savedcount * sizeof(*savedents));
 	cl_numvisedicts = teleport_restore.savedcount;
 	teleport_restore.active = false;
 }
+
+typedef struct
+{
+	msurface_t *surf;
+	int index;
+	float dist;
+} teleport_drawface_t;
 
 qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 {
@@ -1362,7 +1459,9 @@ qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 	const float *matrix = NULL;
 	vec3_t normal, center;
 	float dist, alpha, mins[2], maxs[2];
-	int index;
+	int index, k, numfaces = 0, capfaces = 64, style = (int)r_telestyle.value;
+	teleport_drawface_t stackfaces[64], *faces = stackfaces;
+	GLuint last_refract = 0, last_reflect = 0;
 	if (r_teleport_view)
 		return true; /* Match FTE's default one-level portal recursion. */
 	if (skyroom_drawing || !R_TeleportActive() || !teleport_program || !chain->texinfo->texture->tele_normal)
@@ -1372,36 +1471,82 @@ qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 		R_TeleportEntityMatrix(ent, entitymatrix);
 		matrix = entitymatrix;
 	}
+	VectorCopy(r_refdef.vieworg, worldeye); // includes the current stereo eye offset
+	worldeye[3] = 1;
 	for (s = chain; s; s = s->texturechain)
 	{
 		R_TeleportPlane(s, matrix, normal, &dist, center);
 		index = R_TeleportFindPlane(normal, dist, true);
 		if (index >= 0 && teleport_planes[index].ready)
+		{
+			if (numfaces == capfaces)
+			{
+				int newcap = capfaces * 2;
+				teleport_drawface_t *grown = (faces == stackfaces) ?
+					malloc((size_t)newcap * sizeof(*grown)) :
+					realloc(faces, (size_t)newcap * sizeof(*grown));
+				if (!grown)
+				{
+					if (faces != stackfaces)
+						free(faces);
+					return false;
+				}
+				if (faces == stackfaces)
+					memcpy(grown, stackfaces, (size_t)numfaces * sizeof(*grown));
+				faces = grown;
+				capfaces = newcap;
+			}
+			faces[numfaces].surf = s;
+			faces[numfaces].index = index;
+			faces[numfaces].dist = DotProduct(worldeye, normal) - dist;
+			numfaces++;
 			continue;
+		}
 		/* Collection drops faces this view can never draw; skip them too. */
 		if (index < 0 && teleport_screenframe == teleport_frame &&
 			!R_TeleportScreenBounds(s, matrix, mins, maxs))
 			continue;
+		if (faces != stackfaces)
+			free(faces);
 		return false;
 	}
-	VectorCopy(r_refdef.vieworg, worldeye); // includes the current stereo eye offset
-	worldeye[3] = 1;
 	if (matrix)
 	{
 		if (!Matrix4_Invert(matrix, inverse))
+		{
+			if (faces != stackfaces)
+				free(faces);
 			return false;
+		}
 		Matrix4_Transform4(inverse, worldeye, eye);
 	}
 	else
 		memcpy(eye, worldeye, sizeof(eye));
 	alpha = GL_WaterAlphaForEntitySurface(ent, chain);
+	/* For opaque teleporters, draw front-to-back so nearer slab faces write
+	 * depth before farther parallel faces, letting Early-Z and occlusion
+	 * queries drop occluded back faces (and their style-3 reflection passes). */
+	if (alpha >= 1.0f && numfaces > 1)
+	{
+		for (k = 1; k < numfaces; k++)
+		{
+			teleport_drawface_t cur = faces[k];
+			int prev = k - 1;
+			while (prev >= 0 && faces[prev].dist > cur.dist)
+			{
+				faces[prev + 1] = faces[prev];
+				prev--;
+			}
+			faces[prev + 1] = cur;
+		}
+	}
 	GL_DisableMultitexture();
 	GL_UseProgramFunc(teleport_program);
 	GL_Uniform1fFunc(teleport_time, cl.time);
 	GL_Uniform3fFunc(teleport_eye, eye[0], eye[1], eye[2]);
 	GL_Uniform1fFunc(teleport_alpha, alpha);
 	GL_Uniform2fFunc(teleport_strength, TELEPORT_REFRACT_STRENGTH, TELEPORT_REFLECT_STRENGTH);
-	GL_Uniform1iFunc(teleport_reflect, (int)r_telestyle.value == 3);
+	GL_Uniform1iFunc(teleport_reflect, style == 3);
 	GL_Uniform1iFunc(teleport_fogmode, Fog_GetMode());
 	GL_DisableVertexAttribArrayFunc(0);
 	if (alpha < 1)
@@ -1413,19 +1558,27 @@ qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 	GL_Bind(chain->texinfo->texture->tele_normal);
 	GL_SelectTexture(GL_TEXTURE3);
 	GL_Bind(chain->texinfo->texture->gltexture);
-	for (s = chain; s; s = s->texturechain)
+	for (k = 0; k < numfaces; k++)
 	{
 		const teleport_plane_t *refraction;
-		GLuint query;
-		R_TeleportPlane(s, matrix, normal, &dist, center);
-		index = R_TeleportFindPlane(normal, dist, true);
-		if (index < 0 || !teleport_planes[index].ready)
-			continue; /* off screen, see above */
+		GLuint refract_tex, reflect_tex, query;
+		s = faces[k].surf;
+		index = faces[k].index;
 		refraction = teleport_planes[index].shareof >= 0 ? &teleport_planes[teleport_planes[index].shareof] : &teleport_planes[index];
-		GL_SelectTexture(GL_TEXTURE1);
-		glBindTexture(GL_TEXTURE_2D, (int)r_telestyle.value == 3 ? teleport_planes[index].image[1] : refraction->image[0]);
-		GL_SelectTexture(GL_TEXTURE0);
-		glBindTexture(GL_TEXTURE_2D, refraction->image[0]);
+		refract_tex = refraction->image[0];
+		reflect_tex = style == 3 ? teleport_planes[index].image[1] : refract_tex;
+		if (reflect_tex != last_reflect)
+		{
+			GL_SelectTexture(GL_TEXTURE1);
+			glBindTexture(GL_TEXTURE_2D, reflect_tex);
+			last_reflect = reflect_tex;
+		}
+		if (refract_tex != last_refract)
+		{
+			GL_SelectTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_2D, refract_tex);
+			last_refract = refract_tex;
+		}
 		/* FTE's vertex normal and Eye are both in model space here. */
 		VectorScale(s->plane->normal, (s->flags & SURF_PLANEBACK) ? -1.0f : 1.0f, normal);
 		GL_Uniform3fFunc(teleport_normal, normal[0], normal[1], normal[2]);
@@ -1437,6 +1590,8 @@ qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 			GL_EndQueryFunc(GL_SAMPLES_PASSED);
 		rs_brushpasses++;
 	}
+	if (faces != stackfaces)
+		free(faces);
 	GL_UseProgramFunc(0);
 	glDepthMask(GL_TRUE);
 	glDisable(GL_BLEND);

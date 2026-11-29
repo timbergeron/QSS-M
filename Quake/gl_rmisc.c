@@ -175,7 +175,11 @@ static void R_SetClearColor_f (cvar_t *var)
 
 	s = (int)r_clearcolor.value & 0xFF;
 	rgb = (byte*)(d_8to24table + s);
-	glClearColor (rgb[0]/255.0,rgb[1]/255.0,rgb[2]/255.0,0);
+	r_gl_clearcolor[0] = rgb[0]/255.0f;
+	r_gl_clearcolor[1] = rgb[1]/255.0f;
+	r_gl_clearcolor[2] = rgb[2]/255.0f;
+	r_gl_clearcolor[3] = 0.0f;
+	glClearColor (r_gl_clearcolor[0], r_gl_clearcolor[1], r_gl_clearcolor[2], r_gl_clearcolor[3]);
 }
 
 /*

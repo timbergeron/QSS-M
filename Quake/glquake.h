@@ -203,6 +203,10 @@ extern cvar_t r_telestyle_detail;
 extern qboolean r_teleport_view, r_teleport_reflection;
 extern byte *r_teleport_pvs;
 extern unsigned int r_teleport_visframe;
+extern GLfloat r_gl_clearcolor[4];
+extern GLboolean r_stereo_colormask[4];
+extern qboolean r_csqc_scissor_active;
+extern GLint r_csqc_scissor_box[4];
 float GL_WaterAlphaForEntitySurface (entity_t *ent, msurface_t *s);
 qboolean R_TeleportActive (void);
 void R_TeleportLoadNormal (qmodel_t *model, texture_t *texture, enum srcformat format,
@@ -787,6 +791,7 @@ void RSceneCache_Cleanup(qmodel_t *mod);
 void RSceneCache_Shutdown(void);
 void RSceneCache_WaitForWorker(void);
 void RSceneCache_AbortTeleport(void);
+void RSceneCache_FinishTeleport(void);
 qboolean RSceneCache_DrawSkySurfDepth(void);	//Draws sky surfaces.
 qboolean RSceneCache_HasSky(void);
 #endif

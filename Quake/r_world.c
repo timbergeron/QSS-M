@@ -245,22 +245,25 @@ void R_MarkSurfaces (void)
 	for (i=0 ; i<lightmap_count ; i++)
 		lightmaps[i].polys = NULL;
 
-	// check this leaf for water portals
-	// TODO: loop through all water surfs and use distance to leaf cullbox
-	nearwaterportal = r_scenecache.value!=0;
-	for (i=0, mark = r_viewleaf->firstmarksurface; i < r_viewleaf->nummarksurfaces; i++, mark++)
-		if ((*mark)->flags & SURF_DRAWTURB)
-			nearwaterportal = true;
-
 	// choose vis data
 	if (r_teleport_pvs)
 		vis = r_teleport_pvs;
-	else if (r_refdef.csqc.projection.orthographic || r_novis.value || r_viewleaf->contents == CONTENTS_SOLID || r_viewleaf->contents == CONTENTS_SKY)
-		vis = Mod_NoVisPVS (cl.worldmodel);
-	else if (nearwaterportal)
-		vis = SV_FatPVS (r_origin, cl.worldmodel);
 	else
-		vis = Mod_LeafPVS (r_viewleaf, cl.worldmodel);
+	{
+		// check this leaf for water portals
+		// TODO: loop through all water surfs and use distance to leaf cullbox
+		nearwaterportal = r_scenecache.value!=0;
+		for (i=0, mark = r_viewleaf->firstmarksurface; i < r_viewleaf->nummarksurfaces; i++, mark++)
+			if ((*mark)->flags & SURF_DRAWTURB)
+				nearwaterportal = true;
+
+		if (r_refdef.csqc.projection.orthographic || r_novis.value || r_viewleaf->contents == CONTENTS_SOLID || r_viewleaf->contents == CONTENTS_SKY)
+			vis = Mod_NoVisPVS (cl.worldmodel);
+		else if (nearwaterportal)
+			vis = SV_FatPVS (r_origin, cl.worldmodel);
+		else
+			vis = Mod_LeafPVS (r_viewleaf, cl.worldmodel);
+	}
 
 	r_visframecount++;
 
@@ -276,8 +279,10 @@ void R_MarkSurfaces (void)
 #ifndef SDL_THREADS_DISABLED
 	if (RSceneCache_Queue(vis))
 	{
-		RSceneCache_MarkTeleportSurfaces();
-		R_MarkGrassSurfaces(vis);
+		if (!r_teleport_view)
+			RSceneCache_MarkTeleportSurfaces();
+		if (!(r_teleport_view && r_telestyle_detail.value < 2))
+			R_MarkGrassSurfaces(vis);
 		return;
 	}
 	lightmaps_skipupdates = false;
@@ -5353,6 +5358,8 @@ static void R_DrawGrassBlades (qmodel_t *model, entity_t *ent, texchain_t chain)
 
 	if (!R_GrassBladesActive() || r_drawflat_cheatsafe || r_lightmap_cheatsafe)
 		return;
+	if (r_teleport_view && r_telestyle_detail.value < 2)
+		return; /* r_telestyle_detail: no 3D grass blades in teleporter views */
 	if (!model || !R_GrassEntityAllowsGrass(ent))
 		return;
 	presencecache = R_GrassGetPresenceCache(model, true);
@@ -7842,7 +7849,7 @@ void R_DrawWorld_Water (void)
 #ifndef SDL_THREADS_DISABLED
 	if (gl_vbo_able && gl_bmodel_vbo && RSceneCache_WillDraw())
 	{
-		if (RSceneCache_HasTeleportChains())
+		if (!r_teleport_view && RSceneCache_HasTeleportChains())
 			R_DrawTextureChains_Water (cl.worldmodel, NULL, chain_world);
 		RSceneCache_Draw(true);
 		return;
@@ -7944,6 +7951,10 @@ static struct
 
 	struct rscenecache_s *drawing;
 	struct rscenecache_s *teleportmain; // retained while the teleporter renders its extra views
+	byte *teleportpendingpvs;
+	size_t teleportpendingpvsbytes;
+	qmodel_t *teleportpendingmodel;
+	qboolean teleportpending;
 	qboolean doingskybox;
 
 	struct rscenecache_s
@@ -7958,6 +7969,7 @@ static struct
 		byte *cachedsubmodels;	//one bit for each.
 		unsigned int numcachedsubmodels;
 		qboolean zfix;		// affects which static submodels can be baked
+		qboolean teleportonly;	// built for a teleporter subview PVS; not a main-view fallback
 		byte *visitedsurfs;	//worker-private surface visitation bitmap
 
 		unsigned int brushpolys;
@@ -9236,7 +9248,10 @@ void RSceneCache_WaitForWorker(void)
 void RSceneCache_AbortTeleport(void)
 {
 	rscenecache.teleportmain = NULL;
+	rscenecache.teleportpending = false;
+	rscenecache.teleportpendingmodel = NULL;
 	rscenecache.drawing = NULL;
+	rscenecache.doingskybox = false;
 	skipsubmodels = NULL;
 }
 
@@ -9258,10 +9273,351 @@ static qboolean RSceneCache_HasTeleportChains(void)
 	return rscenecache.drawing != NULL && rscenecache.drawing->teleportchains;
 }
 
+static qboolean RSceneCache_PVSCoversTight(const byte *superset, const byte *subset, unsigned int rowbytes)
+{
+	unsigned int k, sup_bits = 0, sub_bits = 0;
+	for (k = 0; k < rowbytes; k++)
+	{
+		byte a = superset[k], b = subset[k];
+		if (b & ~a)
+			return false;
+		while (a) { a &= (byte)(a - 1); sup_bits++; }
+		while (b) { b &= (byte)(b - 1); sub_bits++; }
+	}
+	/* Avoid reusing a huge whole-room cache for a tiny alcove subview. */
+	return sup_bits <= sub_bits * 2 + 16;
+}
+
+static void RSceneCache_CollectStaticEntities(const byte *vis, qboolean emit_particles)
+{
+	int e;
+	for (e = 0; e < cl.num_statics; e++)
+	{
+		struct cl_static_entities_s *test = &cl.static_entities[e];
+		entity_t *pent = test->ent;
+
+		if (pent->is_client_candle && !r_drawcandle.value)
+			continue;
+
+		if (pent->model && cl_numvisedicts < cl_maxvisedicts)
+		{
+			if (CL_CTFPugSwapEntityModel(pent))
+				CL_LinkStaticEnt(test);
+
+			if (test->num_clusters<=MAX_ENT_LEAFS)
+			{
+				unsigned int i;
+				for (i=0 ; i < test->num_clusters ; i++)
+					if (vis[test->clusternums[i] >> 3] & (1 << (test->clusternums[i]&7) ))
+						break;
+				if (i == test->num_clusters)
+					continue;	//not visible.
+			}//else too many clusters, we were not tracking this ent properly. assume its visible and hope frustum checks later will stop it... they ARE frustum checked, right?
+
+			if (R_CullBox(test->absmin, test->absmax))
+				continue;
+
+#ifdef PSET_SCRIPT
+			if (emit_particles)
+			{
+				if (pent->netstate.emiteffectnum > 0)
+				{
+					float t = cl.time-cl.oldtime;
+					vec3_t axis[3];
+					if (t < 0) t = 0; else if (t > 0.1) t= 0.1;
+					AngleVectors(pent->angles, axis[0], axis[1], axis[2]);
+					if (pent->model->type == mod_alias)
+						axis[0][2] *= -1;	//stupid vanilla bug
+					PScript_RunParticleEffectState(pent->origin, axis[0], t, cl.particle_precache[pent->netstate.emiteffectnum].index, &pent->emitstate);
+				}
+				else if (pent->model->emiteffect >= 0)
+				{
+					float t = cl.time-cl.oldtime;
+					vec3_t axis[3];
+					if (t < 0) t = 0; else if (t > 0.1) t= 0.1;
+					AngleVectors(pent->angles, axis[0], axis[1], axis[2]);
+					if (pent->model->flags & MOD_EMITFORWARDS)
+					{
+						if (pent->model->type == mod_alias)
+							axis[0][2] *= -1;	//stupid vanilla bug
+					}
+					else
+						VectorScale(axis[2], -1, axis[0]);
+					PScript_RunParticleEffectState(pent->origin, axis[0], t, pent->model->emiteffect, &pent->emitstate);
+					if (pent->model->flags & MOD_EMITREPLACE)
+						continue;
+				}
+			}
+			else if (pent->netstate.emiteffectnum <= 0 && pent->model->emiteffect >= 0 &&
+				(pent->model->flags & MOD_EMITREPLACE))
+				continue;
+#endif
+			cl_visedicts[cl_numvisedicts++] = pent;
+		}
+	}
+}
+
+static qboolean RSceneCache_SelectTeleportCache(const byte *vis, unsigned int rowbytes, size_t submodelbytes, qboolean want_spatial_cells)
+{
+	struct rscenecache_s *maincache, *c, *best = NULL;
+
+	if (!rscenecache.teleportmain && rscenecache.drawing)
+		rscenecache.teleportmain = rscenecache.drawing;
+	maincache = rscenecache.teleportmain;
+	if (!maincache ||
+		maincache->worldmodel != cl.worldmodel ||
+		maincache->zfix != !!gl_zfix.value ||
+		maincache->lightmaps != (unsigned int)(lightmap_count + 1) ||
+		maincache->numtextures != (unsigned int)cl.worldmodel->numtextures)
+	{
+		if (rscenecache.thread)
+			RSceneCache_WaitForWorker();
+		rscenecache.drawing = NULL;
+		return false;
+	}
+
+	if (maincache->want_spatial_cells == want_spatial_cells &&
+		SDL_GetAtomicInt(&maincache->status) != SCS_DISCARDED &&
+		RSceneCache_PVSCoversTight(maincache->pvs, vis, rowbytes))
+	{
+		best = maincache;
+	}
+	else
+	{
+		for (c = rscenecache.cache; c; c = c->next)
+		{
+			int st;
+			if (c == maincache)
+				continue;
+			if (c->worldmodel != cl.worldmodel || c->zfix != !!gl_zfix.value ||
+				c->lightmaps != (unsigned int)(lightmap_count + 1) ||
+				c->numtextures != (unsigned int)cl.worldmodel->numtextures ||
+				c->want_spatial_cells != want_spatial_cells)
+				continue;
+			st = SDL_GetAtomicInt(&c->status);
+			if (st != SCS_FINISHED && st != SCS_COMPUTED)
+				continue;
+			if (memcmp(c->cachedsubmodels, maincache->cachedsubmodels, submodelbytes))
+				continue;
+			if (!RSceneCache_PVSCoversTight(c->pvs, vis, rowbytes))
+				continue;
+			best = c;
+			if (!memcmp(c->pvs, vis, rowbytes))
+				break;
+		}
+	}
+
+	if (best)
+	{
+		RSceneCache_CollectStaticEntities(vis, false);
+		best->hostframe = host_framecount;
+		rscenecache.drawing = best;
+		rscenecache.doingskybox = false;
+		return true;
+	}
+
+	// No live cache covers this subview's PVS. Queue a background build after
+	// R_TeleportPrepare restores the main view, and drain the worker before
+	// legacy R_MarkSurfaces writes shared lightmap storage.
+	if (!rscenecache.teleportpending && rowbytes > 0)
+	{
+		if (rowbytes > rscenecache.teleportpendingpvsbytes)
+		{
+			byte *grown = realloc(rscenecache.teleportpendingpvs, rowbytes);
+			if (grown)
+			{
+				rscenecache.teleportpendingpvs = grown;
+				rscenecache.teleportpendingpvsbytes = rowbytes;
+			}
+		}
+		if (rowbytes <= rscenecache.teleportpendingpvsbytes)
+		{
+			memcpy(rscenecache.teleportpendingpvs, vis, rowbytes);
+			rscenecache.teleportpendingmodel = cl.worldmodel;
+			rscenecache.teleportpending = true;
+		}
+	}
+	RSceneCache_WaitForWorker();
+	rscenecache.drawing = NULL;
+	return false;
+}
+
+#define RSCENECACHE_TELEPORT_MAX_CACHES 8
+
+void RSceneCache_FinishTeleport(void)
+{
+	struct rscenecache_s *maincache, *cache, *oldest = NULL;
+	unsigned int rowbytes, oldestage = 3, count = 0;
+	size_t submodelbytes, surfacebytes;
+	qboolean want_spatial_cells;
+
+	if (!rscenecache.teleportpending)
+		return;
+	rscenecache.teleportpending = false;
+	if ((int)r_telestyle.value != 3)
+		return;
+
+	maincache = rscenecache.drawing;
+	if (!maincache || !rscenecache.thread || !RSceneCache_CanDraw() || !r_scenecache.value ||
+		r_fullbright_cheatsafe || r_lightmap_cheatsafe || r_drawflat_cheatsafe ||
+		!cl.worldmodel || cl.worldmodel != rscenecache.teleportpendingmodel ||
+		maincache->worldmodel != cl.worldmodel ||
+		cl.worldmodel->numleafs < 0 || cl.worldmodel->numsubmodels < 0 || cl.worldmodel->numsurfaces < 0)
+		return;
+
+	rowbytes = (unsigned int)((cl.worldmodel->numleafs + 7) >> 3);
+	if (!rowbytes || rowbytes > rscenecache.teleportpendingpvsbytes)
+		return;
+	submodelbytes = ((size_t)cl.worldmodel->numsubmodels + 7) >> 3;
+	surfacebytes = ((size_t)cl.worldmodel->numsurfaces + 7) >> 3;
+	want_spatial_cells = (!cl.worldmodel->visdata || r_novis.value != 0.0f || r_refdef.csqc.projection.orthographic);
+
+	if (maincache->lightmaps != (unsigned int)(lightmap_count + 1) ||
+		maincache->numtextures != (unsigned int)cl.worldmodel->numtextures)
+		return;
+
+	// Only queue when the worker is completely idle so we never block or delay
+	// a main-view cache build or dlight job.
+	for (cache = rscenecache.cache; cache; cache = cache->next)
+	{
+		int st = SDL_GetAtomicInt(&cache->status);
+		if (st == SCS_BUILDING)
+			return;
+		if (cache->worldmodel == cl.worldmodel)
+		{
+			count++;
+			if (st != SCS_DISCARDED &&
+				cache->zfix == !!gl_zfix.value &&
+				cache->lightmaps == (unsigned int)(lightmap_count + 1) &&
+				cache->numtextures == (unsigned int)cl.worldmodel->numtextures &&
+				cache->want_spatial_cells == want_spatial_cells &&
+				!memcmp(cache->cachedsubmodels, maincache->cachedsubmodels, submodelbytes) &&
+				RSceneCache_PVSCoversTight(cache->pvs, rscenecache.teleportpendingpvs, rowbytes))
+				return; // already covered
+		}
+	}
+
+	SDL_LockMutex(rscenecache.mutex);
+	if (rscenecache.processing || rscenecache.dlightjob.cache)
+	{
+		SDL_UnlockMutex(rscenecache.mutex);
+		return;
+	}
+	SDL_UnlockMutex(rscenecache.mutex);
+
+	for (cache = rscenecache.cache; cache; cache = cache->next)
+	{
+		unsigned int age;
+		if (cache == maincache || cache->worldmodel != cl.worldmodel)
+			continue;
+		if (cache->lightmaps != (unsigned int)(lightmap_count + 1) ||
+			cache->numtextures != (unsigned int)cl.worldmodel->numtextures)
+			continue;
+		if (SDL_GetAtomicInt(&cache->status) == SCS_DISCARDED)
+		{
+			oldest = cache;
+			break;
+		}
+		age = host_framecount - cache->hostframe;
+		if (age >= oldestage)
+		{
+			oldestage = age;
+			oldest = cache;
+		}
+	}
+
+	if (oldest)
+	{
+		unsigned int e;
+		cache = oldest;
+		for (e = 0; e < cache->numtextures * cache->lightmaps * 2; e++)
+			cache->batches[e].numidx = 0;
+		cache->drawtexturecount = 0;
+		cache->hassky = false;
+		if (cache->drawtextureflags)
+			memset(cache->drawtextureflags, 0, cache->numtextures * sizeof(*cache->drawtextureflags));
+	}
+	else if (count < RSCENECACHE_TELEPORT_MAX_CACHES)
+	{
+		size_t batchcount, cachesize, numtextures, numlightmaps;
+		numtextures = (size_t)cl.worldmodel->numtextures;
+		numlightmaps = (size_t)(lightmap_count + 1);
+		if (numlightmaps && numtextures > ((size_t)-1) / numlightmaps / 2)
+			return;
+		batchcount = numtextures * numlightmaps * 2;
+		cachesize = offsetof(struct rscenecache_s, batches);
+		if (batchcount > ((size_t)-1 - cachesize) / sizeof(*cache->batches))
+			return;
+		cachesize += sizeof(*cache->batches) * batchcount;
+		if (numtextures > ((size_t)-1 - cachesize) / sizeof(*cache->drawtextures))
+			return;
+		cachesize += sizeof(*cache->drawtextures) * numtextures;
+		if (numtextures > (size_t)-1 - cachesize)
+			return;
+		cachesize += numtextures * sizeof(*cache->drawtextureflags);
+		if ((size_t)rowbytes > (size_t)-1 - cachesize)
+			return;
+		cachesize += rowbytes;
+		if (submodelbytes > (size_t)-1 - cachesize)
+			return;
+		cachesize += submodelbytes;
+		if (surfacebytes > (size_t)-1 - cachesize)
+			return;
+		cachesize += surfacebytes;
+
+		cache = calloc(1, cachesize);
+		if (!cache)
+			return;
+		cache->next = rscenecache.cache;
+		rscenecache.cache = cache;
+		cache->lightmaps = lightmap_count + 1;
+		cache->numtextures = cl.worldmodel->numtextures;
+		cache->drawtextures = (unsigned int *)&cache->batches[batchcount];
+		cache->drawtextureflags = (byte *)(cache->drawtextures + cache->numtextures);
+		cache->pvs = cache->drawtextureflags + cache->numtextures;
+		cache->worldmodel = cl.worldmodel;
+		cache->cachedsubmodels = cache->pvs + rowbytes;
+		cache->visitedsurfs = cache->cachedsubmodels + submodelbytes;
+		cache->numcachedsubmodels = cl.worldmodel->numsubmodels;
+	}
+	else
+		return;
+
+	rscenecache_lastdlights.valid = false;
+	SDL_SetAtomicInt(&cache->status, SCS_BUILDING);
+	VectorCopy(r_origin, cache->pos);
+	cache->hostframe = host_framecount;
+	cache->zfix = !!gl_zfix.value;
+	cache->teleportonly = true;
+	cache->want_spatial_cells = want_spatial_cells;
+	cache->spatial_ready = false;
+	memcpy(cache->pvs, rscenecache.teleportpendingpvs, rowbytes);
+	memcpy(cache->cachedsubmodels, maincache->cachedsubmodels, submodelbytes);
+	memset(cache->visitedsurfs, 0, surfacebytes);
+	RSceneCache_CopyDlights(cache->dlights, cl_dlights, countof(cache->dlights));
+	cache->time = cl.time;
+	cache->flashblend = !!gl_flashblend.value;
+	cache->oldskyleaf = !!r_oldskyleaf.value;
+	cache->dynamic = !!r_dynamic.value;
+	cache->dlightframecount = r_framecount;
+	R_LightmapBuildState_Snapshot(&cache->lightmapstate);
+	cache->hassky = false;
+
+	SDL_LockMutex(rscenecache.mutex);
+	if (!rscenecache.processing && !rscenecache.dlightjob.cache)
+	{
+		rscenecache.processing = cache;
+		SDL_SignalCondition(rscenecache.wt_cond);
+	}
+	else
+		SDL_SetAtomicInt(&cache->status, SCS_DISCARDED);
+	SDL_UnlockMutex(rscenecache.mutex);
+}
+
 static qboolean RSceneCache_Queue(byte *vis)
 {
 //	int type = 0;
-	struct rscenecache_s *cache, *best = NULL, *building;
+	struct rscenecache_s *cache, *best = NULL, *building, *anybuilding;
 	float bdist=FLT_MAX, d;	//bdist should match fatpvs size, so we don't have invisible walls.
 	vec3_t offset;
 	unsigned int rowbytes = (cl.worldmodel->numleafs+7)>>3;
@@ -9293,10 +9649,15 @@ static qboolean RSceneCache_Queue(byte *vis)
 
 	if (r_teleport_view)
 	{
-		if (rscenecache.drawing)
-			rscenecache.teleportmain = rscenecache.drawing;
-		rscenecache.drawing = NULL;
-		return false;
+		if ((int)r_telestyle.value != 3)
+		{
+			if (!rscenecache.teleportmain && rscenecache.drawing)
+				rscenecache.teleportmain = rscenecache.drawing;
+			rscenecache.drawing = NULL;
+			return false;
+		}
+		const qboolean want_spatial = (!cl.worldmodel->visdata || r_novis.value != 0.0f || r_refdef.csqc.projection.orthographic);
+		return RSceneCache_SelectTeleportCache(vis, rowbytes, submodelbytes, want_spatial);
 	}
 	if (rscenecache.teleportmain)
 	{
@@ -9305,6 +9666,7 @@ static qboolean RSceneCache_Queue(byte *vis)
 		// queuing lighting/build work a second time in the same view.
 		rscenecache.drawing = rscenecache.teleportmain;
 		rscenecache.teleportmain = NULL;
+		rscenecache.doingskybox = false;
 		return true;
 	}
 	rscenecache.drawing = NULL;	//still need to figure out which cache to use.
@@ -9334,64 +9696,7 @@ static qboolean RSceneCache_Queue(byte *vis)
 		settingconflict=false, Con_DPrintf("r_scenecache: Enabled\n");
 
 	//we're not walking leafs here, so we need to handle static ents specially. and before the following loop...
-	for (e = 0; e < cl.num_statics; e++)
-	{
-		struct cl_static_entities_s *test = &cl.static_entities[e];
-		entity_t *pent = test->ent;
-
-		if (pent->is_client_candle && !r_drawcandle.value)
-			continue;
-
-		if (pent->model && cl_numvisedicts < cl_maxvisedicts)
-		{
-			if (CL_CTFPugSwapEntityModel(pent))
-				CL_LinkStaticEnt(test);
-
-			if (test->num_clusters<=MAX_ENT_LEAFS)
-			{
-				unsigned int i;
-				for (i=0 ; i < test->num_clusters ; i++)
-					if (vis[test->clusternums[i] >> 3] & (1 << (test->clusternums[i]&7) ))
-						break;
-				if (i == test->num_clusters)
-					continue;	//not visible.
-			}//else too many clusters, we were not tracking this ent properly. assume its visible and hope frustum checks later will stop it... they ARE frustum checked, right?
-
-			if (R_CullBox(test->absmin, test->absmax))
-				continue;
-
-#ifdef PSET_SCRIPT
-			if (pent->netstate.emiteffectnum > 0)
-			{
-				float t = cl.time-cl.oldtime;
-				vec3_t axis[3];
-				if (t < 0) t = 0; else if (t > 0.1) t= 0.1;
-				AngleVectors(pent->angles, axis[0], axis[1], axis[2]);
-				if (pent->model->type == mod_alias)
-					axis[0][2] *= -1;	//stupid vanilla bug
-				PScript_RunParticleEffectState(pent->origin, axis[0], t, cl.particle_precache[pent->netstate.emiteffectnum].index, &pent->emitstate);
-			}
-			else if (pent->model->emiteffect >= 0)
-			{
-				float t = cl.time-cl.oldtime;
-				vec3_t axis[3];
-				if (t < 0) t = 0; else if (t > 0.1) t= 0.1;
-				AngleVectors(pent->angles, axis[0], axis[1], axis[2]);
-				if (pent->model->flags & MOD_EMITFORWARDS)
-				{
-					if (pent->model->type == mod_alias)
-						axis[0][2] *= -1;	//stupid vanilla bug
-				}
-				else
-					VectorScale(axis[2], -1, axis[0]);
-				PScript_RunParticleEffectState(pent->origin, axis[0], t, pent->model->emiteffect, &pent->emitstate);
-				if (pent->model->flags & MOD_EMITREPLACE)
-					continue;
-			}
-#endif
-			cl_visedicts[cl_numvisedicts++] = pent;
-		}
-	}
+	RSceneCache_CollectStaticEntities(vis, true);
 
 	//okay, now figure out which bmodels we can bake into the cache
 	bakesubmodels = alloca(submodelbytes);
@@ -9424,15 +9729,22 @@ static qboolean RSceneCache_Queue(byte *vis)
 
 	const qboolean want_spatial_cells = (!cl.worldmodel->visdata || r_novis.value != 0.0f || r_refdef.csqc.projection.orthographic);
 
-	for (building = NULL, cache = rscenecache.cache; cache; cache = cache->next)
+	for (building = NULL, anybuilding = NULL, cache = rscenecache.cache; cache; cache = cache->next)
 	{
+		int status = SDL_GetAtomicInt(&cache->status);
+
+		// Lightstyle updates read the visited surfaces of every cache for this
+		// world, including builds that cannot draw this view.
+		if (status == SCS_BUILDING)
+			anybuilding = cache;
+
 		if (cache->worldmodel != cl.worldmodel || cache->zfix != !!gl_zfix.value)
 		{	//this cache is completely unsuitable.
-			if (SDL_GetAtomicInt(&cache->status) == SCS_BUILDING)
+			if (status == SCS_BUILDING && !cache->teleportonly)
 				building = cache;
 			continue;
 		}
-		if (SDL_GetAtomicInt(&cache->status) == SCS_DISCARDED)
+		if (status == SCS_DISCARDED)
 			continue;
 		if (cache->lightmaps != (unsigned int)(lightmap_count + 1) ||
 			cache->numtextures != (unsigned int)cl.worldmodel->numtextures ||
@@ -9440,39 +9752,38 @@ static qboolean RSceneCache_Queue(byte *vis)
 			continue;
 
 		if (!memcmp(cache->pvs, vis, rowbytes))
-		{	//pvs matches. yay. we *could* check leaf, but that wouldn't handle detail brushes properly.
-			VectorCopy(r_origin, cache->pos);	//might as well keep its origin updated, so we don't block needlessly, but only when its actually valid.
-			if (SDL_GetAtomicInt(&cache->status) == SCS_BUILDING)
-			{	//its perfect so there's no point building it, but we still can't use it yet, so keep looking for one we CAN use.
+		{
+			qboolean matching_submodels = !memcmp(cache->cachedsubmodels, bakesubmodels, submodelbytes);
+
+			// Portal-only caches can serve the main view with an exact key.
+			if (cache->teleportonly && !matching_submodels)
+				continue;
+			VectorCopy(r_origin, cache->pos);
+			if (status == SCS_BUILDING)
+			{
 				building = cache;
 				if (!best)
 					best = cache;
-				continue;
 			}
-			else
-			{	//we're in the right leaf, so yay?
-				if (!memcmp(cache->cachedsubmodels, bakesubmodels, submodelbytes))
-				{	//this one's perfect.
-					best = cache;
-					bdist = 0;
-					break;
-				}
-				else
-				{
-					if (bdist > 100)
-					{
-						best = cache;
-						bdist = 100;
-					}
-					continue;	//might have one with the correct submodels...
-				}
+			else if (matching_submodels)
+			{
+				best = cache;
+				break;
 			}
+			else if (bdist > 100)
+			{
+				best = cache;
+				bdist = 100;
+			}
+			continue;
 		}
 
-		if (SDL_GetAtomicInt(&cache->status) == SCS_BUILDING)
+		if (cache->teleportonly)
+			continue;
+		if (status == SCS_BUILDING)
 		{
 			building = cache;
-			continue;	//can't be better if we're not able to use it yet... we'll block building a new one though.
+			continue;
 		}
 
 		VectorSubtract(r_origin, cache->pos, offset);
@@ -9483,16 +9794,19 @@ static qboolean RSceneCache_Queue(byte *vis)
 			bdist = d, best = cache;
 	}
 
-	//check if there's one building already (don't want to queue too many)
-	if (!building && best)
-		for (building = best; building && SDL_GetAtomicInt(&building->status) != SCS_BUILDING; building = building->next)
+	// An exact hit ends the draw search early. Check the unseen tail for
+	// builds before allowing a lightstyle or dynamic light update.
+	if (cache && !anybuilding)
+		for (anybuilding = cache->next;
+			anybuilding && SDL_GetAtomicInt(&anybuilding->status) != SCS_BUILDING;
+			anybuilding = anybuilding->next)
 			;
 
 	if (!r_dynamic.value)
 		old_lightstylevalue[0] = INT_MIN;	//something that'll force a regen pretty soon...
 	else
 	{
-		if (!building)
+		if (!anybuilding)
 		{	//tb -- a lightstyle tick only changes lightmap texels, never geometry
 			//or indices, so it no longer invalidates the cache. The worker
 			//refreshes the affected lightmaps instead; see the job below.
@@ -9628,6 +9942,7 @@ static qboolean RSceneCache_Queue(byte *vis)
 		VectorCopy(r_origin, cache->pos);	//might as well overwrite its origin
 		cache->hostframe = host_framecount;
 		cache->zfix = !!gl_zfix.value;
+		cache->teleportonly = false;
 		cache->want_spatial_cells = want_spatial_cells;
 		cache->spatial_ready = false;
 		memcpy(cache->pvs, vis, rowbytes);
@@ -9705,7 +10020,7 @@ static qboolean RSceneCache_Queue(byte *vis)
 	//woods #scenecachedlights -- with no rebuild queued or in flight, have the
 	//worker patch active dlights into the shared lightmaps instead of rebuilding.
 	//tb -- and lightstyle ticks, for the same reason.
-	if (cache && !queuedbuild && !building && SDL_GetAtomicInt(&cache->status) != SCS_BUILDING)
+	if (cache && !queuedbuild && !anybuilding && SDL_GetAtomicInt(&cache->status) != SCS_BUILDING)
 	{
 		if (RSceneCache_QueueDlightUpdate (cache, stylechanged) && stylechanged)
 		{	//only advance the reference values once the worker has actually taken
@@ -9802,6 +10117,12 @@ static void RSceneCache_UpdateDrawTextureList(struct rscenecache_s *cache)
 void RSceneCache_Cleanup(qmodel_t *mod)
 {
 	struct rscenecache_s **link, *cache;
+
+	if (rscenecache.teleportpendingmodel == mod)
+	{
+		rscenecache.teleportpending = false;
+		rscenecache.teleportpendingmodel = NULL;
+	}
 
 	RSceneCache_ResetLightstyleTracking(mod);
 
@@ -10047,6 +10368,8 @@ static void RSceneCache_Draw(qboolean water)
 			continue;	//stupid buggy shite.
 		if (cache->teleportchains && cache->worldmodel->textures[i]->tele_normal)
 			continue; // already drawn by R_DrawTextureChains_Water, including any fallback faces
+		if (r_teleport_view && !q_strncasecmp(cache->worldmodel->textures[i]->name, "*tele", 5))
+			continue; // match R_TeleportDrawChain's one-level portal recursion
 		b = false;
 		for (j = 0; j < cache->lightmaps * 2; j++)
 		{
@@ -10555,6 +10878,11 @@ void RSceneCache_Shutdown(void)
 	rscenecache_lastdlights.valid = false;	// woods #dlightskip
 	rscenecache.drawing = NULL;
 	rscenecache.teleportmain = NULL;
+	free(rscenecache.teleportpendingpvs);
+	rscenecache.teleportpendingpvs = NULL;
+	rscenecache.teleportpendingpvsbytes = 0;
+	rscenecache.teleportpendingmodel = NULL;
+	rscenecache.teleportpending = false;
 	skipsubmodels = NULL;
 }
 #endif

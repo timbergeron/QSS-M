@@ -2611,6 +2611,10 @@ does all the stuff from GL_Init that needs to be done every time a new GL render
 */
 static void GL_SetupState (void)
 {
+	r_gl_clearcolor[0] = 0.15f;
+	r_gl_clearcolor[1] = 0.15f;
+	r_gl_clearcolor[2] = 0.15f;
+	r_gl_clearcolor[3] = 0.0f;
 	glClearColor (0.15,0.15,0.15,0); //johnfitz -- originally 1,0,0,0
 	glCullFace(GL_BACK); //johnfitz -- glquake used CCW with backwards culling -- let's do it right
 	glFrontFace(GL_CW); //johnfitz -- glquake used CCW with backwards culling -- let's do it right

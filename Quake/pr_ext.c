@@ -7469,11 +7469,17 @@ static void PF_cl_drawsetclip(void)
 	float w = G_FLOAT(OFS_PARM2)*s;
 	float h = G_FLOAT(OFS_PARM3)*s;
 
-	glScissor(x, glheight-(y+h), w, h);
+	r_csqc_scissor_box[0] = (GLint)x;
+	r_csqc_scissor_box[1] = (GLint)(glheight-(y+h));
+	r_csqc_scissor_box[2] = (GLint)w;
+	r_csqc_scissor_box[3] = (GLint)h;
+	r_csqc_scissor_active = true;
+	glScissor(r_csqc_scissor_box[0], r_csqc_scissor_box[1], r_csqc_scissor_box[2], r_csqc_scissor_box[3]);
 	glEnable(GL_SCISSOR_TEST);
 }
 static void PF_cl_drawresetclip(void)
 {
+	r_csqc_scissor_active = false;
 	glDisable(GL_SCISSOR_TEST);
 }
 
@@ -11458,6 +11464,7 @@ static void DrawSpinningModelToMenuPixelsInternal(const char* modelname,
 
 		GL_BindFramebufferFunc(GL_FRAMEBUFFER, preview_fbo.fbo);
 		glViewport(0, 0, preview_fbo.w, preview_fbo.h);
+		r_gl_clearcolor[0] = r_gl_clearcolor[1] = r_gl_clearcolor[2] = r_gl_clearcolor[3] = 0.0f;
 		glClearColor(0, 0, 0, 0);
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 

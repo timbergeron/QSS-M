@@ -8914,6 +8914,7 @@ void SCR_UpdateScreen (void)
 		PR_SwitchQCVM(NULL);
 
 		// A QC clip belongs to this callback, not the engine overlays that follow.
+		r_csqc_scissor_active = false;
 		glDisable (GL_SCISSOR_TEST);
 		GL_Set2D ();
 	}
@@ -9630,8 +9631,13 @@ void FXAA_BeginFrame(void)
         byte *rgb;
         int s = (int)r_clearcolor.value & 0xFF;
         rgb = (byte *)(d_8to24table + s);
-        glClearColor(rgb[0]/255.0f, rgb[1]/255.0f, rgb[2]/255.0f, 0.0f);
+        r_gl_clearcolor[0] = rgb[0]/255.0f;
+        r_gl_clearcolor[1] = rgb[1]/255.0f;
+        r_gl_clearcolor[2] = rgb[2]/255.0f;
+        r_gl_clearcolor[3] = 0.0f;
+        glClearColor(r_gl_clearcolor[0], r_gl_clearcolor[1], r_gl_clearcolor[2], r_gl_clearcolor[3]);
     }
+    r_csqc_scissor_active = false;
     glDisable(GL_SCISSOR_TEST);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glDepthMask(GL_TRUE);
