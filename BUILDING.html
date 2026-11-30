@@ -316,7 +316,7 @@
   <section class="hero">
     <p class="eyebrow">Quakespasm Spiked · Multiplayer</p>
     <h1>Build <span class="m">QSS-M</span><br>from source.</h1>
-    <p class="lede">Copy-paste, caveman-proof instructions for every platform &mdash; Linux (all the popular distros), macOS, and Windows. These are the exact same recipes our GitHub Actions CI runs, so if it builds here, it builds for you.</p>
+    <p class="lede">Build and package QSS-M on Linux, macOS, or Windows. If you downloaded the Linux archive, see <a href="#linux-release">Running the Linux release</a>.</p>
     <div class="meta">
       <span class="chip"><svg class="ic"><use href="#ic-ubuntu"/></svg> <b>Linux</b> · one script</span>
       <span class="chip"><svg class="ic"><use href="#ic-apple"/></svg> <b>macOS</b> · universal</span>
@@ -330,8 +330,8 @@
     <div class="callout">
       <span class="mark" aria-hidden="true"><svg class="ic"><use href="#ic-warning"/></svg></span>
       <div>
-        <h3>You need the retail Quake data first</h3>
-        <p>QSS-M is the <em>engine</em> only. It cannot run without <code>pak0.pak</code> and <code>pak1.pak</code> from a registered copy of Quake, placed in an <code>id1</code> folder next to the binary. Buy Quake on <a href="https://store.steampowered.com/app/2310/Quake/">Steam</a> (files live in <code>steamapps/common/Quake/Id1</code>) or dig out the original CD.</p>
+        <h3>Add the Quake game data</h3>
+        <p>For the full game, copy <code>pak0.pak</code> and <code>pak1.pak</code> from your copy of Quake into an <code>id1</code> folder next to the executable or app. The shareware episode runs with the shareware <code>pak0.pak</code>. If you own Quake on <a href="https://store.steampowered.com/app/2310/Quake/">Steam</a>, look for the PAKs under <code>steamapps/common/Quake/Id1</code>.</p>
       </div>
     </div>
 
@@ -339,7 +339,7 @@
       <span class="ord" aria-hidden="true">0</span>
       <h2>Get the code</h2>
     </div>
-    <p class="sec-sub">Every platform below starts the same way. Clone once, then jump to your OS.</p>
+    <p class="sec-sub">Clone the repository, then follow the steps for your platform. For MinGW builds, use a checkout path without spaces.</p>
     <div class="card"><div class="body">
       <div class="code">
         <button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button>
@@ -355,26 +355,54 @@
       <span class="ord" aria-hidden="true"><svg class="ic"><use href="#ic-ubuntu"/></svg></span>
       <h2>Linux</h2>
     </div>
-    <p class="sec-sub">Install the dev libraries for your distro, then run the one build script. Pick your family:</p>
+
+    <div class="card"><div class="body">
+      <h3 class="step-label" id="linux-release">Running the Linux release</h3>
+      <p>Extract the 64-bit Linux archive and copy your Quake <code>id1</code> folder next to <code>QSS-M-l64</code>.</p>
+      <p>The v1.7.0 Linux archive leaves out <code>libmad.so.0</code>, which the executable needs to start. If you see <code>libmad.so.0: cannot open shared object file</code>, install the runtime with your distribution's package manager.</p>
+      <ul>
+        <li>Debian, Ubuntu, Linux Mint, or Pop!_OS &mdash; <code>sudo apt install libmad0</code></li>
+        <li>Fedora &mdash; <code>sudo dnf install libmad</code></li>
+        <li>Arch Linux, EndeavourOS, or Manjaro &mdash; <code>sudo pacman -S libmad</code></li>
+        <li>openSUSE Tumbleweed &mdash; <code>sudo zypper install libmad0</code></li>
+        <li>Gentoo &mdash; <code>sudo emerge --ask media-libs/libmad</code></li>
+      </ul>
+      <p>Run <code>./QSS-M-l64</code> from the extracted directory. If your distribution is missing from the list, your package manager cannot find the package, or QSS-M still fails to start, include the output of <code>cat /etc/os-release</code> and any error messages from <code>./QSS-M-l64</code> in your issue report.</p>
+    </div></div>
+
+    <p class="sec-sub">To build from source, install the development libraries for your distribution, then run the build script.</p>
 
     <div class="card"><div class="body">
       <div class="tabs" role="tablist" aria-label="Linux distribution">
         <button class="tab" id="tab-deb" role="tab" aria-selected="true" aria-controls="deb" tabindex="0" data-panel="deb">Debian / Ubuntu / Mint</button>
-        <button class="tab" id="tab-fed" role="tab" aria-selected="false" aria-controls="fed" tabindex="-1" data-panel="fed">Fedora / RHEL / Rocky</button>
+        <button class="tab" id="tab-fed" role="tab" aria-selected="false" aria-controls="fed" tabindex="-1" data-panel="fed">Fedora</button>
         <button class="tab" id="tab-arch" role="tab" aria-selected="false" aria-controls="arch" tabindex="-1" data-panel="arch">Arch / Manjaro</button>
-        <button class="tab" id="tab-suse" role="tab" aria-selected="false" aria-controls="suse" tabindex="-1" data-panel="suse">openSUSE</button>
+        <button class="tab" id="tab-suse" role="tab" aria-selected="false" aria-controls="suse" tabindex="-1" data-panel="suse">openSUSE Tumbleweed</button>
       </div>
 
       <div class="panel" id="deb" role="tabpanel" aria-labelledby="tab-deb">
         <div class="step-label"><span class="n">1</span>Install dependencies</div>
         <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">sudo</span> apt-get update
-<span class="p">sudo</span> apt-get install -y build-essential pkg-config libsdl3-dev \
+<span class="p">sudo</span> apt-get install -y build-essential pkg-config \
   libgnutls28-dev libmad0-dev libopus-dev libopusfile-dev \
   libvorbis-dev zlib1g-dev libcurl4-openssl-dev zip</pre></div>
-        <p><span class="c" style="color:var(--muted)"># libsdl3-dev needs Debian 13 or Ubuntu 25.04 or newer. On older releases, build SDL 3.2.12<br>
-# or newer from source &mdash; CI uses <code>.github/scripts/build-sdl3-linux.sh</code> &mdash; then run<br>
-# <code>PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig SDL3_RUNTIME=$PREFIX/lib/libSDL3.so.0 ./build-linux.sh</code><br>
-# so the zip carries <code>libSDL3.so.0</code> beside the executable.</span></p>
+        <p>If your distribution offers SDL 3.2.12 or newer in the SDL3 series, run <code>sudo apt-get install -y libsdl3-dev</code>. Otherwise, build the SDL version used for the CI package.</p>
+        <details>
+          <summary>Build SDL 3.4.20 from source on Debian or Ubuntu</summary>
+          <p>Run these commands from the repository root, then continue to step 2 in the same shell. The environment variables select the new SDL build and include its shared library in the QSS-M ZIP.</p>
+          <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">sudo</span> apt-get install -y cmake ninja-build \
+  libasound2-dev libpulse-dev libpipewire-0.3-dev libaudio-dev libjack-dev libsndio-dev \
+  libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+  libxkbcommon-dev libwayland-dev libdecor-0-dev libdrm-dev libgbm-dev \
+  libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev \
+  libdbus-1-dev libibus-1.0-dev libudev-dev libusb-1.0-0-dev libfribidi-dev libthai-dev liburing-dev
+
+SDL3_PREFIX="${XDG_CACHE_HOME:-$HOME/.cache}/qssm/sdl3-3.4.20"
+<span class="p">sh</span> .github/scripts/build-sdl3-linux.sh \
+  3.4.20 f00dc919ca35b9756316e86c4777392de442f9b2 "$SDL3_PREFIX"
+<span class="p">export</span> PKG_CONFIG_PATH="$SDL3_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+<span class="p">export</span> SDL3_RUNTIME="$SDL3_PREFIX/lib/libSDL3.so.0"</pre></div>
+        </details>
       </div>
 
       <div class="panel" id="fed" role="tabpanel" aria-labelledby="tab-fed" hidden>
@@ -382,9 +410,6 @@
         <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">sudo</span> dnf install -y gcc make pkgconf-pkg-config SDL3-devel gnutls-devel \
   libmad-devel opus-devel opusfile-devel libvorbis-devel zlib-devel \
   libcurl-devel zip</pre></div>
-        <p><span class="c" style="color:var(--muted)"># If dnf can't find libmad/opusfile, enable RPM Fusion (free) first:</span></p>
-        <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">sudo</span> dnf install -y \
-  https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm</pre></div>
       </div>
 
       <div class="panel" id="arch" role="tabpanel" aria-labelledby="tab-arch" hidden>
@@ -401,10 +426,10 @@
       </div>
 
       <div class="step-label"><span class="n">2</span>Build &amp; package</div>
-      <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">./build-linux.sh</span></pre></div>
-      <p><span class="c" style="color:var(--muted)"># QSS-M needs SDL 3.2.12 or newer in the SDL3 series; releases bundle SDL 3.4.20. It asks SDL<br>
-# for X11 first and falls back to Wayland; run <code>SDL_VIDEO_DRIVER=wayland ./QSS-M-l64</code> to use Wayland.</span></p>
-      <p class="result"><b>Done.</b> You get the <code>QSS-M-l64</code> binary and a ready-to-ship <code>Quake/QSS-M-l64.zip</code>. Drop your <code>id1</code> folder beside the binary and run it.</p>
+      <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">bash</span> Misc/qssm_pak/build.sh
+<span class="p">sh</span> build-linux.sh</pre></div>
+      <p>CI packages SDL 3.4.20. A local build uses the system SDL3 unless you select another installation with <code>PKG_CONFIG_PATH</code>. Set <code>SDL3_RUNTIME</code> to bundle its <code>libSDL3.so.0</code> in the ZIP.</p>
+      <p class="result"><b>Done.</b> The executable <code>QSS-M-l64</code> and the ZIP <code>QSS-M-l64.zip</code> are in <code>Quake/</code>. Unpack the ZIP and follow the <a href="#linux-release">launch instructions</a>. QSS-M tries X11 first. To select Wayland, run <code>SDL_VIDEO_DRIVER=wayland ./QSS-M-l64</code>.</p>
 
       <div class="step-label">Prefer to drive make yourself?</div>
       <p>Skip the script and compile directly &mdash; handy for quick dev iteration. The <code>QSS_LDFLAGS</code> below is required on GCC&nbsp;10+ (Ubuntu&nbsp;22.04+, current Fedora/Arch); without it the link fails with &ldquo;multiple definition&rdquo; errors:</p>
@@ -419,7 +444,7 @@
       <span class="ord" aria-hidden="true"><svg class="ic"><use href="#ic-apple"/></svg></span>
       <h2>macOS</h2>
     </div>
-    <p class="sec-sub">Builds a <strong>Universal</strong> app (Intel&nbsp;+&nbsp;Apple&nbsp;Silicon) via Xcode. Audio and TLS libraries are compiled statically with vcpkg on the first run.</p>
+    <p class="sec-sub">Build a <strong>Universal</strong> app (Intel&nbsp;+&nbsp;Apple&nbsp;Silicon) for macOS 12 or later. Xcode embeds the bundled SDL3 framework and links the audio and TLS libraries built by vcpkg.</p>
 
     <div class="card"><div class="body">
       <div class="step-label"><span class="n">1</span>Install Xcode + build tools</div>
@@ -427,13 +452,14 @@
       <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">brew</span> install autoconf automake libtool pkg-config autoconf-archive</pre></div>
 
       <div class="step-label"><span class="n">2</span>Build &amp; package</div>
-      <p>One command does everything &mdash; it runs <code>setup-vcpkg.sh</code> to fetch and compile the static deps, then builds and zips the app. <strong>Run it as your normal user, never with <code>sudo</code>.</strong></p>
-      <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">cd</span> macOS
+      <p>Build the support PAK from the repository root. The macOS script sets up vcpkg, builds the app, and verifies the release packages. Build as your normal user.</p>
+      <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">bash</span> Misc/qssm_pak/build.sh
+<span class="p">cd</span> macOS
 <span class="p">./build-macos.sh</span></pre></div>
       <p><span class="c" style="color:var(--muted)"># The first run pulls a pinned vcpkg checkout and builds every static dep<br>
 # (GnuTLS, Nettle, Opus, Vorbis, FLAC, ...) for both x86_64 and arm64 &mdash; go get a coffee.<br>
 # Later builds reuse the vcpkg cache and are much faster.</span></p>
-      <p class="result"><b>Done.</b> Your universal <code>QSS-M.app</code> and <code>QSS-M-macOS.zip</code> land in <code>macOS/build/Release/</code>.</p>
+      <p class="result"><b>Done.</b> <code>macOS/build/Release/</code> contains <code>QSS-M.app</code>, <code>QSS-M-macOS.zip</code>, and <code>QSS-M-macOS.dmg</code>. For a DMG install, drag the <code>QSS-M</code> folder to Applications so the app stays with its support files.</p>
 
       <div class="step-label">Working in Xcode directly?</div>
       <p>If you skip the script and build the target yourself, run the dependency setup once first &mdash; otherwise the static libraries won't exist:</p>
@@ -449,23 +475,22 @@
       <span class="ord" aria-hidden="true"><svg class="ic"><use href="#ic-windows"/></svg></span>
       <h2>Windows</h2>
     </div>
-    <p class="sec-sub">Three proven paths. <strong>MSYS2</strong> is the easiest if you're on Windows. You can also <a href="#cross">cross-compile the <code>.exe</code> from Linux</a> &mdash; that's what our CI does. Visual Studio is there if you'd rather stay in the IDE.</p>
+    <p class="sec-sub">Build on Windows with <strong>MSYS2</strong> or Visual Studio 2022, or <a href="#cross">cross-compile from Linux</a>. CI builds both x64 and x86 with all three toolchains.</p>
 
     <div class="card"><div class="body">
       <div class="step-label" style="color:var(--teal)">Recommended · MSYS2 (MinGW-w64)</div>
 
       <div class="step-label"><span class="n">1</span>Install MSYS2</div>
-      <p>Grab the installer from <a href="https://www.msys2.org">msys2.org</a>. From the Start menu open the <strong>&ldquo;MSYS2 MINGW64&rdquo;</strong> shell (the blue one &mdash; not the plain UCRT/MSYS shell).</p>
+      <p>Install <a href="https://www.msys2.org">MSYS2</a>, then open <strong>MSYS2 MINGW64</strong> from the Start menu for an x64 build. Update MSYS2 with <code>pacman -Syu</code> and reopen the same shell to repeat the update if prompted.</p>
 
       <div class="step-label"><span class="n">2</span>Install the toolchain &amp; libraries</div>
-      <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">pacman</span> -S --needed base-devel git make curl zip \
-  mingw-w64-x86_64-gcc mingw-w64-x86_64-pkgconf \
+      <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">pacman</span> -S --needed base-devel git make m4 texinfo curl zip \
+  mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils mingw-w64-x86_64-pkgconf \
   mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja mingw-w64-x86_64-python</pre></div>
 
-      <div class="step-label"><span class="n">3</span>Clone &amp; build (64-bit)</div>
-      <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">git</span> clone https://github.com/timbergeron/QSS-M.git
-<span class="p">cd</span> QSS-M
-<span class="p">export</span> CC=gcc CXX=g++ WINDRES=windres STRIP=strip
+      <div class="step-label"><span class="n">3</span>Build &amp; package (64-bit)</div>
+      <p>Run from the repository root.</p>
+      <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">export</span> CC=gcc CXX=g++ WINDRES=windres STRIP=strip
 <span class="p">bash</span> Misc/qssm_pak/build.sh
 <span class="p">sh</span> build-w64.sh</pre></div>
       <p class="result"><b>Done.</b> Out come <code>Quake/QSS-M-w64.exe</code> and its ZIP. SDL3 and the other bundled libraries are embedded in the executable; no third-party DLLs are required.</p>
@@ -482,15 +507,14 @@
       <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="c"># Debian / Ubuntu / Mint &mdash; one package covers both 64- and 32-bit targets</span>
 <span class="p">sudo</span> apt-get install -y build-essential git zip mingw-w64 python3 cmake ninja-build \
   pkg-config curl xz-utils autoconf automake libtool gettext texinfo gperf bison flex</pre></div>
-      <p>On Fedora/RHEL that's <code>mingw64-gcc mingw32-gcc</code>; on Arch it's <code>mingw-w64-gcc</code>.</p>
+      <p>Use Python 3.12 or newer. On other distributions, install the equivalent build tools and the MinGW-w64 toolchain for your target architecture.</p>
 
       <div class="step-label"><span class="n">2</span>Build &amp; package</div>
-      <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">sh</span> ./build-w64.sh          <span class="c"># 64-bit</span>
+      <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">bash</span> Misc/qssm_pak/build.sh
+<span class="p">sh</span> ./build-w64.sh          <span class="c"># 64-bit</span>
 <span class="p">sh</span> ./build-w32.sh          <span class="c"># 32-bit</span></pre></div>
       <p class="result"><b>Done.</b> The 64-bit command produces <code>Quake/QSS-M-w64.exe</code> and <code>Quake/QSS-M-w64.zip</code>; the 32-bit command produces the matching <code>QSS-M-w32.exe</code> and <code>QSS-M-w32.zip</code>. Each ZIP includes support files and dependency licenses, with no bundled DLLs.</p>
-      <p><span class="c" style="color:var(--muted)"># These scripts are checked in without the executable bit, so run them via <code>sh</code><br>
-# (or <code>chmod +x build-w64.sh</code> first). Override the defaults with environment<br>
-# variables: <code>MAKEARGS=-j16</code>, <code>CC=</code>, <code>WINDRES=</code>, <code>STRIP=</code>.</span></p>
+      <p>Run either build command for the architecture you need. To change build parallelism, set <code>MAKEARGS=-j16</code> or another job count before running the script.</p>
 
       <div class="step-label">A word about TLS</div>
       <p>MinGW builds compile GnuTLS and its dependencies statically and retain TLS support. A dependency build failure stops the release build.</p>
@@ -498,10 +522,11 @@
       <hr style="border:none;border-top:1px solid var(--line);margin:26px 0">
 
       <div class="step-label" style="color:var(--gold)">Alternative · Visual Studio 2022</div>
-      <p>Install Python 3.12+, CMake, Git, and the C++ desktop workload. Build the static dependencies before opening <code>Windows/VisualStudio/quakespasm.sln</code> or running MSBuild:</p>
+      <p>Install Python 3.12+, CMake, Git, and the Visual Studio C++ desktop workload with the v143 toolset. To regenerate <code>qssm.pak</code> as CI does, run <code>bash Misc/qssm_pak/build.sh</code> in Git Bash from the repository root. Build the static dependencies before opening <code>Windows/VisualStudio/quakespasm.sln</code> or running MSBuild from a Visual Studio Developer Command Prompt.</p>
       <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">python</span> Windows/build-static.py --toolchain msvc --arch x64
 <span class="p">msbuild</span> Windows\VisualStudio\quakespasm.vcxproj ^
   -p:Configuration=Release -p:Platform=x64</pre></div>
+      <p>For a 32-bit build, use <code>--arch x86</code> for the dependencies and <code>-p:Platform=Win32</code> for MSBuild. For a Debug build, use <code>--config Debug</code> for the dependencies and select the Debug configuration in Visual Studio or MSBuild.</p>
     </div></div>
   </section>
 
@@ -511,7 +536,7 @@
       <span class="ord" aria-hidden="true">✓</span>
       <h2>Stuck? Read the CI</h2>
     </div>
-    <p class="sec-sub">Every command on this page comes straight from the automated build recipes. If something drifts, the workflows are the source of truth:</p>
+    <p class="sec-sub">See the workflows for the exact toolchain setup, packaging steps, and verification checks used in CI.</p>
     <div class="card"><div class="body">
       <p style="margin:0">
         <a href="https://github.com/timbergeron/QSS-M/blob/qsrebase/.github/workflows/linux.yml">linux.yml</a> ·
@@ -519,7 +544,6 @@
         <a href="https://github.com/timbergeron/QSS-M/blob/qsrebase/.github/workflows/windows-mingw.yml">windows-mingw.yml</a> ·
         <a href="https://github.com/timbergeron/QSS-M/blob/qsrebase/.github/workflows/windows-msys2.yml">windows-msys2.yml</a> ·
         <a href="https://github.com/timbergeron/QSS-M/blob/qsrebase/.github/workflows/windows-msvc.yml">windows-msvc.yml</a>
-        &nbsp;&mdash;&nbsp; plus the <code>build-linux.sh</code>, <code>build-w64.sh</code>, and <code>macOS/build-macos.sh</code> scripts in the repo root.
       </p>
     </div></div>
   </section>
