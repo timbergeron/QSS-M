@@ -3860,7 +3860,7 @@ static void Mod_ProcessLeafs_S (dsleaf_t *in, int filelen)
 		for (j=0 ; j<4 ; j++)
 			out->ambient_sound_level[j] = in->ambient_level[j];
 
-		if (out->contents == CONTENTS_WATER || out->contents == CONTENTS_SLIME || out->contents == CONTENTS_LAVA) // woods #caustics
+		if (out->contents == CONTENTS_WATER || out->contents == CONTENTS_SLIME) // woods #caustics
 		{
 			for (j = 0; j < out->nummarksurfaces; j++)
 				out->firstmarksurface[j]->flags |= SURF_UNDERWATER;
@@ -3904,7 +3904,7 @@ static void Mod_ProcessLeafs_L1 (dl1leaf_t *in, int filelen)
 		for (j=0 ; j<4 ; j++)
 			out->ambient_sound_level[j] = in->ambient_level[j];
 
-		if (out->contents == CONTENTS_WATER || out->contents == CONTENTS_SLIME || out->contents == CONTENTS_LAVA) // woods #caustics
+		if (out->contents == CONTENTS_WATER || out->contents == CONTENTS_SLIME) // woods #caustics
 		{
 			for (j = 0; j < out->nummarksurfaces; j++)
 				out->firstmarksurface[j]->flags |= SURF_UNDERWATER;
@@ -3948,7 +3948,7 @@ static void Mod_ProcessLeafs_L2 (dl2leaf_t *in, int filelen)
 		for (j=0 ; j<4 ; j++)
 			out->ambient_sound_level[j] = in->ambient_level[j];
 
-		if (out->contents == CONTENTS_WATER || out->contents == CONTENTS_SLIME || out->contents == CONTENTS_LAVA) // woods #caustics
+		if (out->contents == CONTENTS_WATER || out->contents == CONTENTS_SLIME) // woods #caustics
 		{
 			for (j = 0; j < out->nummarksurfaces; j++)
 				out->firstmarksurface[j]->flags |= SURF_UNDERWATER;
