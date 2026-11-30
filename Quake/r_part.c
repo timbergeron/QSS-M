@@ -880,6 +880,190 @@ static void R_EndParticleState (qboolean square)
 
 /*
 ===============
+Classic particle streaming
+
+Immediate mode costs ~30 ns of CPU per particle on Apple GL, which adds tens
+of microseconds to every frame of a rocket fight. The same quads are built on
+the CPU and streamed through a small ring of GL_STREAM_DRAW buffers instead.
+Client-side vertex arrays measured slower than immediate mode on Apple GL, so
+there is no array fallback: without VBOs the immediate path below is used.
+===============
+*/
+typedef struct
+{
+	float	xyz[3];
+	float	st[2];
+	GLubyte	rgba[4];
+} partvert_t;
+
+#define PARTVBO_BATCH	2048	// particles per upload
+#define PARTVBO_RING	4		// buffers cycled between uploads
+
+static partvert_t	partverts[PARTVBO_BATCH * 4];
+static GLuint		partvbo[PARTVBO_RING];
+static int			partvbo_slot;
+
+/*
+===============
+R_ShutdownParticlesGL
+
+The buffer names die with the context; vid_restart calls this before it
+builds the new one, and the ring is recreated on the next draw.
+===============
+*/
+void R_ShutdownParticlesGL (void)
+{
+	if (partvbo[0] && gl_vbo_able && GL_DeleteBuffersFunc)
+	{
+		GL_BindBuffer (GL_ARRAY_BUFFER, 0);
+		GL_DeleteBuffersFunc (PARTVBO_RING, partvbo);
+		GL_ClearBufferBindings ();
+	}
+	memset (partvbo, 0, sizeof(partvbo));
+	partvbo_slot = 0;
+}
+
+static qboolean R_EnsureParticleVBOs (void)
+{
+	int i;
+
+	if (!gl_vbo_able || !GL_BufferDataFunc || !GL_DeleteBuffersFunc)
+		return false;
+	if (partvbo[0])
+		return true;
+
+	for (i = 0; i < PARTVBO_RING; i++)
+	{
+		partvbo[i] = GL_GenBufferName ();
+		if (!partvbo[i])
+		{
+			memset (partvbo, 0, sizeof(partvbo));
+			return false;
+		}
+	}
+	partvbo_slot = 0;
+	return true;
+}
+
+static void R_FlushParticleVerts (GLenum prim, int numverts)
+{
+	if (!numverts)
+		return;
+
+	GL_BindBuffer (GL_ARRAY_BUFFER, partvbo[partvbo_slot]);
+	partvbo_slot = (partvbo_slot + 1) % PARTVBO_RING;
+	GL_BufferDataFunc (GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(partvert_t) * numverts), partverts, GL_STREAM_DRAW);
+	glVertexPointer (3, GL_FLOAT, sizeof(partvert_t), (const GLvoid *)(uintptr_t)offsetof(partvert_t, xyz));
+	glTexCoordPointer (2, GL_FLOAT, sizeof(partvert_t), (const GLvoid *)(uintptr_t)offsetof(partvert_t, st));
+	glColorPointer (4, GL_UNSIGNED_BYTE, sizeof(partvert_t), (const GLvoid *)(uintptr_t)offsetof(partvert_t, rgba));
+	glDrawArrays (prim, 0, numverts);
+}
+
+/*
+===============
+R_DrawParticlesVBO
+
+Same culling, scale, corners and UVs as the immediate path in R_DrawParticles.
+===============
+*/
+static void R_DrawParticlesVBO (qboolean square)
+{
+	particle_t	*p;
+	float		scale, rad;
+	vec3_t		up, right, p_up, p_right, p_upright;
+	GLubyte		*c;
+	partvert_t	*v;
+	qboolean	quads = r_quadparticles.value != 0;
+	GLenum		prim = quads ? GL_QUADS : GL_TRIANGLES;
+	int			per = quads ? 4 : 3;
+	int			i, n = 0;
+	qboolean	state_bound = false;
+
+	VectorScale (vup, 1.5, up);
+	VectorScale (vright, 1.5, right);
+
+	for (p = active_particles; p; p = p->next)
+	{
+		// hack a scale up to keep particles from disappearing
+		scale = (p->org[0] - r_origin[0]) * vpn[0]
+			  + (p->org[1] - r_origin[1]) * vpn[1]
+			  + (p->org[2] - r_origin[2]) * vpn[2];
+		if (scale < -8.0f)
+			continue;
+		if (scale < 20.0f)
+			scale = 1.0f + 0.08f; //johnfitz -- added .08 to be consistent
+		else
+			scale = 1.0f + scale * 0.004f;
+
+		if (quads)
+			scale *= 0.5f * texturescalefactor; // quad is half the size of triangle
+		else
+			scale *= texturescalefactor;
+		rad = scale * 2.2f;
+		if (R_CullParticlePoint (p->org, rad))
+			continue;
+
+		if (!state_bound)
+		{
+			R_BeginParticleState (square);
+			if (GL_ClientActiveTextureFunc)
+				GL_ClientActiveTextureFunc (GL_TEXTURE0_ARB);
+			glEnableClientState (GL_VERTEX_ARRAY);
+			glEnableClientState (GL_TEXTURE_COORD_ARRAY);
+			glEnableClientState (GL_COLOR_ARRAY);
+			state_bound = true;
+		}
+
+		if (n + per > PARTVBO_BATCH * 4)
+		{
+			R_FlushParticleVerts (prim, n);
+			n = 0;
+		}
+
+		v = &partverts[n];
+		if (quads)
+		{
+			VectorMA (p->org, scale, up, p_up);
+			VectorMA (p_up, scale, right, p_upright);
+			VectorMA (p->org, scale, right, p_right);
+			VectorCopy (p->org, v[0].xyz);		v[0].st[0] = 0.0f;	v[0].st[1] = 0.0f;
+			VectorCopy (p_up, v[1].xyz);		v[1].st[0] = 0.5f;	v[1].st[1] = 0.0f;
+			VectorCopy (p_upright, v[2].xyz);	v[2].st[0] = 0.5f;	v[2].st[1] = 0.5f;
+			VectorCopy (p_right, v[3].xyz);		v[3].st[0] = 0.0f;	v[3].st[1] = 0.5f;
+		}
+		else
+		{
+			VectorMA (p->org, scale, up, p_up);
+			VectorMA (p->org, scale, right, p_right);
+			VectorCopy (p->org, v[0].xyz);		v[0].st[0] = 0.0f;	v[0].st[1] = 0.0f;
+			VectorCopy (p_up, v[1].xyz);		v[1].st[0] = 1.0f;	v[1].st[1] = 0.0f;
+			VectorCopy (p_right, v[2].xyz);		v[2].st[0] = 0.0f;	v[2].st[1] = 1.0f;
+		}
+
+		c = (GLubyte *) &d_8to24table[(int)p->color];
+		for (i = 0; i < per; i++)
+		{
+			v[i].rgba[0] = c[0];
+			v[i].rgba[1] = c[1];
+			v[i].rgba[2] = c[2];
+			v[i].rgba[3] = 255;
+		}
+		n += per;
+	}
+
+	if (state_bound)
+	{
+		R_FlushParticleVerts (prim, n);
+		GL_BindBuffer (GL_ARRAY_BUFFER, 0);
+		glDisableClientState (GL_VERTEX_ARRAY);
+		glDisableClientState (GL_TEXTURE_COORD_ARRAY);
+		glDisableClientState (GL_COLOR_ARRAY);
+		R_EndParticleState (square);
+	}
+}
+
+/*
+===============
 R_DrawParticles -- johnfitz -- moved all non-drawing code to CL_RunParticles
 
 opaque selects the pass: square particles (r_particles 2) are drawn in the
@@ -907,6 +1091,12 @@ void R_DrawParticles (qboolean opaque)
 
 	if (!active_particles)
 		return;
+
+	if (R_EnsureParticleVBOs ())
+	{
+		R_DrawParticlesVBO (square);
+		return;
+	}
 
 	VectorScale (vup, 1.5, up);
 	VectorScale (vright, 1.5, right);

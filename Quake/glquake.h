@@ -593,6 +593,7 @@ void R_InitParticles (void);
 void R_DrawParticles (qboolean opaque);
 void CL_RunParticles (void);
 void R_ClearParticles (void);
+void R_ShutdownParticlesGL (void);
 
 void R_TranslatePlayerSkin (int playernum);
 void R_TranslateNewPlayerSkin (int playernum); //johnfitz -- this handles cases when the actual texture changes

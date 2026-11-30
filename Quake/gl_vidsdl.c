@@ -1797,6 +1797,7 @@ static void VID_Restart (void)
 	RSceneCache_Shutdown();
 	R_GrassShutdownGL();
 	PScript_ShutdownGL();
+	R_ShutdownParticlesGL ();
 	Sky_ResetGL();
 	TexMgr_DeleteTextureObjects ();
 	GLSLGamma_DeleteTexture ();
