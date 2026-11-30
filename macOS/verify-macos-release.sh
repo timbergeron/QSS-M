@@ -144,11 +144,7 @@ ARCHIVE_TOP_LEVEL=$(unzip -Z1 "$ARCHIVE_PATH" | awk -F/ 'NF { print $1 }' | LC_A
 EXPECTED_TOP_LEVEL=$(printf '%s\n' \
 	LICENSE.txt \
 	QSS-M.app \
-	Quakespasm-Music.txt \
 	Quakespasm-Spiked-Revision.txt \
-	Quakespasm-Spiked.txt \
-	Quakespasm.html \
-	Quakespasm.txt \
 	gamecontrollerdb.txt \
 	macos_instructions.html \
 	qssm.pak \
