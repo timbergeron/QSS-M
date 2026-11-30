@@ -25,7 +25,7 @@ make $MAKEARGS
 mv quakespasm QSS-M-l64
 # Recreate the archive so removed runtimes do not survive a rebuild.
 rm -f QSS-M-l64.zip
-zip -9j QSS-M-l64.zip ../LICENSE.txt ../Quakespasm.html quakespasm.pak qssm.pak gamecontrollerdb.txt ../Quakespasm.txt ../Quakespasm-Spiked.txt ../Quakespasm-Music.txt ../QSS-M-Revision.txt QSS-M-l64
+zip -9j QSS-M-l64.zip ../LICENSE.txt quakespasm.pak qssm.pak gamecontrollerdb.txt ../QSS-M-Revision.txt QSS-M-l64
 if [ -n "${SDL3_RUNTIME:-}" ]; then
 	# Package the SDL3 runtime this executable was linked against.
 	zip -9j QSS-M-l64.zip "$SDL3_RUNTIME"

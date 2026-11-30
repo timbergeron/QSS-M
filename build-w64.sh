@@ -35,6 +35,6 @@ mv quakespasm.exe QSS-M-w64.exe
 # Recreate the archive so removed runtimes do not survive a rebuild.
 rm -f QSS-M-w64.zip
 # shellcheck disable=SC2086
-zip -9j QSS-M-w64.zip ../LICENSE.txt ../Quakespasm.html quakespasm.pak qssm.pak gamecontrollerdb.txt ../Quakespasm.txt ../Quakespasm-Spiked.txt ../Quakespasm-Music.txt ../QSS-M-Revision.txt QSS-M-w64.exe ../build/windows-static/mingw-x64/prefix/third-party-licenses.txt ../Windows/static-sources.json
+zip -9j QSS-M-w64.zip ../LICENSE.txt quakespasm.pak qssm.pak gamecontrollerdb.txt ../QSS-M-Revision.txt QSS-M-w64.exe ../build/windows-static/mingw-x64/prefix/third-party-licenses.txt ../Windows/static-sources.json
 python3 "$SCRIPT_DIR/Windows/verify-static.py" QSS-M-w64.exe --archive QSS-M-w64.zip
 make -f Makefile.w64 clean

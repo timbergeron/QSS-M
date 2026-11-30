@@ -1,7 +1,7 @@
 """Run the release scripts on staging fixtures and inspect their actual ZIPs.
 
 Compilation and Git metadata use test doubles; copying, shell control flow and
-zip are real. Reusing an old ZIP must not retain retired DLLs or an omitted runtime.
+zip are real. Reusing an old ZIP must not retain retired files or an omitted runtime.
 No toolchain, engine build, or writes to the source checkout are required.
 """
 
@@ -30,9 +30,9 @@ class ReleaseArchiveTests(unittest.TestCase):
             script = {"w32": "build-w32.sh", "w64": "build-w64.sh", "l64": "build-linux.sh"}[target]
             shutil.copy2(ROOT / script, root / script)
             shutil.copy2(ROOT / "ci-version.sh", root / "ci-version.sh")
-            for name in ("LICENSE.txt", "Quakespasm.html", "Quakespasm.txt",
-                         "Quakespasm-Spiked.txt", "Quakespasm-Music.txt"):
-                write(root / name, "current documentation\n")
+            retired_docs = ("Quakespasm.html", "Quakespasm.txt", "Quakespasm-Music.txt",
+                            "Quakespasm-Spiked.txt")
+            write(root / "LICENSE.txt", "current license\n")
             for name in ("quakespasm.pak", "qssm.pak", "gamecontrollerdb.txt"):
                 write(root / "Quake" / name, "current data\n")
             write(root / "bin/make", "#!/bin/sh\nfor arg do [ \"$arg\" != clean ] || exit 0; done\nprintf 'fresh engine\\n' > quakespasm\n", True)
@@ -60,6 +60,8 @@ class ReleaseArchiveTests(unittest.TestCase):
                 old.writestr("SDL2.dll", "obsolete SDL2")
                 old.writestr("libSDL3.so.0", "old optional runtime")
                 old.writestr("retired-codec.dll", "obsolete codec")
+                for name in retired_docs:
+                    old.writestr(name, "obsolete documentation")
             env = os.environ.copy()
             env["PATH"] = str(root / "bin") + os.pathsep + env["PATH"]
             env["TARGET_TRIPLET"] = "qssm-fixture-no-toolchain"
@@ -74,8 +76,11 @@ class ReleaseArchiveTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             with zipfile.ZipFile(archive) as package:
                 self.assertEqual(package.read(exe), b"fresh engine\n")
+                self.assertEqual(package.read("LICENSE.txt"), b"current license\n")
                 self.assertNotIn("SDL2.dll", package.namelist())
                 self.assertNotIn("retired-codec.dll", package.namelist())
+                for name in retired_docs:
+                    self.assertNotIn(name, package.namelist())
                 if target != "l64":
                     self.assertFalse(any(name.lower().endswith(".dll") for name in package.namelist()))
                     self.assertEqual(package.read("third-party-licenses.txt"), b"current third-party licenses\n")

@@ -2744,10 +2744,6 @@ static const char *const update_linux64_files[] =
 	"quakespasm.pak",
 	"QSS-M-Revision.txt",
 	"LICENSE.txt",
-	"Quakespasm.html",
-	"Quakespasm.txt",
-	"Quakespasm-Spiked.txt",
-	"Quakespasm-Music.txt",
 	"libSDL3.so.0",	/* bundled SDL3 runtime; skipped if a package has none */
 	NULL
 };
@@ -2760,10 +2756,6 @@ static const char *const update_win_files[] =
 	"quakespasm.pak",
 	"QSS-M-Revision.txt",
 	"LICENSE.txt",
-	"Quakespasm.html",
-	"Quakespasm.txt",
-	"Quakespasm-Spiked.txt",
-	"Quakespasm-Music.txt",
 	"third-party-licenses.txt",
 	"static-sources.json",
 	/* Retain optional runtime names for compatibility with older packages. */

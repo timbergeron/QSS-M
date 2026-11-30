@@ -52,11 +52,7 @@ cp "$SCRIPT_DIR/../Quake/gamecontrollerdb.txt" build/Release/
 release_files=(
   LICENSE.txt
   QSS-M.app
-  Quakespasm-Music.txt
   Quakespasm-Spiked-Revision.txt
-  Quakespasm-Spiked.txt
-  Quakespasm.html
-  Quakespasm.txt
   gamecontrollerdb.txt
   macos_instructions.html
   qssm.pak
