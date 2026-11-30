@@ -43473,6 +43473,78 @@ static struct
 	int					minframes_hidden_since_refilter;
 } demosmenu;
 
+/* Suggest the longest matching part of a name that fits in one console token. */
+static qboolean M_MenuAddPriorityExample(const char *name, const char *partial, const char *type)
+{
+	const char *chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-";
+	char best[MAX_QPATH] = "";
+	size_t best_len = 0;
+
+	while (name && *name)
+	{
+		char word[sizeof(best)];
+		size_t len;
+
+		while (*name && !q_isalnum((unsigned char)*name))
+			++name;
+		len = strspn(name, chars);
+		if (len > best_len && len < sizeof(word))
+		{
+			memcpy(word, name, len);
+			word[len] = '\0';
+			if (Con_Match(word, partial))
+			{
+				q_strlcpy(best, word, sizeof(best));
+				best_len = len;
+			}
+		}
+		name += len;
+	}
+
+	if (!best_len)
+		return false;
+
+	Con_AddToTabList(best, partial, type, NULL);
+	return true;
+}
+
+static void M_MenuPriorityCompletion(cvar_t *setting, const char *partial)
+{
+	/* Keep the list short even in large demo folders. */
+	const int max_examples = 32;
+	int examples = 0;
+
+	Con_AddToTabList("\"\"", partial, "clear priority", NULL);
+
+	if (setting == &menu_servers_priority)
+	{
+		for (int i = 0; serversmenu.items && i < serversmenu.servercount && examples < max_examples; ++i)
+			examples += M_MenuAddPriorityExample(serversmenu.items[i].name, partial, "server name keyword");
+
+		if (!examples)
+		{
+			Con_AddToTabList("duel", partial, "example keyword", NULL);
+			Con_AddToTabList("ctf,coop", partial, "CTF before co-op", NULL);
+		}
+	}
+	else
+	{
+		for (int i = 0; i < demosmenu.democount && examples < max_examples; ++i)
+		{
+			char basename[MAX_QPATH];
+
+			COM_StripExtension(COM_SkipPath(demosmenu.items[i].name), basename, sizeof(basename));
+			examples += M_MenuAddPriorityExample(basename, partial, "demo filename keyword");
+		}
+
+		if (!examples)
+		{
+			Con_AddToTabList("ad_", partial, "example keyword", NULL);
+			Con_AddToTabList("dm6,aerowalk", partial, "DM6 before Aerowalk", NULL);
+		}
+	}
+}
+
 static const char *M_Demos_CurrentGameName(void)
 {
 	const char *gamedir = COM_SkipPath(com_gamedir);
@@ -48705,10 +48777,12 @@ void M_Init (void)
 	Cvar_RegisterVariable (&menu_servers_sort);
 	Cvar_SetCompletion (&menu_servers_sort, M_MenuSortCompletion);
 	Cvar_RegisterVariable (&menu_servers_priority);
+	Cvar_SetCompletion (&menu_servers_priority, M_MenuPriorityCompletion);
 	Cvar_SetCallback (&menu_servers_priority, ServerList_KeywordPriorityChanged);
 	Cvar_RegisterVariable (&menu_demos_sort);
 	Cvar_SetCompletion (&menu_demos_sort, M_MenuSortCompletion);
 	Cvar_RegisterVariable (&menu_demos_priority);
+	Cvar_SetCompletion (&menu_demos_priority, M_MenuPriorityCompletion);
 	Cvar_SetCallback (&menu_demos_priority, M_Demos_KeywordPriorityChanged);
 	M_TextField_Init(&menusearch.field, menusearch.query, MENU_SEARCH_QUERY_CHARS, false);
 	MenuSearch_CheckRegistry();
