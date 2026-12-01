@@ -6275,7 +6275,10 @@ static void *Mod_LoadAliasGroup (void * pin,  maliasframedesc_t *frame, int pvty
 		// groups have no name of their own; like FTE, use the first pose's
 		// so frameforname/frametoname work on grouped animations.
 		if (i == 0)
+		{
 			memcpy (frame->name, ((daliasframe_t *)ptemp)->name, sizeof (frame->name));
+			frame->name[sizeof(frame->name) - 1] = 0;
+		}
 
 		poseverts_mdl[posenum] = (trivertx_t *)((daliasframe_t *)ptemp + 1);
 		posenum++;
