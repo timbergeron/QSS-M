@@ -266,6 +266,7 @@ void R_ViewChanged (vrect_t *pvrect, int lineadj, float aspect);
 void R_CheckEfrags (void); //johnfitz
 //void R_AddEfrags (entity_t *ent);
 struct cl_static_entities_s;
+extern unsigned int cl_static_entities_gen;
 void CL_LinkStaticEnt(struct cl_static_entities_s *ent);
 
 void R_NewMap (void);

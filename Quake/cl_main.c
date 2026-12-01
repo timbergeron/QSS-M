@@ -362,8 +362,11 @@ CL_ClearState
 
 =====================
 */
+static qboolean cl_ctfpug_any_swapped = false;
+
 void CL_ClearState (void)
 {
+	cl_ctfpug_any_swapped = false;
 	CL_Translate_MapChanged();
 	SCR_ResetTitle ();
 
@@ -2070,7 +2073,19 @@ enum
 
 static qboolean CL_CTFPugModelSwapActive (void)
 {
-	return (cl_ctf_pub_modelswap.value && CL_ServerinfoIsCTFPug ());
+	static int cached_frame = -1;
+	static qboolean cached_pug = false;
+
+	if (!cl_ctf_pub_modelswap.value)
+		return false;
+	if (!cl.serverinfo[0])
+		return false;
+	if (r_framecount <= 0 || cached_frame != r_framecount)
+	{
+		cached_pug = CL_ServerinfoIsCTFPug ();
+		cached_frame = r_framecount;
+	}
+	return cached_pug;
 }
 
 static qmodel_t *CL_CTFPugPrecacheModel (int precache)
@@ -2102,9 +2117,9 @@ static qboolean CL_CTFPugIsGoldKeyModel (qmodel_t *model)
 
 static qmodel_t *CL_CTFPugTranslateModelAndSkin (qmodel_t *model, int *skinnum)
 {
-	// every swap below needs cl_ctf_pub_modelswap (via CL_CTFPugPrecacheModel);
+	// every swap below needs an active CTF pub swap (via CL_CTFPugPrecacheModel);
 	// test it before the name compares, which run per entity per frame
-	if (!model || !model->name[0] || !cl_ctf_pub_modelswap.value)
+	if (!model || !model->name[0] || !CL_CTFPugModelSwapActive ())
 		return model;
 
 	if (!strcmp(model->name, "progs/v_spike.mdl"))
@@ -2171,6 +2186,11 @@ static qboolean CL_CTFPugModelIsSwapTargetForSource (qmodel_t *source_model, qmo
 	return false;
 }
 
+qboolean CL_CTFPugSwapMayRun (void)
+{
+	return CL_CTFPugModelSwapActive () || cl_ctfpug_any_swapped;
+}
+
 qboolean CL_CTFPugSwapEntityModel (entity_t *ent)
 {
 	qmodel_t *base_model;
@@ -2179,6 +2199,8 @@ qboolean CL_CTFPugSwapEntityModel (entity_t *ent)
 	int translated_skin;
 
 	if (!ent->model)
+		return false;
+	if (!CL_CTFPugModelSwapActive () && !cl_ctfpug_any_swapped)
 		return false;
 
 	base_model = ent->model;
@@ -2196,6 +2218,7 @@ qboolean CL_CTFPugSwapEntityModel (entity_t *ent)
 	{
 		qboolean changed = (ent->model != translated_model || ent->skinnum != translated_skin);
 
+		cl_ctfpug_any_swapped = true;
 		ent->model = translated_model;
 		ent->skinnum = translated_skin;
 
@@ -7800,6 +7823,7 @@ static void SV_DecodeUserInfo(client_t *client)
 			Con_Printf ("%s renamed to %s\n", client->name, tmp);
 		q_strlcpy (client->name, tmp, sizeof(client->name));
 		client->edict->v.netname = PR_SetEngineString(client->name);
+		PR_InvalidateFindEntvar (qcvm, netname);
 		SV_CheckDuplicateNames(client); // woods #dupnames
 	}
 }

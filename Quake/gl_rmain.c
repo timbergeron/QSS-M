@@ -1997,27 +1997,42 @@ void R_SetupView (void)
 		viewcontents = r_viewleaf->contents;
 
 		//spike -- FTE_ENT_SKIN_CONTENTS -- added this loop for moving water volumes, to avoid v_cshift etc hacks.
-		for (i = 0; i < cl.num_entities && viewcontents == CONTENTS_EMPTY; i++)
+		if (viewcontents == CONTENTS_EMPTY)
 		{
-			mleaf_t *subleaf;
-			vec3_t relpos;
-			if (cl.entities[i].model && cl.entities[i].model->type==mod_brush)
+			const int count = cl.active_entities_valid ? cl.num_active_entities : (cl.num_entities - 1);
+			int active_idx;
+
+			for (active_idx = 0; active_idx < count && viewcontents == CONTENTS_EMPTY; active_idx++)
 			{
-				VectorSubtract(r_origin, cl.entities[i].origin, relpos);
-				if (cl.entities[i].angles[0] || cl.entities[i].angles[1] || cl.entities[i].angles[2])
-				{	//rotate the point, just in case.
-					vec3_t axis[3], t;
-					AngleVectors(cl.entities[i].angles, axis[0], axis[1], axis[2]);
-					VectorCopy(relpos, t);
-					relpos[0] = DotProduct(t, axis[0]);
-					relpos[0] = -DotProduct(t, axis[1]);
-					relpos[0] = DotProduct(t, axis[2]);
+				entity_t *ent;
+				mleaf_t *subleaf;
+				vec3_t relpos;
+
+				i = cl.active_entities_valid ? cl.active_entities[active_idx] : (active_idx + 1);
+				if (active_idx + 8 < count)
+				{
+					int ahead = cl.active_entities_valid ? cl.active_entities[active_idx + 8] : (active_idx + 9);
+					Q_PREFETCH (&cl.entities[ahead].model);
 				}
-				subleaf = R_EntityPointInLeaf (&cl.entities[i], relpos);
-				if ((char)cl.entities[i].skinnum < 0)
-					viewcontents = ((subleaf->contents == CONTENTS_SOLID)?(char)cl.entities[i].skinnum:CONTENTS_EMPTY);
-				else
-					viewcontents = subleaf->contents;
+				ent = &cl.entities[i];
+				if (ent->model && ent->model->type == mod_brush)
+				{
+					VectorSubtract(r_origin, ent->origin, relpos);
+					if (ent->angles[0] || ent->angles[1] || ent->angles[2])
+					{	//rotate the point, just in case.
+						vec3_t axis[3], t;
+						AngleVectors(ent->angles, axis[0], axis[1], axis[2]);
+						VectorCopy(relpos, t);
+						relpos[0] = DotProduct(t, axis[0]);
+						relpos[1] = -DotProduct(t, axis[1]);
+						relpos[2] = DotProduct(t, axis[2]);
+					}
+					subleaf = R_EntityPointInLeaf (ent, relpos);
+					if ((char)ent->skinnum < 0)
+						viewcontents = ((subleaf->contents == CONTENTS_SOLID)?(char)ent->skinnum:CONTENTS_EMPTY);
+					else
+						viewcontents = subleaf->contents;
+				}
 			}
 		}
 	}
@@ -2325,31 +2340,11 @@ static float R_CalculateEntityDistance(entity_t *ent)
 	}
 }
 
-/*
-=============
-CompareAlphaEntities -- woods #alphasort
-=============
-*/
 typedef struct
 {
 	entity_t *ent;
 	float dist;
 } sortable_entity_t;
-
-static int CompareAlphaEntities(const void* a, const void* b)
-{
-	const sortable_entity_t* entA = (const sortable_entity_t*)a;
-	const sortable_entity_t* entB = (const sortable_entity_t*)b;
-
-	if (entA->dist > entB->dist) return -1;
-	if (entA->dist < entB->dist) return 1;
-
-	// Stable tie-breaker: use entity pointer address to avoid flickering -- woods #alphasort
-	// Cast to uintptr_t to avoid UB when comparing pointers from different allocations
-	if ((uintptr_t)entA->ent > (uintptr_t)entB->ent) return -1;
-	if ((uintptr_t)entA->ent < (uintptr_t)entB->ent) return 1;
-	return 0;
-}
 
 /*
 =============
@@ -2418,8 +2413,10 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 		}
 
 		// Sort back-to-front (farthest first) for correct alpha blending
-		if (num_sorted > 1)
-			qsort(sorted_ents, num_sorted, sizeof(sortable_entity_t), CompareAlphaEntities);
+#define ALPHA_ENT_LESS(a, b) \
+	((a).dist > (b).dist || ((a).dist == (b).dist && (uintptr_t)(a).ent > (uintptr_t)(b).ent))
+		Q_QSORT_ARRAY (sortable_entity_t, sorted_ents, num_sorted, ALPHA_ENT_LESS);
+#undef ALPHA_ENT_LESS
 
 		// Render sorted entities
 		for (i = 0; i < num_sorted; i++)
@@ -2482,13 +2479,18 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 				continue;
 			}
 			if (!alphapass && gl_alias_instancing.value &&
-				!(currententity->csqc_renderflags & (CSQC_RENDER_DEPTHHACK | CSQC_RENDER_AXIS)) &&
-				currententity->model->type == mod_alias &&
-				num_alias < MAX_ALIAS_INSTANCES)
+				!(currententity->csqc_renderflags & (CSQC_RENDER_DEPTHHACK | CSQC_RENDER_MIRRORED)) &&
+				currententity->model->type == mod_alias)
 			{
 				R_CheckFlagSwap(currententity);
 				if (R_AliasInst_Eligible(currententity))
 				{
+					if (num_alias >= MAX_ALIAS_INSTANCES)
+					{
+						R_FlushSpriteBatch ();
+						R_DrawAliasModelsInstanced(alias_ents, num_alias);
+						num_alias = 0;
+					}
 					alias_ents[num_alias++] = currententity;
 					continue;
 				}
@@ -2538,13 +2540,18 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 				continue;
 			}
 			if (!alphapass && gl_alias_instancing.value &&
-				!(currententity->csqc_renderflags & (CSQC_RENDER_DEPTHHACK | CSQC_RENDER_AXIS)) &&
-				currententity->model->type == mod_alias &&
-				num_alias < MAX_ALIAS_INSTANCES)
+				!(currententity->csqc_renderflags & (CSQC_RENDER_DEPTHHACK | CSQC_RENDER_MIRRORED)) &&
+				currententity->model->type == mod_alias)
 			{
 				R_CheckFlagSwap(currententity);
 				if (R_AliasInst_Eligible(currententity))
 				{
+					if (num_alias >= MAX_ALIAS_INSTANCES)
+					{
+						R_FlushSpriteBatch ();
+						R_DrawAliasModelsInstanced(alias_ents, num_alias);
+						num_alias = 0;
+					}
 					alias_ents[num_alias++] = currententity;
 					continue;
 				}

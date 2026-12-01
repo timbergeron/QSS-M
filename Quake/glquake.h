@@ -347,6 +347,7 @@ typedef void (APIENTRYP QS_PFNGLUNIFORM4FPROC) (GLint location, GLfloat v0, GLfl
 typedef void (APIENTRYP QS_PFNGLUNIFORM4FVPROC) (GLint location, GLsizei count, const GLfloat *value);
 typedef void (APIENTRYP QS_PFNGLUNIFORM1IVPROC) (GLint location, GLsizei count, const GLint* value); // woods #caustics
 typedef void (APIENTRYP QS_PFNGLDRAWELEMENTSINSTANCEDPROC) (GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount);
+typedef void (APIENTRYP QS_PFNGLDRAWELEMENTSINSTANCEDBASEINSTANCEPROC) (GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLuint baseinstance);
 typedef void (APIENTRYP QS_PFNGLGENQUERIESPROC) (GLsizei n, GLuint *ids);
 typedef void (APIENTRYP QS_PFNGLDELETEQUERIESPROC) (GLsizei n, const GLuint *ids);
 typedef void (APIENTRYP QS_PFNGLBEGINQUERYPROC) (GLenum target, GLuint id);
@@ -391,6 +392,7 @@ extern QS_PFNGLUNIFORM4FPROC GL_Uniform4fFunc;
 extern QS_PFNGLUNIFORM4FVPROC GL_Uniform4fvFunc;
 extern QS_PFNGLUNIFORM1IVPROC GL_Uniform1ivFunc; // woods #caustics
 extern QS_PFNGLDRAWELEMENTSINSTANCEDPROC GL_DrawElementsInstancedFunc;
+extern QS_PFNGLDRAWELEMENTSINSTANCEDBASEINSTANCEPROC GL_DrawElementsInstancedBaseInstanceFunc;
 extern QS_PFNGLGENQUERIESPROC GL_GenQueriesFunc;
 extern QS_PFNGLDELETEQUERIESPROC GL_DeleteQueriesFunc;
 extern QS_PFNGLBEGINQUERYPROC GL_BeginQueryFunc;
@@ -699,6 +701,7 @@ void R_LiquidRunDrawModel (qmodel_t *model, entity_t *ent, texchain_t chain, con
 void R_LiquidRunEnd (void);
 qboolean R_SolidRunModel (entity_t *ent);
 void R_SolidRunBegin (float entalpha);
+qboolean R_SolidRunDrawModelCached (qmodel_t *model, entity_t *ent);
 void R_SolidRunDrawModel (qmodel_t *model, entity_t *ent, texchain_t chain);
 void R_SolidRunFlush (void);
 void R_SolidRunEnd (void);

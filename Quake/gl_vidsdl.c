@@ -199,6 +199,7 @@ QS_PFNGLUNIFORM4FPROC GL_Uniform4fFunc = NULL; //ericw
 QS_PFNGLUNIFORM4FVPROC GL_Uniform4fvFunc = NULL; //spike (for iqms)
 QS_PFNGLUNIFORM1IVPROC GL_Uniform1ivFunc = NULL; // woods #caustics
 QS_PFNGLDRAWELEMENTSINSTANCEDPROC GL_DrawElementsInstancedFunc = NULL; // brush instancing
+QS_PFNGLDRAWELEMENTSINSTANCEDBASEINSTANCEPROC GL_DrawElementsInstancedBaseInstanceFunc = NULL;
 QS_PFNGLGENQUERIESPROC GL_GenQueriesFunc = NULL; // occlusion queries
 QS_PFNGLDELETEQUERIESPROC GL_DeleteQueriesFunc = NULL;
 QS_PFNGLBEGINQUERYPROC GL_BeginQueryFunc = NULL;
@@ -2428,6 +2429,7 @@ static void GL_CheckExtensions (void)
 	//
 	gl_bmodel_instancing_able = false;
 	GL_DrawElementsInstancedFunc = NULL;
+	GL_DrawElementsInstancedBaseInstanceFunc = NULL;
 	GL_VertexAttribDivisorFunc = NULL;
 	if (gl_glsl_able && gl_vbo_able &&
 		(gl_version_major >= 3 ||
@@ -2444,6 +2446,11 @@ static void GL_CheckExtensions (void)
 
 		if (GL_DrawElementsInstancedFunc && GL_VertexAttribDivisorFunc)
 		{
+			if ((gl_version_major > 4 || (gl_version_major == 4 && gl_version_minor >= 2)) ||
+				GL_ParseExtensionList(gl_extensions, "GL_ARB_base_instance"))
+			{
+				GL_DrawElementsInstancedBaseInstanceFunc = (QS_PFNGLDRAWELEMENTSINSTANCEDBASEINSTANCEPROC) SDL_GL_GetProcAddress("glDrawElementsInstancedBaseInstance");
+			}
 			if (cls.state == ca_disconnected)
 				Con_Printf("FOUND: brush model instancing\n");
 			gl_bmodel_instancing_able = true;

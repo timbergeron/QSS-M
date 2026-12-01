@@ -298,6 +298,61 @@ typedef ptrdiff_t	ssize_t;
 #error TLS not supported
 #endif
 
+/* Iterative quicksort with insertion-sort cutoff and inlined comparator. */
+#define Q_QSORT_ARRAY(TYPE, ARR, COUNT, LESS) \
+	do { \
+		int _qcount = (COUNT); \
+		if (_qcount > 1) \
+		{ \
+			TYPE *_qarr = (ARR); \
+			int _qlo[64], _qhi[64], _qsp = 0; \
+			_qlo[_qsp] = 0; _qhi[_qsp] = _qcount - 1; _qsp++; \
+			while (_qsp > 0) \
+			{ \
+				int _lo = _qlo[--_qsp], _hi = _qhi[_qsp]; \
+				if (_hi - _lo <= 16) \
+				{ \
+					int _a, _b; \
+					for (_a = _lo + 1; _a <= _hi; ++_a) \
+					{ \
+						TYPE _key = _qarr[_a]; \
+						for (_b = _a - 1; _b >= _lo && (LESS(_key, _qarr[_b])); --_b) \
+							_qarr[_b + 1] = _qarr[_b]; \
+						_qarr[_b + 1] = _key; \
+					} \
+				} \
+				else \
+				{ \
+					int _mid = _lo + ((_hi - _lo) >> 1); \
+					TYPE _piv = _qarr[_mid]; \
+					int _l = _lo, _r = _hi; \
+					while (_l <= _r) \
+					{ \
+						while (LESS(_qarr[_l], _piv)) ++_l; \
+						while (LESS(_piv, _qarr[_r])) --_r; \
+						if (_l <= _r) \
+						{ \
+							TYPE _tmp = _qarr[_l]; \
+							_qarr[_l] = _qarr[_r]; \
+							_qarr[_r] = _tmp; \
+							++_l; --_r; \
+						} \
+					} \
+					if (_r - _lo > _hi - _l) \
+					{ \
+						if (_lo < _r) { _qlo[_qsp] = _lo; _qhi[_qsp] = _r; _qsp++; } \
+						if (_l < _hi) { _qlo[_qsp] = _l; _qhi[_qsp] = _hi; _qsp++; } \
+					} \
+					else \
+					{ \
+						if (_l < _hi) { _qlo[_qsp] = _l; _qhi[_qsp] = _hi; _qsp++; } \
+						if (_lo < _r) { _qlo[_qsp] = _lo; _qhi[_qsp] = _r; _qsp++; } \
+					} \
+				} \
+			} \
+		} \
+	} while (0)
+
 /*==========================================================================*/
 
 #endif	/* QSTDINC_H */

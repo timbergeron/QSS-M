@@ -58,6 +58,8 @@ source = r'''
 #define SURF_DRAWTURB 0x10
 #define SURF_DRAWSKY 0x4
 #define SURF_DRAWTELE 0x1000
+#define MOD_RFLAG_LIQUIDONLY_TESTED (1u << 6)
+#define MOD_RFLAG_LIQUIDONLY_OK (1u << 7)
 #define mod_brush 0
 #define mod_alias 2
 #define ENTALPHA_DEFAULT 0
@@ -70,7 +72,8 @@ typedef struct texture_s { struct msurface_s *texturechains[2]; } texture_t;
 typedef struct { texture_t *texture; int materialidx; } mtexinfo_t;
 typedef struct msurface_s { int flags; mtexinfo_t *texinfo; int lightmaptexturenum; } msurface_t;
 typedef struct { int type, firstmodelsurface, nummodelsurfaces, numtextures; msurface_t *surfaces; texture_t **textures;
-    int chaintextures_modgen, chainnumtextures; unsigned short chaintextures[64]; } qmodel_t;
+    int chaintextures_modgen, chainnumtextures; unsigned short chaintextures[64];
+    int renderflags_modgen; unsigned int renderflags; } qmodel_t;
 typedef struct { qmodel_t *model; int effects; unsigned char alpha; int culled, id, solid, mkey; } entity_t;
 static int mod_generation;
 static struct { void *polys; } lightmaps[8];
@@ -90,6 +93,7 @@ static void R_PushBrushModelMatrix(entity_t *e) { CHECK(matrix_depth == 0, "matr
 static qboolean R_BeginBrushModel(entity_t *e) { if (!R_SetupBrushModel(e)) return false; R_PushBrushModelMatrix(e); return true; }
 static qboolean R_BrushModelSameMatrix(entity_t *a, entity_t *b) { return a->mkey == b->mkey; }
 static void R_SolidRunFlush(void) { flushed_since_draw = 1; REC(C_FLUSH); }
+static qboolean R_SolidRunDrawModelCached(qmodel_t *m, entity_t *e) { (void)m; (void)e; return false; }
 static qboolean R_ChainBrushModel(qmodel_t *m) { (void)m; full_chains++; return false; }
 static qboolean R_ChainVisibleSurfaces(qmodel_t *m, qboolean lm) { (void)m; lmchain_arg = lm; list_chains++; return true; }
 static void R_SetChainTextures(qmodel_t *m, const unsigned short *t, int n) { (void)t; chain_textures_model = m; chain_textures_count = n; }

@@ -241,10 +241,6 @@ void R_MarkSurfaces (void)
 	if (!r_teleport_view)
 		dlightmodel = NULL; // also invalidates a stamp when a cached view begins a new map
 
-	// clear lightmap chains
-	for (i=0 ; i<lightmap_count ; i++)
-		lightmaps[i].polys = NULL;
-
 	// choose vis data
 	if (r_teleport_pvs)
 		vis = r_teleport_pvs;
@@ -253,9 +249,17 @@ void R_MarkSurfaces (void)
 		// check this leaf for water portals
 		// TODO: loop through all water surfs and use distance to leaf cullbox
 		nearwaterportal = r_scenecache.value!=0;
-		for (i=0, mark = r_viewleaf->firstmarksurface; i < r_viewleaf->nummarksurfaces; i++, mark++)
-			if ((*mark)->flags & SURF_DRAWTURB)
-				nearwaterportal = true;
+		if (!nearwaterportal)
+		{
+			for (i=0, mark = r_viewleaf->firstmarksurface; i < r_viewleaf->nummarksurfaces; i++, mark++)
+			{
+				if ((*mark)->flags & SURF_DRAWTURB)
+				{
+					nearwaterportal = true;
+					break;
+				}
+			}
+		}
 
 		if (r_refdef.csqc.projection.orthographic || r_novis.value || r_viewleaf->contents == CONTENTS_SOLID || r_viewleaf->contents == CONTENTS_SKY)
 			vis = Mod_NoVisPVS (cl.worldmodel);
@@ -271,7 +275,12 @@ void R_MarkSurfaces (void)
 	if (!r_teleport_view)
 		PScript_RunMapEmitters (vis);
 
-	// set all chains to null
+	// clear lightmap chains
+	for (i=0 ; i<lightmap_count ; i++)
+		lightmaps[i].polys = NULL;
+
+	// set all chains to null (even on scene-cache frames, because sky/teleport
+	// passes still inspect world texturechains)
 	for (i=0 ; i<cl.worldmodel->numtextures ; i++)
 		if (cl.worldmodel->textures[i])
 			cl.worldmodel->textures[i]->texturechains[chain_world] = NULL;
@@ -1075,6 +1084,7 @@ typedef struct bmodel_drawcache_s
 	qboolean			valid;
 	qboolean			unsupported;
 	qboolean			has_fence;
+	qboolean			preserve_order_safe;
 	unsigned int		generation;
 	int					lightmap_count;
 	unsigned int		brushpolys;
@@ -1275,8 +1285,10 @@ static bmodel_drawcache_t *R_BModelDrawCache_Build (qmodel_t *model)
 	for (i = 0; (size_t)i < dense_count; i++)
 		batchmap[i] = -1;
 
+	cache->preserve_order_safe = true;
 	for (tex = 0, b = 0, totalidx = 0; tex < model->numtextures; tex++)
 	{
+		int tex_batches = 0;
 		for (uw = 0; uw < 2; uw++)
 		{
 			for (lm = 0; lm < lightmap_count; lm++)
@@ -1295,16 +1307,22 @@ static bmodel_drawcache_t *R_BModelDrawCache_Build (qmodel_t *model)
 				batch->numidx = counts[dense];
 				batch->eboidx = (unsigned int *)(uintptr_t)(totalidx * sizeof(*indices));
 				totalidx += counts[dense];
+				tex_batches++;
 			}
 		}
+		if (tex_batches > 1)
+			cache->preserve_order_safe = false;
 	}
 
-	for (i = 0, surf = model->surfaces + model->firstmodelsurface; i < model->nummodelsurfaces; i++, surf++)
+	// Emit surfaces in reverse index order to match R_ChainSurface's LIFO texture chains,
+	// preserving blend order on translucent brush models.
+	for (i = model->nummodelsurfaces - 1; i >= 0; i--)
 	{
 		size_t dense;
 		unsigned int numidx;
 		bmodel_drawbatch_t *batch;
 
+		surf = model->surfaces + model->firstmodelsurface + i;
 		if (surf->numedges < 3)
 			continue;
 
@@ -1350,17 +1368,15 @@ static bmodel_drawcache_t *R_BModelDrawCache_Build (qmodel_t *model)
 	return cache;
 }
 
-static bmodel_drawcache_t *R_BModelDrawCache_Get (qmodel_t *model)
+static FUNC_ALWAYSINLINE bmodel_drawcache_t *R_BModelDrawCache_Get (qmodel_t *model)
 {
 	bmodel_drawcache_t *cache = (bmodel_drawcache_t *)model->bmodel_drawcache;
 
-	if (cache && (cache->generation != gl_bmodel_vbo_generation || cache->lightmap_count != lightmap_count))
-	{
+	if (cache && cache->generation == gl_bmodel_vbo_generation && cache->lightmap_count == lightmap_count)
+		return cache->valid ? cache : NULL;
+	if (cache)
 		R_BModelDrawCache_Cleanup (model);
-		cache = NULL;
-	}
-	if (!cache)
-		cache = R_BModelDrawCache_Build (model);
+	cache = R_BModelDrawCache_Build (model);
 	if (!cache || !cache->valid)
 		return NULL;
 	return cache;
@@ -1392,32 +1408,59 @@ static void R_BModelDrawCache_StoreLightstyles (bmodel_drawcache_t *cache)
 
 static qboolean R_BModelDrawCache_HasActiveDlights (const entity_t *ent)
 {
+	typedef struct
+	{
+		vec3_t	origin;
+		float	radius_sq;
+	} cached_active_dlight_t;
+	static int cached_frame = -1;
+	static double cached_time = -1.0;
+	static int num_active = 0;
+	static cached_active_dlight_t active[MAX_DLIGHTS];
 	int i;
 	vec3_t mins, maxs;
 
 	if (gl_flashblend.value || !r_dynamic.value || !ent)
 		return false;
-	R_GetEntityBounds (ent, mins, maxs);
-	for (i = 0; i < MAX_DLIGHTS; i++)
+
+	if (r_framecount <= 0 || cached_frame != r_framecount || cached_time != cl.time)
 	{
-		float radius, dist2 = 0.0f;
+		num_active = 0;
+		for (i = 0; i < MAX_DLIGHTS; i++)
+		{
+			float radius;
+			if (cl_dlights[i].die < cl.time || !cl_dlights[i].radius || R_DlightStyleScale(&cl_dlights[i]) <= 0.0f)
+				continue;
+			radius = cl_dlights[i].radius;
+			VectorCopy (cl_dlights[i].origin, active[num_active].origin);
+			active[num_active].radius_sq = radius * radius;
+			num_active++;
+		}
+		cached_frame = r_framecount;
+		cached_time = cl.time;
+	}
+
+	if (!num_active)
+		return false;
+
+	R_GetEntityBounds (ent, mins, maxs);
+	for (i = 0; i < num_active; i++)
+	{
+		const float *org = active[i].origin;
+		float dist2 = 0.0f;
 		int axis;
 
-		if (cl_dlights[i].die < cl.time || !cl_dlights[i].radius || R_DlightStyleScale(&cl_dlights[i]) <= 0.0f)
-			continue;
-		radius = cl_dlights[i].radius;
 		for (axis = 0; axis < 3; axis++)
 		{
 			float delta = 0.0f;
-			if (cl_dlights[i].origin[axis] < mins[axis])
-				delta = mins[axis] - cl_dlights[i].origin[axis];
-			else if (cl_dlights[i].origin[axis] > maxs[axis])
-				delta = cl_dlights[i].origin[axis] - maxs[axis];
+			if (org[axis] < mins[axis])
+				delta = mins[axis] - org[axis];
+			else if (org[axis] > maxs[axis])
+				delta = org[axis] - maxs[axis];
 			dist2 += delta * delta;
 		}
-		if (dist2 > radius * radius)
-			continue;
-		return true;
+		if (dist2 <= active[i].radius_sq)
+			return true;
 	}
 	return false;
 }
@@ -1966,25 +2009,40 @@ void R_BrushShadowInst_Begin (void)
 	GL_VertexAttribDivisorFunc (instMat2AttrIndex, 1);
 	GL_VertexAttribDivisorFunc (instMat3AttrIndex, 1);
 	GL_VertexAttribDivisorFunc (instShadowAlphaAttrIndex, 1);
+	if (GL_DrawElementsInstancedBaseInstanceFunc)
+	{
+		const GLsizei stride = (GLsizei)sizeof(bshadow_inst_data_t);
+		GL_VertexAttribPointerFunc (instMat0AttrIndex, 4, GL_FLOAT, GL_FALSE, stride, (void *)(sizeof(float) * 0));
+		GL_VertexAttribPointerFunc (instMat1AttrIndex, 4, GL_FLOAT, GL_FALSE, stride, (void *)(sizeof(float) * 4));
+		GL_VertexAttribPointerFunc (instMat2AttrIndex, 4, GL_FLOAT, GL_FALSE, stride, (void *)(sizeof(float) * 8));
+		GL_VertexAttribPointerFunc (instMat3AttrIndex, 4, GL_FLOAT, GL_FALSE, stride, (void *)(sizeof(float) * 12));
+		GL_VertexAttribPointerFunc (instShadowAlphaAttrIndex, 1, GL_FLOAT, GL_FALSE, stride, (void *)(sizeof(float) * 16));
+	}
 }
 
 void R_BrushShadowInst_DrawRun (GLuint ebo, int numindexes, int first_inst, int count, GLuint *last_ebo)
 {
-	const size_t base = (size_t)first_inst * sizeof(bshadow_inst_data_t);
-	const GLsizei stride = (GLsizei)sizeof(bshadow_inst_data_t);
+	if (!GL_DrawElementsInstancedBaseInstanceFunc)
+	{
+		const size_t base = (size_t)first_inst * sizeof(bshadow_inst_data_t);
+		const GLsizei stride = (GLsizei)sizeof(bshadow_inst_data_t);
 
-	GL_VertexAttribPointerFunc (instMat0AttrIndex, 4, GL_FLOAT, GL_FALSE, stride, (void *)(base + sizeof(float) * 0));
-	GL_VertexAttribPointerFunc (instMat1AttrIndex, 4, GL_FLOAT, GL_FALSE, stride, (void *)(base + sizeof(float) * 4));
-	GL_VertexAttribPointerFunc (instMat2AttrIndex, 4, GL_FLOAT, GL_FALSE, stride, (void *)(base + sizeof(float) * 8));
-	GL_VertexAttribPointerFunc (instMat3AttrIndex, 4, GL_FLOAT, GL_FALSE, stride, (void *)(base + sizeof(float) * 12));
-	GL_VertexAttribPointerFunc (instShadowAlphaAttrIndex, 1, GL_FLOAT, GL_FALSE, stride, (void *)(base + sizeof(float) * 16));
+		GL_VertexAttribPointerFunc (instMat0AttrIndex, 4, GL_FLOAT, GL_FALSE, stride, (void *)(base + sizeof(float) * 0));
+		GL_VertexAttribPointerFunc (instMat1AttrIndex, 4, GL_FLOAT, GL_FALSE, stride, (void *)(base + sizeof(float) * 4));
+		GL_VertexAttribPointerFunc (instMat2AttrIndex, 4, GL_FLOAT, GL_FALSE, stride, (void *)(base + sizeof(float) * 8));
+		GL_VertexAttribPointerFunc (instMat3AttrIndex, 4, GL_FLOAT, GL_FALSE, stride, (void *)(base + sizeof(float) * 12));
+		GL_VertexAttribPointerFunc (instShadowAlphaAttrIndex, 1, GL_FLOAT, GL_FALSE, stride, (void *)(base + sizeof(float) * 16));
+	}
 
 	if (*last_ebo != ebo)
 	{
 		GL_BindBuffer (GL_ELEMENT_ARRAY_BUFFER, ebo);
 		*last_ebo = ebo;
 	}
-	GL_DrawElementsInstancedFunc (GL_TRIANGLES, numindexes, GL_UNSIGNED_INT, (void *)0, count);
+	if (GL_DrawElementsInstancedBaseInstanceFunc)
+		GL_DrawElementsInstancedBaseInstanceFunc (GL_TRIANGLES, numindexes, GL_UNSIGNED_INT, (void *)0, count, (GLuint)first_inst);
+	else
+		GL_DrawElementsInstancedFunc (GL_TRIANGLES, numindexes, GL_UNSIGNED_INT, (void *)0, count);
 }
 
 void R_BrushShadowInst_End (void)
@@ -6488,6 +6546,8 @@ static struct
 	int			grassuniform;	// useGrassLoc
 	texture_t	*grass;			// whose grass colours are set
 	int			alphatestuniform;
+	int			caustics;		// useCausticsTexLoc, -1 unset
+	GLuint		ebo;			// bound GL_ELEMENT_ARRAY_BUFFER
 } r_solidrun;
 
 qboolean R_SolidRunModel (entity_t *ent)
@@ -6535,6 +6595,10 @@ void R_SolidRunBegin (float entalpha)
 
 	glDepthMask (GL_FALSE);
 	glEnable (GL_BLEND);
+	if (gl_cull.value)
+		glEnable (GL_CULL_FACE);
+	else
+		glDisable (GL_CULL_FACE);
 	GL_UseProgramFunc (r_world_program);
 
 	GL_BindBuffer (GL_ARRAY_BUFFER, gl_bmodel_vbo);
@@ -6575,14 +6639,171 @@ void R_SolidRunBegin (float entalpha)
 	r_solidrun.grass = NULL;
 	r_solidrun.grassuniform = 0;
 	r_solidrun.alphatestuniform = 0;
+	r_solidrun.caustics = 0;
+	r_solidrun.ebo = 0;
+	r_solidrun.tex = NULL;
+	r_solidrun.fbtex = NULL;
+	r_solidrun.lightmap = -1;
 	r_solidrun.open = false;
 }
 
 void R_SolidRunFlush (void)
 {
 	if (r_solidrun.open)
+	{
+		if (r_solidrun.ebo)
+		{
+			GL_BindBuffer (GL_ELEMENT_ARRAY_BUFFER, 0);
+			r_solidrun.ebo = 0;
+		}
 		R_FlushBatch (r_solidrun.underwater ? UNDER_WATER : ABOVE_WATER);
+		r_solidrun.caustics = -1;
+	}
 	r_solidrun.open = false;
+}
+
+qboolean R_SolidRunDrawModelCached (qmodel_t *model, entity_t *ent)
+{
+	bmodel_drawcache_t *cache;
+	const float entalpha = ENTALPHA_DECODE(ent->alpha);
+	qboolean entity_allows_grass;
+	const qboolean allow_caustics = (gl_caustics.value != 0.0f && underwatertexture != NULL);
+	int b;
+
+	if (!r_bmodelcache.value || !gl_cull.value || !ent || !model || model->type != mod_brush ||
+		model->needload || lightmaps_latecached || !gl_vbo_able || !GL_GenBuffersFunc ||
+		!GL_BufferDataFunc || !GL_DeleteBuffersFunc || !gl_bmodel_vbo ||
+		r_world_program == 0 || r_drawflat_cheatsafe || r_fullbright_cheatsafe || r_lightmap_cheatsafe)
+		return false;
+
+	cache = R_BModelDrawCache_Get (model);
+	if (!cache || !cache->ebo)
+		return false;
+	if (entalpha < 1.0f && !cache->preserve_order_safe)
+		return false;
+
+	if (R_BModelDrawCache_LightstylesChanged (cache) ||
+		R_BModelDrawCache_HasActiveDlights (ent) ||
+		cache->has_cached_dlight)
+	{
+		R_BModelDrawCache_UpdateLightmaps (model, cache);
+	}
+
+	if (r_solidrun.open)
+		R_SolidRunFlush ();
+
+	if (R_LightmapUploadPending ())
+	{
+		GL_SelectTexture (GL_TEXTURE0);
+		R_UploadLightmaps ();
+		r_solidrun.tex = NULL;
+		r_solidrun.fbtex = NULL;
+		r_solidrun.lightmap = -1;
+		r_solidrun.caustics = -1;
+	}
+
+	if (r_solidrun.ebo != cache->ebo)
+	{
+		GL_BindBuffer (GL_ELEMENT_ARRAY_BUFFER, cache->ebo);
+		r_solidrun.ebo = cache->ebo;
+	}
+
+	if (r_solidrun.alpha != entalpha)
+	{
+		GL_Uniform1fFunc (alphaLoc, entalpha);
+		r_solidrun.alpha = entalpha;
+	}
+
+	entity_allows_grass = R_GrassEntityAllowsGrass (ent);
+	for (b = 0; b < cache->numbatches; b++)
+	{
+		const bmodel_drawbatch_t *batch = &cache->batches[b];
+		texture_t *t = model->textures[batch->texture];
+		texture_t *animt, *grasstex;
+		gltexture_t *fbtex;
+		int alphatest, want_caustics;
+
+		if (!t || !batch->numidx)
+			continue;
+
+		animt = R_TextureAnimation (t, ent->frame);
+		fbtex = gl_fullbrights.value ? animt->fullbright : NULL;
+		grasstex = (R_TextureUsesSurfaceGrass (t) && entity_allows_grass) ? animt : NULL;
+		alphatest = (batch->flags & SURF_DRAWFENCE) ? 1 : 0;
+		want_caustics = (batch->underwater && allow_caustics) ? 1 : 0;
+
+		if (fbtex)
+		{
+			if (r_solidrun.fbtex != fbtex)
+			{
+				GL_SelectTexture (GL_TEXTURE2);
+				GL_Bind (fbtex);
+				r_solidrun.fbtex = fbtex;
+			}
+			if (r_solidrun.fullbright != 1)
+			{
+				r_solidrun.fullbright = 1;
+				GL_Uniform1iFunc (useFullbrightTexLoc, 1);
+			}
+		}
+		else if (r_solidrun.fullbright != 0)
+		{
+			r_solidrun.fullbright = 0;
+			GL_Uniform1iFunc (useFullbrightTexLoc, 0);
+		}
+
+		if (r_solidrun.tex != animt->gltexture)
+		{
+			GL_SelectTexture (GL_TEXTURE0);
+			GL_Bind (animt->gltexture);
+			r_solidrun.tex = animt->gltexture;
+		}
+
+		if (grasstex)
+		{
+			if (!r_solidrun.grassuniform)
+				GL_Uniform1iFunc (useGrassLoc, 1);
+			if (r_solidrun.grass != grasstex)
+				R_SetGrassColorUniforms (grasstex);
+			r_solidrun.grassuniform = 1;
+			r_solidrun.grass = grasstex;
+		}
+		else if (r_solidrun.grassuniform)
+		{
+			GL_Uniform1iFunc (useGrassLoc, 0);
+			r_solidrun.grassuniform = 0;
+		}
+
+		if (r_solidrun.alphatestuniform != alphatest)
+		{
+			GL_Uniform1iFunc (useAlphaTestLoc, alphatest);
+			r_solidrun.alphatestuniform = alphatest;
+		}
+
+		if (r_solidrun.caustics != want_caustics)
+		{
+			if (want_caustics)
+			{
+				GL_SelectTexture (GL_TEXTURE3);
+				GL_Bind (underwatertexture);
+			}
+			GL_Uniform1iFunc (useCausticsTexLoc, want_caustics);
+			r_solidrun.caustics = want_caustics;
+		}
+
+		if (r_solidrun.lightmap != batch->lightmap)
+		{
+			GL_SelectTexture (GL_TEXTURE1);
+			GL_Bind (lightmaps[batch->lightmap].texture);
+			r_solidrun.lightmap = batch->lightmap;
+		}
+
+		glDrawElements (GL_TRIANGLES, (GLsizei)batch->numidx, GL_UNSIGNED_INT, batch->eboidx);
+		rs_brushpasses++;
+	}
+
+	rs_brushpolys += cache->brushpolys;
+	return true;
 }
 
 // draws the chains R_SolidRunModel accepted; the caller has chained them and
@@ -6596,11 +6817,20 @@ void R_SolidRunDrawModel (qmodel_t *model, entity_t *ent, texchain_t chain)
 	gltexture_t	*fbtex;
 	int			alphatest;
 
+	if (r_solidrun.ebo)
+	{
+		GL_BindBuffer (GL_ELEMENT_ARRAY_BUFFER, 0);
+		r_solidrun.ebo = 0;
+	}
 	if (R_LightmapUploadPending ())
 	{	// the batch must draw with the lightmaps as they were
 		R_SolidRunFlush ();
 		GL_SelectTexture (GL_TEXTURE0);
 		R_UploadLightmaps ();
+		r_solidrun.tex = NULL;
+		r_solidrun.fbtex = NULL;
+		r_solidrun.lightmap = -1;
+		r_solidrun.caustics = -1;
 	}
 
 	for (i=0 ; i<R_ChainTextureCount (model) ; i++)
@@ -6688,6 +6918,11 @@ void R_SolidRunDrawModel (qmodel_t *model, entity_t *ent, texchain_t chain)
 void R_SolidRunEnd (void)
 {
 	R_SolidRunFlush ();
+	if (r_solidrun.ebo)
+	{
+		GL_BindBuffer (GL_ELEMENT_ARRAY_BUFFER, 0);
+		r_solidrun.ebo = 0;
+	}
 	if (r_solidrun.alphatestuniform)
 	{
 		GL_Uniform1iFunc (useAlphaTestLoc, 0);	// as R_DrawTextureChains_GLSL leaves it
@@ -9288,20 +9523,159 @@ static qboolean RSceneCache_PVSCoversTight(const byte *superset, const byte *sub
 	return sup_bits <= sub_bits * 2 + 16;
 }
 
+typedef struct
+{
+	entity_t	*ent;
+	vec3_t		absmin;
+	vec3_t		absmax;
+} static_pvs_entry_t;
+
 static void RSceneCache_CollectStaticEntities(const byte *vis, qboolean emit_particles)
 {
+	static const qmodel_t *cached_world = NULL;
+	static int cached_modgen = -1;
+	static int cached_num_statics = -1;
+	static unsigned int cached_static_gen = 0;
+	static byte *cached_vis = NULL;
+	static size_t cached_vis_bytes = 0;
+	static size_t cached_vis_cap = 0;
+	static static_pvs_entry_t *cached_list = NULL;
+	static int cached_count = 0;
+	static int cached_cap = 0;
+	const qboolean ctf_swap = CL_CTFPugSwapMayRun ();
+	const qboolean draw_candle = (r_drawcandle.value != 0.0f);
+	size_t vis_bytes = (cl.worldmodel && cl.worldmodel->numleafs > 0) ? (((size_t)cl.worldmodel->numleafs + 7u) >> 3) : 0;
+	int k;
+
+	if (!cl.num_statics || !vis || !cl.worldmodel)
+		return;
+
+	if (!ctf_swap && vis_bytes > 0)
+	{
+		qboolean hit = (cached_world == cl.worldmodel &&
+			cached_modgen == mod_generation &&
+			cached_num_statics == cl.num_statics &&
+			cached_static_gen == cl_static_entities_gen &&
+			cached_vis_bytes == vis_bytes &&
+			cached_vis && memcmp (cached_vis, vis, vis_bytes) == 0);
+
+		if (!hit)
+		{
+			int e;
+
+			if (vis_bytes > cached_vis_cap)
+			{
+				cached_vis = (byte *)realloc (cached_vis, vis_bytes);
+				cached_vis_cap = cached_vis ? vis_bytes : 0;
+			}
+			if (cl.num_statics > cached_cap)
+			{
+				cached_list = (static_pvs_entry_t *)realloc (cached_list, (size_t)cl.num_statics * sizeof(*cached_list));
+				cached_cap = cached_list ? cl.num_statics : 0;
+			}
+			if (cached_vis && cached_list)
+			{
+				memcpy (cached_vis, vis, vis_bytes);
+				cached_vis_bytes = vis_bytes;
+				cached_world = cl.worldmodel;
+				cached_modgen = mod_generation;
+				cached_num_statics = cl.num_statics;
+				cached_static_gen = cl_static_entities_gen;
+				cached_count = 0;
+
+				for (e = 0; e < cl.num_statics; e++)
+				{
+					struct cl_static_entities_s *test = &cl.static_entities[e];
+					entity_t *pent = test->ent;
+
+					if (!pent->model)
+						continue;
+					if (test->num_clusters <= MAX_ENT_LEAFS)
+					{
+						unsigned int i;
+						for (i = 0; i < test->num_clusters; i++)
+							if (vis[test->clusternums[i] >> 3] & (1 << (test->clusternums[i] & 7)))
+								break;
+						if (i == test->num_clusters)
+							continue;
+					}
+					cached_list[cached_count].ent = pent;
+					VectorCopy (test->absmin, cached_list[cached_count].absmin);
+					VectorCopy (test->absmax, cached_list[cached_count].absmax);
+					cached_count++;
+				}
+				hit = true;
+			}
+		}
+
+		if (hit)
+		{
+			for (k = 0; k < cached_count; k++)
+			{
+				static_pvs_entry_t *entry = &cached_list[k];
+				entity_t *pent;
+
+				if (R_CullBox (entry->absmin, entry->absmax))
+					continue;
+				pent = entry->ent;
+				if (pent->is_client_candle && !draw_candle)
+					continue;
+				if (!pent->model || cl_numvisedicts >= cl_maxvisedicts)
+					continue;
+#ifdef PSET_SCRIPT
+				if (emit_particles)
+				{
+					if (pent->netstate.emiteffectnum > 0)
+					{
+						float t = cl.time - cl.oldtime;
+						vec3_t axis[3];
+						if (t < 0) t = 0; else if (t > 0.1) t = 0.1;
+						AngleVectors (pent->angles, axis[0], axis[1], axis[2]);
+						if (pent->model->type == mod_alias)
+							axis[0][2] *= -1;
+						PScript_RunParticleEffectState (pent->origin, axis[0], t, cl.particle_precache[pent->netstate.emiteffectnum].index, &pent->emitstate);
+					}
+					else if (pent->model->emiteffect >= 0)
+					{
+						float t = cl.time - cl.oldtime;
+						vec3_t axis[3];
+						if (t < 0) t = 0; else if (t > 0.1) t = 0.1;
+						AngleVectors (pent->angles, axis[0], axis[1], axis[2]);
+						if (pent->model->flags & MOD_EMITFORWARDS)
+						{
+							if (pent->model->type == mod_alias)
+								axis[0][2] *= -1;
+						}
+						else
+							VectorScale (axis[2], -1, axis[0]);
+						PScript_RunParticleEffectState (pent->origin, axis[0], t, pent->model->emiteffect, &pent->emitstate);
+						if (pent->model->flags & MOD_EMITREPLACE)
+							continue;
+					}
+				}
+				else if (pent->netstate.emiteffectnum <= 0 && pent->model->emiteffect >= 0 &&
+					(pent->model->flags & MOD_EMITREPLACE))
+					continue;
+#endif
+				cl_visedicts[cl_numvisedicts++] = pent;
+			}
+			return;
+		}
+	}
+
+	{
 	int e;
 	for (e = 0; e < cl.num_statics; e++)
 	{
 		struct cl_static_entities_s *test = &cl.static_entities[e];
 		entity_t *pent = test->ent;
 
-		if (pent->is_client_candle && !r_drawcandle.value)
+		if (pent->is_client_candle && !draw_candle)
 			continue;
 
 		if (pent->model && cl_numvisedicts < cl_maxvisedicts)
 		{
-			if (CL_CTFPugSwapEntityModel(pent))
+			if (ctf_swap && CL_CTFPugSwapEntityModel(pent))
 				CL_LinkStaticEnt(test);
 
 			if (test->num_clusters<=MAX_ENT_LEAFS)
@@ -9354,6 +9728,7 @@ static void RSceneCache_CollectStaticEntities(const byte *vis, qboolean emit_par
 #endif
 			cl_visedicts[cl_numvisedicts++] = pent;
 		}
+	}
 	}
 }
 

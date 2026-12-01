@@ -316,10 +316,13 @@ static void R_FindTouchedLeafs (struct cl_static_entities_s *ent, mnode_t *node)
 		R_FindTouchedLeafs (ent, node->children[1]);
 }
 
+unsigned int cl_static_entities_gen = 1;
+
 void CL_LinkStaticEnt(struct cl_static_entities_s *ent)
 {
 	float scale;
 
+	cl_static_entities_gen++;
 	ent->num_clusters = 0;
 	if (!ent->ent->model)
 		return;

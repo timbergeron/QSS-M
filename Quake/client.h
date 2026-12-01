@@ -765,6 +765,7 @@ static inline struct qmodel_s *CL_ViewWeaponModel (void)
 	int i = cl.stats[STAT_WEAPON];
 	return (i > 0 && i < MAX_MODELS) ? cl.model_precache[i] : NULL;
 }
+qboolean CL_CTFPugSwapMayRun(void);
 qboolean CL_CTFPugSwapEntityModel(entity_t *ent);
 
 //

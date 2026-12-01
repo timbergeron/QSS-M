@@ -589,15 +589,29 @@ static qboolean r_liquid_collecting;
 
 static qboolean R_LiquidOnlyModel (qmodel_t *m)
 {
-	int i;
-	msurface_t *s = &m->surfaces[m->firstmodelsurface];
+	int i, want_gen;
+	msurface_t *s;
 
 	if (m->nummodelsurfaces <= 0)
 		return false;
-	for (i = 0; i < m->nummodelsurfaces; i++, s++)
-		if (!(s->flags & SURF_DRAWTURB) || (s->flags & (SURF_DRAWTELE | SURF_DRAWSKY)))
-			return false;
-	return true;
+	want_gen = mod_generation + 1;
+	if (m->renderflags_modgen != want_gen)
+	{
+		m->renderflags_modgen = want_gen;
+		m->renderflags = 0;
+	}
+	if (!(m->renderflags & MOD_RFLAG_LIQUIDONLY_TESTED))
+	{
+		qboolean ok = true;
+		for (i = 0, s = &m->surfaces[m->firstmodelsurface]; i < m->nummodelsurfaces; i++, s++)
+			if (!(s->flags & SURF_DRAWTURB) || (s->flags & (SURF_DRAWTELE | SURF_DRAWSKY)))
+			{
+				ok = false;
+				break;
+			}
+		m->renderflags |= MOD_RFLAG_LIQUIDONLY_TESTED | (ok ? MOD_RFLAG_LIQUIDONLY_OK : 0u);
+	}
+	return (m->renderflags & MOD_RFLAG_LIQUIDONLY_OK) != 0;
 }
 
 void R_BeginLiquidBrushes (void)
@@ -644,16 +658,18 @@ void R_FlushLiquidBrushes (void)
 				R_PushBrushModelMatrix (e);
 				pushed = e;
 			}
-			numtextures = R_BrushModelTextures (e->model, &textures);
-			if (numtextures >= 0)
-				R_ChainModelTextures (e->model, textures, numtextures);
-			else
-				R_ChainBrushModel (e->model);
 			if (!started)
 			{
 				R_SolidRunBegin (ENTALPHA_DECODE(e->alpha));
 				started = true;
 			}
+			if (R_SolidRunDrawModelCached (e->model, e))
+				continue;
+			numtextures = R_BrushModelTextures (e->model, &textures);
+			if (numtextures >= 0)
+				R_ChainModelTextures (e->model, textures, numtextures);
+			else
+				R_ChainBrushModel (e->model);
 			if (numtextures >= 0)
 				R_SetChainTextures (e->model, textures, numtextures);
 			R_SolidRunDrawModel (e->model, e, chain_model);

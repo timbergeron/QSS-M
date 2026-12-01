@@ -641,6 +641,8 @@ typedef struct qmodel_s
 #define MOD_RFLAG_FLAME				(1u << 3)
 #define MOD_RFLAG_PLAYER_TESTED		(1u << 4)
 #define MOD_RFLAG_PLAYER			(1u << 5)
+#define MOD_RFLAG_LIQUIDONLY_TESTED	(1u << 6)
+#define MOD_RFLAG_LIQUIDONLY_OK		(1u << 7)
 
 typedef struct map_surface_areas_s
 {
