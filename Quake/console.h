@@ -47,6 +47,9 @@ void Con_DPrintf (const char *fmt, ...) FUNC_PRINTF(1,2);
 void Con_DPrintf2 (const char *fmt, ...) FUNC_PRINTF(1,2); //johnfitz
 void Con_LinkPrintf (const char *addr, const char *fmt, ...) FUNC_PRINTF(2,3);
 void Con_SafePrintf (const char *fmt, ...) FUNC_PRINTF(1,2);
+/* Capture Printf, SafePrintf and DPrintf on the calling thread. The text is temporary. */
+typedef void (*con_thread_print_fn)(void *context, const char *text, qboolean developer_only);
+void Con_SetThreadPrintCapture (con_thread_print_fn capture, void *context);
 void Con_DrawNotify (void);
 void Con_ClearNotify (void);
 void Con_ToggleConsole_f (void);

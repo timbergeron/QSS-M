@@ -485,7 +485,7 @@ unsigned short ntohs_v6word(struct qsockaddr *addr, int wordnum)
 
 const char *WINS_AddrToString (struct qsockaddr *addr, qboolean masked)
 {
-	static char buffer[64];
+	static THREAD_LOCAL char buffer[64];
 	int		haddr;
 
 #ifdef IPPROTO_IPV6

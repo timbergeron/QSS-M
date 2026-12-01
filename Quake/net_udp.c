@@ -394,8 +394,9 @@ int UDP_Write (sys_socket_t socketid, byte *buf, int len, struct qsockaddr *addr
 #endif
 		if (err == ENETUNREACH || err == EADDRNOTAVAIL)
 		{	//this happens a lot on hosts that have no ipv6 route tables set up (Docker, poopy ISPs, etc)
-			static qboolean nospam;if (!nospam) nospam=true,
-			Con_SafePrintf ("UDP_Write: %s (%s)\n", socketerror(err), UDP_AddrToString(addr, false));
+			static SDL_AtomicInt warned;
+			if (SDL_CompareAndSwapAtomicInt(&warned, 0, 1))
+				Con_SafePrintf ("UDP_Write: %s (%s)\n", socketerror(err), UDP_AddrToString(addr, false));
 		}
 		else
 			Con_SafePrintf ("UDP_Write, sendto: %s (%s)\n", socketerror(err), UDP_AddrToString(addr, false));
@@ -407,7 +408,7 @@ int UDP_Write (sys_socket_t socketid, byte *buf, int len, struct qsockaddr *addr
 
 const char *UDP_AddrToString (struct qsockaddr *addr, qboolean masked)
 {
-	static char buffer[64];
+	static THREAD_LOCAL char buffer[64];
 
 	if (addr->qsa_family == AF_INET)
 	{

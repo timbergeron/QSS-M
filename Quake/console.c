@@ -3075,6 +3075,16 @@ Handles cursor positioning, line wrapping, etc
 ================
 */
 #define	MAXPRINTMSG	4096
+
+static THREAD_LOCAL con_thread_print_fn con_thread_print_capture;
+static THREAD_LOCAL void *con_thread_print_context;
+
+void Con_SetThreadPrintCapture (con_thread_print_fn capture, void *context)
+{
+	con_thread_print_capture = capture;
+	con_thread_print_context = context;
+}
+
 void Con_Printf (const char *fmt, ...)
 {
 	va_list		argptr;
@@ -3085,6 +3095,12 @@ void Con_Printf (const char *fmt, ...)
 	va_start (argptr, fmt);
 	q_vsnprintf (msg, sizeof(msg), fmt, argptr);
 	va_end (argptr);
+
+	if (con_thread_print_capture)
+	{
+		con_thread_print_capture(con_thread_print_context, msg, false);
+		return;
+	}
 
 	va_start(argptr, fmt); // woods dequake
 	q_vsnprintf(demsg, sizeof(demsg), fmt, argptr);
@@ -3188,14 +3204,17 @@ void Con_DPrintf (const char *fmt, ...)
 	va_list		argptr;
 	char		msg[MAXPRINTMSG];
 
-	if (!developer.value)
+	if (!con_thread_print_capture && !developer.value)
 		return;			// don't confuse non-developers with techie stuff...
 
 	va_start (argptr, fmt);
 	q_vsnprintf (msg, sizeof(msg), fmt, argptr);
 	va_end (argptr);
 
-	Con_SafePrintf ("%s", msg); //johnfitz -- was Con_Printf
+	if (con_thread_print_capture)
+		con_thread_print_capture(con_thread_print_context, msg, true);
+	else
+		Con_SafePrintf ("%s", msg); //johnfitz -- was Con_Printf
 }
 
 /*
@@ -3269,6 +3288,12 @@ void Con_SafePrintf (const char *fmt, ...)
 	va_start (argptr, fmt);
 	q_vsnprintf (msg, sizeof(msg), fmt, argptr);
 	va_end (argptr);
+
+	if (con_thread_print_capture)
+	{
+		con_thread_print_capture(con_thread_print_context, msg, false);
+		return;
+	}
 
 	temp = scr_disabled_for_loading;
 	scr_disabled_for_loading = true;

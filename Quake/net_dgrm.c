@@ -149,6 +149,7 @@ static struct heartbeatctx_s {	//thread context used to avoid stalls on dns look
 #define PORTPINGPROBE_ENDPOINT_PROBES 3
 #define PORTPINGPROBE_TIMEOUT 1.0
 #define PORTPINGPROBE_SELECT_SLICE 0.05
+#define PORTPINGPROBE_LOG_LINES 64
 
 typedef enum
 {
@@ -180,6 +181,12 @@ typedef struct portpingprobe_endpoint_s
 	double jitter;
 } portpingprobe_endpoint_t;
 
+typedef struct portpingprobe_log_line_s
+{
+	qboolean developer_only;
+	char text[256];
+} portpingprobe_log_line_t;
+
 typedef struct portpingprobe_ctx_s
 {
 	SDL_Thread *thread;
@@ -205,6 +212,10 @@ typedef struct portpingprobe_ctx_s
 	double best_jitter;
 	int best_replies;
 	sys_socket_t best_socket;
+	qboolean log_debug;
+	unsigned int log_count;
+	unsigned int log_dropped;
+	portpingprobe_log_line_t log[PORTPINGPROBE_LOG_LINES];
 } portpingprobe_ctx_t;
 
 static const byte portpingprobe_getinfo_packet[] = {0xFF, 0xFF, 0xFF, 0xFF, 'g', 'e', 't', 'i', 'n', 'f', 'o', '\n'};
@@ -759,6 +770,40 @@ static void NET_PortPingProbeCalculateStats(portpingprobe_candidate_t *candidate
 		&candidate->median_rtt, &candidate->jitter);
 }
 
+static void NET_PortPingProbe_CapturePrint(void *data, const char *text, qboolean developer_only)
+{
+	portpingprobe_ctx_t *ctx = data;
+	portpingprobe_log_line_t *line;
+
+	if (developer_only && !ctx->log_debug)
+		return;
+	if (ctx->log_count == PORTPINGPROBE_LOG_LINES)
+	{
+		ctx->log_dropped++;
+		return;
+	}
+
+	line = &ctx->log[ctx->log_count++];
+	line->developer_only = developer_only;
+	q_strlcpy(line->text, text, sizeof(line->text));
+}
+
+static void NET_PortPingProbe_PrintLog(const portpingprobe_ctx_t *ctx)
+{
+	unsigned int i;
+
+	for (i = 0; i < ctx->log_count; i++)
+	{
+		const portpingprobe_log_line_t *line = &ctx->log[i];
+		if (line->developer_only)
+			Con_DPrintf("%s", line->text);
+		else
+			Con_SafePrintf("%s", line->text);
+	}
+	if (ctx->log_dropped)
+		Con_SafePrintf("Port ping probe omitted %u log messages\n", ctx->log_dropped);
+}
+
 static int NET_PortPingProbeWorker(void *data)
 {
 	portpingprobe_ctx_t *ctx = data;
@@ -773,6 +818,9 @@ static int NET_PortPingProbeWorker(void *data)
 
 	if (!ctx)
 		return 0;
+
+	/* The socket drivers can also print on errors. Hand all messages back with the result. */
+	Con_SetThreadPrintCapture(NET_PortPingProbe_CapturePrint, ctx);
 
 	/* DNS may block for seconds on a broken resolver, so endpoint discovery is
 	 * part of the worker too. The landriver table stays alive until this thread
@@ -1017,6 +1065,7 @@ finished:
 		SDL_SetAtomicInt(&portpingprobe_status, PORTPINGPROBE_COMPLETED);
 	}
 
+	Con_SetThreadPrintCapture(NULL, NULL);
 	SDL_SetAtomicInt(&portpingprobe_worker_running, 0);
 	return 0;
 }
@@ -1124,6 +1173,7 @@ qboolean NET_PortPingProbe_Start(const char *connect_addr, qboolean background)
 	portpingprobe_last_percent = -1;
 	portpingprobe_console_inline = false;
 
+	ctx->log_debug = developer.value != 0;
 	ctx->thread = SDL_CreateThread(NET_PortPingProbeWorker, "portpingprobe", ctx);
 	if (!ctx->thread)
 	{
@@ -1179,6 +1229,8 @@ void NET_PortPingProbe_Frame(void)
 		Con_SafePrintf("\n");
 		portpingprobe_console_inline = false;
 	}
+
+	NET_PortPingProbe_PrintLog(ctx);
 
 	if (status == PORTPINGPROBE_COMPLETED)
 	{

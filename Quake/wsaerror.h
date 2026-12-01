@@ -82,7 +82,7 @@ __wsaerr_static const char *__WSAE_StrError (int err)
 
 	default:
 		{
-			static char _err_unknown[64];
+			static THREAD_LOCAL char _err_unknown[64];
 			sprintf(_err_unknown, "Unknown WSAE error (%d)", err);
 			return  _err_unknown;
 		}
