@@ -7462,6 +7462,180 @@ static void PF_cl_stringwidth(void)
 	G_FLOAT(OFS_RETURN) = size[0] * r;
 }
 
+// drawtextfield, after FTE's R_DrawTextField/SCR_DrawCenterString: word-wraps
+// markup text into a box, aligns it, and returns the total line count (FTE's
+// menusys sizes widgets from it). Like FTE, only lines starting at or past the
+// box bottom are skipped, so a zero-height box still draws unless top-aligned.
+#define TEXTFIELD_LALIGN		(1u<<0)
+#define TEXTFIELD_TALIGN		(1u<<1)
+#define TEXTFIELD_RALIGN		(1u<<2)
+#define TEXTFIELD_BALIGN		(1u<<3)
+#define TEXTFIELD_BACKGROUND	(1u<<4)	//hexen2-style plaque
+#define TEXTFIELD_NOWRAP		(1u<<5)
+#define TEXTFIELD_OBITUARY		(1u<<16)	//65% down instead of 35%
+#define TEXTFIELD_MAXCHARS		16384
+#define TEXTFIELD_MAXLINES		512
+static void PF_cl_drawtextfield(void)
+{
+	static const float defaultsize[3] = {8, 8, 0};
+	static const vec3_t white = {1, 1, 1};
+	enum {TF_GLYPH, TF_SPACE, TF_BREAK, TF_NEWLINE};
+	static unsigned short glyph[TEXTFIELD_MAXCHARS];
+	static unsigned char glyphclass[TEXTFIELD_MAXCHARS];
+	static float glyphcolour[TEXTFIELD_MAXCHARS][4];
+	static int linestart[TEXTFIELD_MAXLINES], lineend[TEXTFIELD_MAXLINES];
+
+	const float *pos = G_VECTOR(OFS_PARM0);
+	const float *fieldsize = G_VECTOR(OFS_PARM1);
+	float flagvalue = G_FLOAT(OFS_PARM2);
+	const char *text = G_STRING(OFS_PARM3);
+	unsigned int flags;
+	float left, top, right, bottom, cw, ch, maxw, x, y;
+	float sl, tl, sh, th;
+	int count = 0, numlines = 0, start, l, i, c;
+	struct markup_s mu;
+	vec3_t size;
+
+	G_FLOAT(OFS_RETURN) = 0;	//declared float; set it before any early out
+
+	if (!isfinite(pos[0]) || !isfinite(pos[1]) || !isfinite(fieldsize[0]) || !isfinite(fieldsize[1]))
+		return;
+	flags = (isfinite(flagvalue) && flagvalue >= 0 && flagvalue < 4294967296.0) ? (unsigned int)flagvalue : 0;
+
+	DrawQC_FontSize(defaultsize, size);
+	cw = size[0];
+	ch = size[1];
+	if (!(cw > 0) || !(ch > 0) || !isfinite(cw) || !isfinite(ch))
+		return;
+
+	left = pos[0];
+	top = pos[1];
+	right = pos[0] + fieldsize[0];
+	bottom = pos[1] + fieldsize[1];
+
+	if (flags & TEXTFIELD_BACKGROUND)
+	{	//like fte: at most 320 wide, centred, with 16 units of padding each side
+		if (right - left > 320)
+		{
+			float mid = (left + right) * 0.5f;
+			left = mid - 160;
+			right = mid + 160;
+		}
+		if (right - left < 32)
+			return;
+		left += 16;
+		right -= 16;
+	}
+
+	PR_Markup_Begin(&mu, text, (float *)white, 1);
+	while (count < TEXTFIELD_MAXCHARS && (c = PR_Markup_Parse(&mu)))
+	{
+		//classify from the source byte, like fte's COM_ParseFunString: masking
+		//(\1, ^m) is a flag there, so masked newlines/spaces keep working, 0xa0
+		//is a masked space, and quake's 0x01-0x1f glyphs are never break points.
+		//PR_Markup_Parse leaves txt just past a plain char's byte.
+		unsigned char raw = mu.txt[-1];
+		glyph[count] = c;
+		if (raw == '\n' || raw == '\v')
+			glyphclass[count] = TF_NEWLINE;
+		else if (raw == ' ' || raw == 0xa0 || c == ' ')
+			glyphclass[count] = TF_SPACE;
+		else if (raw == '\t' || raw == '\r')
+			glyphclass[count] = TF_BREAK;
+		else
+			glyphclass[count] = TF_GLYPH;
+		memcpy(glyphcolour[count], mu.colour, sizeof(glyphcolour[count]));
+		count++;
+	}
+
+	//same breaking rules as fte's Font_LineBreaks, with monospace glyphs
+	maxw = (flags & TEXTFIELD_NOWRAP) ? FLT_MAX : right - left;
+	start = 0;
+	while (start < count)
+	{
+		float px = 0;
+		for (l = start; px <= maxw; l++)
+		{
+			if (l >= count || glyphclass[l] == TF_NEWLINE)
+				break;
+			px += cw;
+		}
+		if (px > maxw)
+		{	//overflowed: back up to the last space, or hard-break a long word
+			int bt = l;
+			while (l > start && glyphclass[l-1] == TF_GLYPH)
+				l--;
+			if (l > start)
+				l--;
+			if (l == start && bt > start)
+				l = bt - 1;
+			if (l == start)
+				l = start + 1;	//field narrower than a glyph; fte would emit empty lines until the cap
+		}
+
+		linestart[numlines] = start;
+		lineend[numlines] = l;
+		if (++numlines == TEXTFIELD_MAXLINES)
+			break;
+
+		while (l < count && glyphclass[l] == TF_SPACE)
+			l++;
+		start = l;
+		if (start < count && glyphclass[start] == TF_NEWLINE)
+			start++;
+	}
+
+	if (flags & TEXTFIELD_TALIGN)
+		y = top;
+	else if (flags & TEXTFIELD_BALIGN)
+		y = bottom - ch*numlines;
+	else if (flags & TEXTFIELD_OBITUARY)
+		y = (bottom - top - ch*numlines) * 0.65f + top;
+	else if (numlines <= 5)
+		y = (bottom - top - ch*numlines) * 0.35f + top;	//short messages sit above the crosshair
+	else
+		y = (bottom - top - ch*numlines) * 0.5f + top;
+
+	if ((flags & TEXTFIELD_BACKGROUND) && numlines)
+	{	//approximation of fte's Draw_ApproxTextBox
+		glDisable (GL_TEXTURE_2D);
+		glColor4f (0, 0, 0, 0.5f);
+		glBegin (GL_QUADS);
+		glVertex2f (left - 8, y - 8);
+		glVertex2f (right + 8, y - 8);
+		glVertex2f (right + 8, y + ch*numlines + 8);
+		glVertex2f (left - 8, y + ch*numlines + 8);
+		glEnd ();
+		glEnable (GL_TEXTURE_2D);
+	}
+
+	DrawQC_BindFont(&sl, &tl, &sh, &th);
+	glBegin (GL_QUADS);
+	for (i = 0; i < numlines; i++, y += ch)
+	{
+		float linewidth = (lineend[i] - linestart[i]) * cw;
+		if (y >= bottom)
+			break;
+		if (flags & TEXTFIELD_RALIGN)
+			x = right - linewidth;
+		else if (flags & TEXTFIELD_LALIGN)
+			x = left;
+		else
+			x = left + (right - left - linewidth) * 0.5f;
+		for (l = linestart[i]; l < lineend[i]; l++, x += cw)
+		{
+			if (glyphclass[l] == TF_SPACE)
+				continue;
+			glColor4fv (glyphcolour[l]);
+			DrawQC_CharacterQuad (x, y, glyph[l] & 0xff, cw, ch, sl, tl, sh, th);
+		}
+	}
+	glEnd ();
+	glColor4f (1, 1, 1, 1);
+
+	G_FLOAT(OFS_RETURN) = numlines;
+}
+
 
 static void PF_cl_drawsetclip(void)
 {
@@ -12445,7 +12619,7 @@ static struct
 	{"unproject",		PF_NoSSQC,			PF_cl_unproject,	310,	PF_NoMenu, D("vector (vector v)", "Transform a 2d screen-space point (with depth) into a 3d world-space point, according the various origin+angle+fov etc settings set via setproperty.")},// (EXT_CSQC)
 	{"project",			PF_NoSSQC,			PF_cl_project,		311,	PF_NoMenu, D("vector (vector v)", "Transform a 3d world-space point into a 2d screen-space point, according the various origin+angle+fov etc settings set via setproperty.")},// (EXT_CSQC)
 	{"checkfrustum",	PF_NoSSQC,		PF_cs_checkfrustum,	0,	PF_NoMenu, D("int(vector origin, float radius)", "Reports whether a sphere intersects the current CSQC view frustum.")},
-//	{"drawtextfield",	PF_NoSSQC,			PF_FullCSQCOnly,	0,		PF_NoMenu, D("void(vector pos, vector size, float alignflags, string text)", "Draws a multi-line block of text, including word wrapping and alignment. alignflags bits are RTLB, typically 3.")},// (EXT_CSQC)
+	{"drawtextfield",	PF_NoSSQC,			PF_cl_drawtextfield,	0,	PF_cl_drawtextfield,0,	D("float(vector pos, vector size, float alignflags, string text)", "Draws a multi-line block of text with word wrapping, newlines, markup and alignment, using drawfont/drawfontscale. alignflags: L=1, T=2, R=4, B=8 (typically 3); 16 draws a plaque behind narrowed text, 32 disables wrapping. Unaligned text sits 35% down (50% past 5 lines). Returns the total number of lines, including any clipped by the box height. As in FTE, a zero-height box still draws unless top-aligned (T=2).")},// (EXT_CSQC)
 	{"drawline",		PF_NoSSQC,			PF_cl_drawline,	315,	PF_cl_drawline,466, D("void(float width, vector pos1, vector pos2, vector rgb, float alpha, optional float drawflag)", "Draws a 2d line between the two 2d points. Width is ignored, as in FTE; lines are one physical pixel wide.")},// (EXT_CSQC)
 	{"iscachedpic",		PF_NoSSQC,			PF_cl_iscachedpic,	316,	PF_cl_iscachedpic,451,		D("float(string name)", "Checks to see if the image is currently loaded. Engines might lie, or cache between maps.")},// (EXT_CSQC)
 	{"precache_pic",	PF_NoSSQC,			PF_cl_precachepic,	317,	PF_cl_precachepic,452,		D("string(string name, optional float flags)", "Forces the engine to load the named image. If trywad is specified, the specified name must any lack path and extension.")},// (EXT_CSQC)
