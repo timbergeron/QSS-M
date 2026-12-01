@@ -89,6 +89,17 @@ static int R_PackShadowQueueRuns(int n, int maxlevel, int *ndata) {
     return runs;
 }
 static int R_AliasInst_Upload(int ndata) { (void)ndata; return upload_ok; }
+typedef unsigned int GLuint;
+#define GL_BLEND 0x0BE2
+#define GL_TRUE 1
+static qboolean r_bshadowq_keep_open[MAX_SHADOWQ], r_ashadowq_keep_open[MAX_SHADOWQ];
+static qboolean r_bshadowq_bound, r_ashadowq_bound;
+static GLuint r_bshadowq_last_ebo, r_ashadowq_last_ebo;
+static int r_ashadowq_last_use_at;
+static void R_BrushShadowInst_End(void) {}
+static void R_AliasInst_Unbind(void) {}
+static void glDisable(int cap) { (void)cap; }
+static void glDepthMask(int m) { (void)m; }
 static void R_DrawShadowQueueRuns(int level, int nruns) {
     int i;
     if (!nruns) return;

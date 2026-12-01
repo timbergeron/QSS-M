@@ -30,8 +30,21 @@ typedef int qboolean;
 #define mod_alias 1
 #define EFLAGS_VIEWMODEL 1
 #define EFLAGS_COLOURMAPPED 2
-#define EF_NOSHADOW 1
+#define EF_NOSHADOW (1u<<12)
+#define EF_FULLBRIGHT (1u<<9)
+#define EF_BRIGHTFIELD 1
+#define EF_MUZZLEFLASH 2
+#define EF_BRIGHTLIGHT 4
+#define EF_DIMLIGHT 8
+#define EF_BLUE 64
+#define EF_RED 128
+#define EF_GREEN (1u<<18)
+#define EF_CANDLELIGHT (1u<<19)
+#define EF_NOMODELFLAGS (1u<<23)
 #define MF_HOLEY 2
+#define MOD_NOOUTLINE 4
+#define CSQC_RENDER_DEPTHHACK 2
+#define CSQC_RENDER_MIRRORED 4
 #define ENTSCALE_DEFAULT 16
 #define PV_QUAKE1 1
 #define ALIAS_GLSL_BASIC 0
@@ -47,9 +60,10 @@ typedef struct {int program;} aliasglsl_t;
 typedef struct {int pose1,pose2;} lerpdata_t;
 typedef struct {int poseverttype,nextsurface,numbones,numindexes,numverts_vbo,nummorphposes,numskins;float scale[3],scale_origin[3];skintextures_t textures[1][4];} aliashdr_t;
 typedef struct {int type,needload,meshvbo,meshindexesvbo;char *name;aliashdr_t *hdr;int flags;} qmodel_t;
-typedef struct {qmodel_t *model;int eflags,effects,skinnum,alias_outline_order;float alpha;struct {int colormap,scale,tagentity,glowmod[3];} netstate;} entity_t;
+typedef struct {qmodel_t *model;int eflags,effects,skinnum,alias_outline_order,csqc_renderflags;float alpha;struct {int colormap,scale,tagentity,glowmod[3];} netstate;} entity_t;
 typedef struct {entity_t *ent;qmodel_t *model;lerpdata_t lerp;float scale[3],scale_origin[3];skintextures_t tex;int skin;} alias_inst_rec_t;
-static cvar_t gl_alias_instancing={1},r_outline={5},gl_fullbrights={1};
+static cvar_t gl_alias_instancing={1},r_outline={5},gl_fullbrights={1},r_telestyle_detail={2};
+static qboolean r_teleport_view;
 static aliasglsl_t r_alias_inst_glsl={1},r_alias_glsl[1]={{1}};
 static int gl_bmodel_instancing_able=1,r_drawflat_cheatsafe,r_fullbright_cheatsafe,r_lightmap_cheatsafe;
 static int r_alias_outline_collecting=1,gl_stencilbits=8,r_alias_outline_phase;

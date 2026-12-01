@@ -27,6 +27,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 renderer = (ROOT / "Quake/r_alias.c").read_text()
+stdinc = (ROOT / "Quake/q_stdinc.h").read_text()
+qsort_start = stdinc.index("#define Q_QSORT_ARRAY(")
+qsort_macro = stdinc[qsort_start:stdinc.index("\n\n", qsort_start)]
 
 
 def function(declaration):
@@ -186,8 +189,20 @@ static void GL_DrawElementsInstancedFunc(int mode, int count, int type, const vo
         events[nevents++] = (event_t){0, cur_phase, stencil_func, stencil_ref, stencil_mask, e};
     }
 }
+static void GL_DrawElementsInstancedBaseInstanceImpl(int mode, int count, int type, const void *p, int inst, GLuint base_inst) {
+    (void)mode; (void)count; (void)type; (void)p;
+    CHECK(attribs && program_bound == 7, "base-instance draw without its program/attributes");
+    for (int k = 0; k < inst; k++) {
+        int e = entity_of(&r_alias_inst_data[(int)base_inst + k]);
+        CHECK(e >= 0, "instance data lost its entity");
+        CHECK(scene[e]->model == bound_model && scene[e]->pose == bound_pose1 && scene[e]->pose == bound_pose2,
+              "one instanced draw mixed models or poses");
+        events[nevents++] = (event_t){0, cur_phase, stencil_func, stencil_ref, stencil_mask, e};
+    }
+}
+static void (*GL_DrawElementsInstancedBaseInstanceFunc)(int, int, int, const void *, int, GLuint) = GL_DrawElementsInstancedBaseInstanceImpl;
 '''
-source += radius + "\n" + cone + "\n" + levels + "\n" + records + compare + "\n" + eligible + "\n" + clear + "\n" + run + "\n"
+source += qsort_macro + "\n" + radius + "\n" + cone + "\n" + levels + "\n" + records + compare + "\n" + eligible + "\n" + clear + "\n" + run + "\n"
 source += r'''
 static qmodel_t models[3];
 static entity_t ents[MAX_ALIAS_INSTANCES];

@@ -1376,27 +1376,33 @@ static float R_CalculateAliasModelRadius(aliashdr_t *paliashdr, entity_t *e, ler
 	{
 		int frameOffset = frame->firstpose * paliashdr->numverts;
 		meshxyz_md3_t *verts = (meshxyz_md3_t *)((byte *)paliashdr + paliashdr->vertexes + (frameOffset * sizeof(meshxyz_md3_t)));
-		float maxDist = 0.0f;
+		float maxDistSq = 0.0f;
+		const float sx = (1.0f / 64.0f) * paliashdr->scale[0];
+		const float sy = (1.0f / 64.0f) * paliashdr->scale[1];
+		const float sz = (1.0f / 64.0f) * paliashdr->scale[2];
 
 		for (int i = 0; i < paliashdr->numverts; i++)
 		{
-			float x = (float)verts[i].xyz[0] * (1.0f / 64.0f) * paliashdr->scale[0];
-			float y = (float)verts[i].xyz[1] * (1.0f / 64.0f) * paliashdr->scale[1];
-			float z = (float)verts[i].xyz[2] * (1.0f / 64.0f) * paliashdr->scale[2];
-			float dist = sqrt(x * x + y * y + z * z);
+			float x = (float)verts[i].xyz[0] * sx;
+			float y = (float)verts[i].xyz[1] * sy;
+			float z = (float)verts[i].xyz[2] * sz;
+			float distSq = x * x + y * y + z * z;
 
-			if (dist > maxDist)
-				maxDist = dist;
+			if (distSq > maxDistSq)
+				maxDistSq = distSq;
 		}
 
-		radius = maxDist;
+		radius = (float)sqrt(maxDistSq);
 		break;
 	}
 
 	case PV_IQM:
 	{
 		const iqmvert_t *verts = (const iqmvert_t *)((byte *)paliashdr + paliashdr->vertexes);
-		float maxDist = 0.0f;
+		float maxDistSq = 0.0f;
+		const float sx = paliashdr->scale[0];
+		const float sy = paliashdr->scale[1];
+		const float sz = paliashdr->scale[2];
 
 		if (skeletal)
 		{
@@ -1406,42 +1412,37 @@ static float R_CalculateAliasModelRadius(aliashdr_t *paliashdr, entity_t *e, ler
 
 				for (int j = 0; j < 4; j++)
 				{
-					if (verts[i].weight[j] > 0.0f)
+					float w = verts[i].weight[j];
+					if (w > 0.0f)
 					{
 						vec3_t pos;
 						Matrix3x4_RM_Transform4(lerpdata->bonestate[verts[i].idx[j]].mat, verts[i].xyz, pos);
-						VectorMA(transformedVert, verts[i].weight[j], pos, transformedVert);
+						VectorMA(transformedVert, w, pos, transformedVert);
 					}
 				}
 
-				float scaledVert[3];
-				scaledVert[0] = transformedVert[0] * paliashdr->scale[0];
-				scaledVert[1] = transformedVert[1] * paliashdr->scale[1];
-				scaledVert[2] = transformedVert[2] * paliashdr->scale[2];
-
-				float dist = sqrt(scaledVert[0] * scaledVert[0] +
-					scaledVert[1] * scaledVert[1] +
-					scaledVert[2] * scaledVert[2]);
-				maxDist = q_max(maxDist, dist);
+				float x = transformedVert[0] * sx;
+				float y = transformedVert[1] * sy;
+				float z = transformedVert[2] * sz;
+				float distSq = x * x + y * y + z * z;
+				if (distSq > maxDistSq)
+					maxDistSq = distSq;
 			}
 		}
 		else
 		{
 			for (int i = 0; i < paliashdr->numverts; i++)
 			{
-				float scaledVert[3];
-				scaledVert[0] = verts[i].xyz[0] * paliashdr->scale[0];
-				scaledVert[1] = verts[i].xyz[1] * paliashdr->scale[1];
-				scaledVert[2] = verts[i].xyz[2] * paliashdr->scale[2];
-
-				float dist = sqrt(scaledVert[0] * scaledVert[0] +
-					scaledVert[1] * scaledVert[1] +
-					scaledVert[2] * scaledVert[2]);
-				maxDist = q_max(maxDist, dist);
+				float x = verts[i].xyz[0] * sx;
+				float y = verts[i].xyz[1] * sy;
+				float z = verts[i].xyz[2] * sz;
+				float distSq = x * x + y * y + z * z;
+				if (distSq > maxDistSq)
+					maxDistSq = distSq;
 			}
 		}
 
-		radius = maxDist;
+		radius = (float)sqrt(maxDistSq);
 		break;
 	}
 
@@ -1455,7 +1456,7 @@ static float R_CalculateAliasModelRadius(aliashdr_t *paliashdr, entity_t *e, ler
 		else
 		{
 			trivertx_t *verts = (trivertx_t *)((byte *)paliashdr + paliashdr->vertexes);
-			float maxDist = 0.0f;
+			float maxDistSq = 0.0f;
 
 			verts += frame->firstpose * paliashdr->numverts;
 
@@ -1464,11 +1465,12 @@ static float R_CalculateAliasModelRadius(aliashdr_t *paliashdr, entity_t *e, ler
 				float dx = verts[i].v[0] * paliashdr->scale[0] + paliashdr->scale_origin[0];
 				float dy = verts[i].v[1] * paliashdr->scale[1] + paliashdr->scale_origin[1];
 				float dz = verts[i].v[2] * paliashdr->scale[2] + paliashdr->scale_origin[2];
-				float dist = sqrt(dx * dx + dy * dy + dz * dz);
-				maxDist = q_max(maxDist, dist);
+				float distSq = dx * dx + dy * dy + dz * dz;
+				if (distSq > maxDistSq)
+					maxDistSq = distSq;
 			}
 
-			radius = maxDist;
+			radius = (float)sqrt(maxDistSq);
 		}
 		break;
 	}
@@ -1495,7 +1497,48 @@ float R_CalculateAliasModelOutlineWidth(aliashdr_t* paliashdr, entity_t* e, lerp
 		return 0.0f;
 
 	qboolean isMD5Model = false;
-	float radius = R_CalculateAliasModelRadius(paliashdr, e, lerpdata, &isMD5Model);
+	float radius;
+	if (paliashdr->poseverttype == PV_IQM && lerpdata && lerpdata->bonestate)
+	{
+		typedef struct
+		{
+			const aliashdr_t *hdr;
+			int modgen;
+			int pose1;
+			int pose2;
+			float blend;
+			float radius;
+		} skel_radius_cache_t;
+		static skel_radius_cache_t skel_cache[64];
+		int p1 = lerpdata->pose1;
+		int p2 = lerpdata->pose2;
+		float bl = lerpdata->blend;
+		unsigned int slot;
+		skel_radius_cache_t *entry;
+
+		if (bl <= 0.0f) { p2 = p1; bl = 1.0f; }
+		else if (bl >= 1.0f || p1 == p2) { p1 = p2; bl = 1.0f; }
+		slot = (unsigned int)((((uintptr_t)paliashdr >> 6) ^ ((unsigned int)p1 * 2654435761u) ^ ((unsigned int)p2 * 40503u)) & 63u);
+		entry = &skel_cache[slot];
+		if (entry->hdr == paliashdr && entry->modgen == mod_generation + 1 &&
+			entry->pose1 == p1 && entry->pose2 == p2 && entry->blend == bl)
+		{
+			isMD5Model = paliashdr->md5;
+			radius = entry->radius;
+		}
+		else
+		{
+			radius = R_CalculateAliasModelRadius(paliashdr, e, lerpdata, &isMD5Model);
+			entry->hdr = paliashdr;
+			entry->modgen = mod_generation + 1;
+			entry->pose1 = p1;
+			entry->pose2 = p2;
+			entry->blend = bl;
+			entry->radius = radius;
+		}
+	}
+	else
+		radius = R_CalculateAliasModelRadius(paliashdr, e, lerpdata, &isMD5Model);
 	float modelScale = 50.0f / radius;
 	float finalScale = modelScale / 1.5;
 	const float md5OutlineScale = 0.25f;
@@ -3812,7 +3855,9 @@ qboolean R_AliasInst_Eligible (entity_t *e)
 	{
 		eligible = false;
 	}
-	else if (e->effects & ~EF_NOSHADOW)
+	else if (e->effects & ~(EF_NOSHADOW | EF_FULLBRIGHT | EF_BRIGHTFIELD |
+		EF_MUZZLEFLASH | EF_BRIGHTLIGHT | EF_DIMLIGHT | EF_BLUE | EF_RED |
+		EF_GREEN | EF_CANDLELIGHT | EF_NOMODELFLAGS))
 	{
 		eligible = false;
 	}
@@ -3820,8 +3865,7 @@ qboolean R_AliasInst_Eligible (entity_t *e)
 	{
 		eligible = false;
 	}
-	else if (e->netstate.colormap != 0 || e->netstate.scale != ENTSCALE_DEFAULT ||
-		e->netstate.tagentity)
+	else if (e->netstate.colormap != 0 || e->netstate.tagentity)
 	{
 		eligible = false;
 	}
@@ -3878,29 +3922,65 @@ static qboolean R_AliasInst_SameBatch (const alias_inst_rec_t *a,
 static void R_AliasInst_BuildMatrix (const alias_inst_rec_t *rec, float *m)
 {
 	vec3_t forward, right, up, angle;
+	float sx = rec->scale[0], sy = rec->scale[1], sz = rec->scale[2];
+	float ox = rec->scale_origin[0], oy = rec->scale_origin[1], oz = rec->scale_origin[2];
 
-	VectorCopy (rec->lerp.angles, angle);
-	angle[PITCH] = -angle[PITCH];
-	AngleVectors (angle, forward, right, up);
+	if (rec->ent && rec->ent->netstate.scale != ENTSCALE_DEFAULT && rec->ent->model)
+	{
+		float sf = ENTSCALE_DECODE(rec->ent->netstate.scale);
+		float zofs = 0.0f;
 
-	m[0] = forward[0] * rec->scale[0];
-	m[1] = forward[1] * rec->scale[0];
-	m[2] = forward[2] * rec->scale[0];
+		switch ((rec->ent->netstate.drawflags >> 5) & 3)
+		{
+		case 0:
+			zofs = (rec->ent->model->mins[2] + rec->ent->model->maxs[2]) * 0.5f * (1.0f - sf);
+			break;
+		case 1:
+			zofs = rec->ent->model->mins[2] * (1.0f - sf);
+			break;
+		case 2:
+			zofs = rec->ent->model->maxs[2] * (1.0f - sf);
+			break;
+		default:
+			break;
+		}
+		sx *= sf; sy *= sf; sz *= sf;
+		ox *= sf; oy *= sf; oz = oz * sf + zofs;
+	}
+
+	if (rec->ent && (rec->ent->csqc_renderflags & CSQC_RENDER_AXIS))
+	{
+		VectorCopy (rec->ent->csqc_axis[0], forward);
+		right[0] = -rec->ent->csqc_axis[1][0];
+		right[1] = -rec->ent->csqc_axis[1][1];
+		right[2] = -rec->ent->csqc_axis[1][2];
+		VectorCopy (rec->ent->csqc_axis[2], up);
+	}
+	else
+	{
+		VectorCopy (rec->lerp.angles, angle);
+		angle[PITCH] = -angle[PITCH];
+		AngleVectors (angle, forward, right, up);
+	}
+
+	m[0] = forward[0] * sx;
+	m[1] = forward[1] * sx;
+	m[2] = forward[2] * sx;
 	m[3] = 0.0f;
-	m[4] = -right[0] * rec->scale[1];
-	m[5] = -right[1] * rec->scale[1];
-	m[6] = -right[2] * rec->scale[1];
+	m[4] = -right[0] * sy;
+	m[5] = -right[1] * sy;
+	m[6] = -right[2] * sy;
 	m[7] = 0.0f;
-	m[8] = up[0] * rec->scale[2];
-	m[9] = up[1] * rec->scale[2];
-	m[10] = up[2] * rec->scale[2];
+	m[8] = up[0] * sz;
+	m[9] = up[1] * sz;
+	m[10] = up[2] * sz;
 	m[11] = 0.0f;
-	m[12] = rec->lerp.origin[0] + rec->scale_origin[0] * forward[0] -
-		rec->scale_origin[1] * right[0] + rec->scale_origin[2] * up[0];
-	m[13] = rec->lerp.origin[1] + rec->scale_origin[0] * forward[1] -
-		rec->scale_origin[1] * right[1] + rec->scale_origin[2] * up[1];
-	m[14] = rec->lerp.origin[2] + rec->scale_origin[0] * forward[2] -
-		rec->scale_origin[1] * right[2] + rec->scale_origin[2] * up[2];
+	m[12] = rec->lerp.origin[0] + ox * forward[0] -
+		oy * right[0] + oz * up[0];
+	m[13] = rec->lerp.origin[1] + ox * forward[1] -
+		oy * right[1] + oz * up[1];
+	m[14] = rec->lerp.origin[2] + ox * forward[2] -
+		oy * right[2] + oz * up[2];
 	m[15] = 1.0f;
 }
 
@@ -3959,20 +4039,48 @@ static int R_AliasInst_Prepare (entity_t *e, alias_inst_rec_t *rec)
 
 	if (r_outline.value > 0.0f)
 	{
-		// Eligibility guarantees opaque, non-xray models during collection.
-		// Keep the same size/proximity fades as ordinary fills;
-		// only the fill is instanced, the deferred stencil passes stay intact.
-		entalpha = 1.0f;
-		R_DrawAliasModelOutline(&r_alias_glsl[ALIAS_GLSL_BASIC], hdr, &rec->lerp, e);
+		// Queue directly for deferred replay (which handles width/minpixels/bounds-fade)
+		// when collecting normal-phase stencil outlines; otherwise fall back to the
+		// full outline path (which also checks gl_stencilbits / phase / width).
+		if (r_alias_outline_collecting && gl_stencilbits &&
+			r_alias_outline_phase == ALIAS_OUTLINE_PHASE_NORMAL &&
+			!(e->model->flags & MOD_NOOUTLINE) &&
+			!(r_teleport_view && r_telestyle_detail.value < 2) &&
+			!(e->csqc_renderflags & (CSQC_RENDER_DEPTHHACK | CSQC_RENDER_MIRRORED)) &&
+			(size_t)r_num_deferred_alias_outlines + 64u < countof(r_deferred_alias_outlines))
+		{
+			R_QueueDeferredAliasOutline (e);
+		}
+		else
+		{
+			entalpha = 1.0f;
+			R_DrawAliasModelOutline(&r_alias_glsl[ALIAS_GLSL_BASIC], hdr, &rec->lerp, e);
+		}
 	}
 
 	return ALIAS_INST_PREP_OK;
 }
 
+typedef struct
+{
+	const qmodel_t	*model;
+	const aliashdr_t *hdr;
+	int				pose1;
+	int				pose2;
+	qboolean		use_base_instance;
+} alias_inst_bind_state_t;
+
+static alias_inst_bind_state_t r_alias_inst_bind;
+
 // Enable all vertex attribute arrays and constant instance divisors once per pass.
 static void R_AliasInst_BeginAttribs (void)
 {
 	int attrib;
+
+	memset (&r_alias_inst_bind, 0, sizeof(r_alias_inst_bind));
+	r_alias_inst_bind.pose1 = -1;
+	r_alias_inst_bind.pose2 = -1;
+	r_alias_inst_bind.use_base_instance = (GL_DrawElementsInstancedBaseInstanceFunc != NULL);
 
 	GL_DisableMultitexture ();
 	GL_EnableVertexAttribArrayFunc (texCoordsAttrIndex);
@@ -3980,10 +4088,33 @@ static void R_AliasInst_BeginAttribs (void)
 	GL_EnableVertexAttribArrayFunc (pose2VertexAttrIndex);
 	GL_EnableVertexAttribArrayFunc (pose1NormalAttrIndex);
 	GL_EnableVertexAttribArrayFunc (pose2NormalAttrIndex);
-	for (attrib = aliasInstMat0AttrIndex; attrib <= aliasInstShadeBlendAttrIndex; ++attrib)
+	if (r_alias_inst_bind.use_base_instance)
 	{
-		GL_EnableVertexAttribArrayFunc (attrib);
-		GL_VertexAttribDivisorFunc (attrib, 1);
+		GL_BindBuffer (GL_ARRAY_BUFFER, r_alias_inst_vbos[(r_alias_inst_ring - 1) % countof(r_alias_inst_vbos)]);
+		for (attrib = aliasInstMat0AttrIndex; attrib <= aliasInstMat3AttrIndex; ++attrib)
+		{
+			GL_EnableVertexAttribArrayFunc (attrib);
+			GL_VertexAttribDivisorFunc (attrib, 1);
+			GL_VertexAttribPointerFunc (attrib, 4, GL_FLOAT, GL_FALSE,
+				sizeof(alias_inst_data_t),
+				(void *)((size_t)(attrib - aliasInstMat0AttrIndex) * 4 * sizeof(float)));
+		}
+		GL_EnableVertexAttribArrayFunc (aliasInstLightAttrIndex);
+		GL_VertexAttribDivisorFunc (aliasInstLightAttrIndex, 1);
+		GL_VertexAttribPointerFunc (aliasInstLightAttrIndex, 4, GL_FLOAT, GL_FALSE,
+			sizeof(alias_inst_data_t), (void *)offsetof(alias_inst_data_t, light));
+		GL_EnableVertexAttribArrayFunc (aliasInstShadeBlendAttrIndex);
+		GL_VertexAttribDivisorFunc (aliasInstShadeBlendAttrIndex, 1);
+		GL_VertexAttribPointerFunc (aliasInstShadeBlendAttrIndex, 4, GL_FLOAT, GL_FALSE,
+			sizeof(alias_inst_data_t), (void *)offsetof(alias_inst_data_t, shade_blend));
+	}
+	else
+	{
+		for (attrib = aliasInstMat0AttrIndex; attrib <= aliasInstShadeBlendAttrIndex; ++attrib)
+		{
+			GL_EnableVertexAttribArrayFunc (attrib);
+			GL_VertexAttribDivisorFunc (attrib, 1);
+		}
 	}
 }
 
@@ -3992,38 +4123,68 @@ static void R_AliasInst_BeginAttribs (void)
 static void R_AliasInst_BindAttribs (qmodel_t *model, aliashdr_t *hdr,
 	const lerpdata_t *lerp, int first, GLuint *last_ebo)
 {
-	size_t base = (size_t)first * sizeof(alias_inst_data_t);
-	int attrib;
-
-	GL_BindBuffer (GL_ARRAY_BUFFER, model->meshvbo);
-	if (!last_ebo || *last_ebo != model->meshindexesvbo)
+	if (r_alias_inst_bind.model != model || r_alias_inst_bind.hdr != hdr ||
+		r_alias_inst_bind.pose1 != lerp->pose1 || r_alias_inst_bind.pose2 != lerp->pose2)
 	{
-		GL_BindBuffer (GL_ELEMENT_ARRAY_BUFFER, model->meshindexesvbo);
-		if (last_ebo)
-			*last_ebo = model->meshindexesvbo;
-	}
-	GL_VertexAttribPointerFunc (texCoordsAttrIndex, 2, GL_FLOAT, GL_FALSE, 0,
-		GL_AliasVertexOffset (model, hdr->vbostofs));
-	GL_VertexAttribPointerFunc (pose1VertexAttrIndex, 4, GL_UNSIGNED_BYTE, GL_FALSE,
-		sizeof(meshxyz_mdl_t), GLARB_GetXYZOffset_MDL(hdr, lerp->pose1));
-	GL_VertexAttribPointerFunc (pose2VertexAttrIndex, 4, GL_UNSIGNED_BYTE, GL_FALSE,
-		sizeof(meshxyz_mdl_t), GLARB_GetXYZOffset_MDL(hdr, lerp->pose2));
-	GL_VertexAttribPointerFunc (pose1NormalAttrIndex, 4, GL_BYTE, GL_TRUE,
-		sizeof(meshxyz_mdl_t), GLARB_GetNormalOffset_MDL(hdr, lerp->pose1));
-	GL_VertexAttribPointerFunc (pose2NormalAttrIndex, 4, GL_BYTE, GL_TRUE,
-		sizeof(meshxyz_mdl_t), GLARB_GetNormalOffset_MDL(hdr, lerp->pose2));
+		qboolean same_mesh = (r_alias_inst_bind.model == model && r_alias_inst_bind.hdr == hdr);
 
-	GL_BindBuffer (GL_ARRAY_BUFFER, r_alias_inst_vbos[(r_alias_inst_ring - 1) % countof(r_alias_inst_vbos)]);
-	for (attrib = aliasInstMat0AttrIndex; attrib <= aliasInstMat3AttrIndex; ++attrib)
-	{
-		GL_VertexAttribPointerFunc (attrib, 4, GL_FLOAT, GL_FALSE,
-			sizeof(alias_inst_data_t), (void *)(base +
-			(size_t)(attrib - aliasInstMat0AttrIndex) * 4 * sizeof(float)));
+		GL_BindBuffer (GL_ARRAY_BUFFER, model->meshvbo);
+		if (!last_ebo || *last_ebo != model->meshindexesvbo)
+		{
+			GL_BindBuffer (GL_ELEMENT_ARRAY_BUFFER, model->meshindexesvbo);
+			if (last_ebo)
+				*last_ebo = model->meshindexesvbo;
+		}
+		if (!same_mesh)
+		{
+			GL_VertexAttribPointerFunc (texCoordsAttrIndex, 2, GL_FLOAT, GL_FALSE, 0,
+				GL_AliasVertexOffset (model, hdr->vbostofs));
+		}
+		if (!same_mesh || r_alias_inst_bind.pose1 != lerp->pose1)
+		{
+			GL_VertexAttribPointerFunc (pose1VertexAttrIndex, 4, GL_UNSIGNED_BYTE, GL_FALSE,
+				sizeof(meshxyz_mdl_t), GLARB_GetXYZOffset_MDL(hdr, lerp->pose1));
+			GL_VertexAttribPointerFunc (pose1NormalAttrIndex, 4, GL_BYTE, GL_TRUE,
+				sizeof(meshxyz_mdl_t), GLARB_GetNormalOffset_MDL(hdr, lerp->pose1));
+		}
+		if (!same_mesh || r_alias_inst_bind.pose2 != lerp->pose2)
+		{
+			GL_VertexAttribPointerFunc (pose2VertexAttrIndex, 4, GL_UNSIGNED_BYTE, GL_FALSE,
+				sizeof(meshxyz_mdl_t), GLARB_GetXYZOffset_MDL(hdr, lerp->pose2));
+			GL_VertexAttribPointerFunc (pose2NormalAttrIndex, 4, GL_BYTE, GL_TRUE,
+				sizeof(meshxyz_mdl_t), GLARB_GetNormalOffset_MDL(hdr, lerp->pose2));
+		}
+		r_alias_inst_bind.model = model;
+		r_alias_inst_bind.hdr = hdr;
+		r_alias_inst_bind.pose1 = lerp->pose1;
+		r_alias_inst_bind.pose2 = lerp->pose2;
 	}
-	GL_VertexAttribPointerFunc (aliasInstLightAttrIndex, 4, GL_FLOAT, GL_FALSE,
-		sizeof(alias_inst_data_t), (void *)(base + offsetof(alias_inst_data_t, light)));
-	GL_VertexAttribPointerFunc (aliasInstShadeBlendAttrIndex, 4, GL_FLOAT, GL_FALSE,
-		sizeof(alias_inst_data_t), (void *)(base + offsetof(alias_inst_data_t, shade_blend)));
+
+	if (!r_alias_inst_bind.use_base_instance)
+	{
+		size_t base = (size_t)first * sizeof(alias_inst_data_t);
+		int attrib;
+
+		GL_BindBuffer (GL_ARRAY_BUFFER, r_alias_inst_vbos[(r_alias_inst_ring - 1) % countof(r_alias_inst_vbos)]);
+		for (attrib = aliasInstMat0AttrIndex; attrib <= aliasInstMat3AttrIndex; ++attrib)
+		{
+			GL_VertexAttribPointerFunc (attrib, 4, GL_FLOAT, GL_FALSE,
+				sizeof(alias_inst_data_t), (void *)(base +
+				(size_t)(attrib - aliasInstMat0AttrIndex) * 4 * sizeof(float)));
+		}
+		GL_VertexAttribPointerFunc (aliasInstLightAttrIndex, 4, GL_FLOAT, GL_FALSE,
+			sizeof(alias_inst_data_t), (void *)(base + offsetof(alias_inst_data_t, light)));
+		GL_VertexAttribPointerFunc (aliasInstShadeBlendAttrIndex, 4, GL_FLOAT, GL_FALSE,
+			sizeof(alias_inst_data_t), (void *)(base + offsetof(alias_inst_data_t, shade_blend)));
+	}
+}
+
+static FUNC_ALWAYSINLINE void R_AliasInst_DrawElements (GLsizei numindexes, const void *ofs, GLsizei count, int first)
+{
+	if (r_alias_inst_bind.use_base_instance)
+		GL_DrawElementsInstancedBaseInstanceFunc (GL_TRIANGLES, numindexes, GL_UNSIGNED_SHORT, ofs, count, (GLuint)first);
+	else
+		GL_DrawElementsInstancedFunc (GL_TRIANGLES, numindexes, GL_UNSIGNED_SHORT, ofs, count);
 }
 
 // Upload ndata instance records into the next ring buffer; 0 if unavailable.
@@ -4097,8 +4258,8 @@ static void R_AliasInst_DrawRun (const alias_inst_rec_t *rec, int first,
 		*last_use_at = use_at;
 	}
 
-	GL_DrawElementsInstancedFunc (GL_TRIANGLES, hdr->numindexes, GL_UNSIGNED_SHORT,
-		rec->model->meshindexesvboptr + hdr->eboofs, count);
+	R_AliasInst_DrawElements (hdr->numindexes,
+		rec->model->meshindexesvboptr + hdr->eboofs, count, first);
 	rs_aliaspolys += hdr->numtris * count;
 	rs_aliaspasses += hdr->numtris * count;
 }
@@ -4135,9 +4296,9 @@ void R_DrawAliasModelsInstanced (entity_t **ents, int count)
 		nrec++;
 	}
 
-	if (nrec > 1)
-		qsort (r_alias_inst_order, nrec, sizeof(r_alias_inst_order[0]),
-			R_CompareAliasInstances);
+#define R_ALIAS_INST_LT(a, b) (R_CompareAliasInstances (&(a), &(b)) < 0)
+	Q_QSORT_ARRAY (int, r_alias_inst_order, nrec, R_ALIAS_INST_LT);
+#undef R_ALIAS_INST_LT
 	for (i = 0; i < nrec; )
 	{
 		int j, k;
@@ -4164,16 +4325,33 @@ void R_DrawAliasModelsInstanced (entity_t **ents, int count)
 				alias_inst_data_t *data = &r_alias_inst_data[ndata];
 
 				currententity = rec->ent;
-				overbright = gl_overbright_models.value;
-				R_SetupAliasLighting (rec->ent);
-				R_AliasInst_BuildMatrix (rec, data->matrix);
-				data->light[0] = lightcolor[0];
-				data->light[1] = lightcolor[1];
-				data->light[2] = lightcolor[2];
-				data->light[3] = 1.0f;
-				data->shade_blend[0] = shadevector[0];
-				data->shade_blend[1] = shadevector[1];
-				data->shade_blend[2] = shadevector[2];
+				if (rec->ent->effects & EF_FULLBRIGHT)
+				{
+					float scale = gl_overbright_models.value ? 0.5f : 1.0f;
+					overbright = false;
+					R_SetupAliasLighting (rec->ent);
+					R_AliasInst_BuildMatrix (rec, data->matrix);
+					data->light[0] = lightcolor[0] * scale;
+					data->light[1] = lightcolor[1] * scale;
+					data->light[2] = lightcolor[2] * scale;
+					data->light[3] = 1.0f;
+					data->shade_blend[0] = 0.0f;
+					data->shade_blend[1] = 0.0f;
+					data->shade_blend[2] = 0.0f;
+				}
+				else
+				{
+					overbright = gl_overbright_models.value;
+					R_SetupAliasLighting (rec->ent);
+					R_AliasInst_BuildMatrix (rec, data->matrix);
+					data->light[0] = lightcolor[0];
+					data->light[1] = lightcolor[1];
+					data->light[2] = lightcolor[2];
+					data->light[3] = 1.0f;
+					data->shade_blend[0] = shadevector[0];
+					data->shade_blend[1] = shadevector[1];
+					data->shade_blend[2] = shadevector[2];
+				}
 				data->shade_blend[3] = rec->lerp.pose1 == rec->lerp.pose2 ?
 					0.0f : rec->lerp.blend;
 				r_alias_inst_draw_order[ndata++] = recindex;
@@ -5815,46 +5993,245 @@ static void R_ShadowConeFromBox (shadowq_entry_t *q, const vec3_t bmin, const ve
 static int R_ShadowAssignLevels (shadowq_entry_t *q, int n)
 {
 	static double cos_a[MAX_SHADOWQ], sin_a[MAX_SHADOWQ];
-	int i, j, maxlevel = 0;
+	static float dx[MAX_SHADOWQ], dy[MAX_SHADOWQ], dz[MAX_SHADOWQ];
+	static float ang[MAX_SHADOWQ], ca_f[MAX_SHADOWQ], sa_f[MAX_SHADOWQ];
+	static float bminx[MAX_SHADOWQ], bminy[MAX_SHADOWQ], bminz[MAX_SHADOWQ];
+	static float bmaxx[MAX_SHADOWQ], bmaxy[MAX_SHADOWQ], bmaxz[MAX_SHADOWQ];
+	static int node_ent[MAX_SHADOWQ * 16], node_next[MAX_SHADOWQ * 16];
+	static int big_ents[MAX_SHADOWQ];
+	int tile_head[64], tile_maxlevel[64];
+	int i, j, k, maxlevel = 0, num_nodes = 0, num_big = 0, big_maxlevel = -1;
+	float gmin[3], gmax[3], span[3], inv0, inv1, gmin0, gmin1;
+	int ax0, ax1;
+
+	if (n <= 0)
+		return 0;
+	if (n == 1)
+	{
+		q[0].level = 0;
+		return 0;
+	}
+
+	gmin[0] = gmax[0] = q[0].dir[0];
+	gmin[1] = gmax[1] = q[0].dir[1];
+	gmin[2] = gmax[2] = q[0].dir[2];
 
 	for (i = 0; i < n; ++i)
 	{
-		if (q[i].angle < (float)M_PI)
+		float a = q[i].angle;
+		float r, x = q[i].dir[0], y = q[i].dir[1], z = q[i].dir[2];
+		float len2 = x * x + y * y + z * z;
+		dx[i] = x; dy[i] = y; dz[i] = z;
+		if (x < gmin[0]) gmin[0] = x; else if (x > gmax[0]) gmax[0] = x;
+		if (y < gmin[1]) gmin[1] = y; else if (y > gmax[1]) gmax[1] = y;
+		if (z < gmin[2]) gmin[2] = z; else if (z > gmax[2]) gmax[2] = z;
+		ang[i] = a;
+		if (a < (float)M_PI)
 		{
-			cos_a[i] = cos ((double)q[i].angle);
-			sin_a[i] = sin ((double)q[i].angle);
+			double ca = cos ((double)a);
+			double sa = sin ((double)a);
+			cos_a[i] = ca;
+			sin_a[i] = sa;
+			ca_f[i] = (float)ca;
+			sa_f[i] = (float)sa;
+			r = (fabsf (len2 - 1.0f) <= 1e-4f) ? (2.0f * (float)sin ((double)a * 0.5) + 1e-3f) : 1e6f;
 		}
 		else
 		{
 			cos_a[i] = -1.0;
 			sin_a[i] = 0.0;
+			ca_f[i] = -1.0f;
+			sa_f[i] = 0.0f;
+			r = 1e6f;
 		}
+		bminx[i] = x - r; bmaxx[i] = x + r;
+		bminy[i] = y - r; bmaxy[i] = y + r;
+		bminz[i] = z - r; bmaxz[i] = z + r;
+	}
+
+	span[0] = gmax[0] - gmin[0];
+	span[1] = gmax[1] - gmin[1];
+	span[2] = gmax[2] - gmin[2];
+	if (span[0] <= span[1] && span[0] <= span[2])
+	{
+		ax0 = 1; ax1 = 2;
+	}
+	else if (span[1] <= span[0] && span[1] <= span[2])
+	{
+		ax0 = 0; ax1 = 2;
+	}
+	else
+	{
+		ax0 = 0; ax1 = 1;
+	}
+	gmin0 = gmin[ax0];
+	gmin1 = gmin[ax1];
+	inv0 = (span[ax0] > 1e-4f) ? (8.0f / span[ax0]) : 0.0f;
+	inv1 = (span[ax1] > 1e-4f) ? (8.0f / span[ax1]) : 0.0f;
+
+	for (i = 0; i < 64; ++i)
+	{
+		tile_head[i] = -1;
+		tile_maxlevel[i] = -1;
 	}
 
 	for (i = 0; i < n; ++i)
 	{
-		q[i].level = 0;
-		for (j = 0; j < i; ++j)
-		{
-			float sum, dot;
+		const float dxi = dx[i], dyi = dy[i], dzi = dz[i];
+		const float ai = ang[i], cafi = ca_f[i], safi = sa_f[i];
+		const float x0 = bminx[i], y0 = bminy[i], z0 = bminz[i];
+		const float x1 = bmaxx[i], y1 = bmaxy[i], z1 = bmaxz[i];
+		const float lo0 = (ax0 == 0) ? x0 : ((ax0 == 1) ? y0 : z0);
+		const float hi0 = (ax0 == 0) ? x1 : ((ax0 == 1) ? y1 : z1);
+		const float lo1 = (ax1 == 1) ? y0 : z0;
+		const float hi1 = (ax1 == 1) ? y1 : z1;
+		int c0 = (int)floorf ((lo0 - gmin0) * inv0);
+		int c1 = (int)floorf ((hi0 - gmin0) * inv0);
+		int r0 = (int)floorf ((lo1 - gmin1) * inv1);
+		int r1 = (int)floorf ((hi1 - gmin1) * inv1);
+		int ntiles, assigned = 0;
 
-			if (q[j].level < q[i].level)
-				continue;
-			sum = q[i].angle + q[j].angle;
-			if (!(sum >= (float)M_PI))
+		if (c0 < 0) c0 = 0; else if (c0 > 7) c0 = 7;
+		if (c1 < 0) c1 = 0; else if (c1 > 7) c1 = 7;
+		if (r0 < 0) r0 = 0; else if (r0 > 7) r0 = 7;
+		if (r1 < 0) r1 = 0; else if (r1 > 7) r1 = 7;
+		ntiles = (c1 - c0 + 1) * (r1 - r0 + 1);
+
+		if (ntiles <= 16)
+		{
+			int rr, cc;
+			if (big_maxlevel >= 0)
 			{
-				double cos_sum;
-				dot = DotProduct (q[i].dir, q[j].dir);
-				cos_sum = cos_a[i] * cos_a[j] - sin_a[i] * sin_a[j];
-				if ((double)dot <= cos_sum - 1e-12)
-					continue;
-				if ((double)dot <= cos_sum + 1e-12 && !(dot > cos (sum)))
-					continue;
+				for (k = num_big - 1; k >= 0; --k)
+				{
+					float sum;
+					j = big_ents[k];
+					if (q[j].level < assigned)
+						continue;
+					if (x1 < bminx[j] || x0 > bmaxx[j] ||
+						y1 < bminy[j] || y0 > bmaxy[j] ||
+						z1 < bminz[j] || z0 > bmaxz[j])
+						continue;
+					sum = ai + ang[j];
+					if (!(sum >= (float)M_PI))
+					{
+						float dot = dxi * dx[j] + dyi * dy[j] + dzi * dz[j];
+						float cos_sum_f = cafi * ca_f[j] - safi * sa_f[j];
+						if (dot <= cos_sum_f - 1e-4f)
+							continue;
+						if (dot < cos_sum_f + 1e-4f)
+						{
+							double cos_sum = cos_a[i] * cos_a[j] - sin_a[i] * sin_a[j];
+							if ((double)dot <= cos_sum - 1e-6)
+								continue;
+							if ((double)dot <= cos_sum + 1e-6 && !(dot > cos (sum)))
+								continue;
+						}
+					}
+					assigned = q[j].level + 1;
+				}
 			}
-			q[i].level = q[j].level + 1;
+			for (rr = r0; rr <= r1; ++rr)
+			{
+				int row = rr << 3;
+				for (cc = c0; cc <= c1; ++cc)
+				{
+					int t = row + cc;
+					if (tile_maxlevel[t] < assigned)
+						continue;
+					for (k = tile_head[t]; k >= 0; k = node_next[k])
+					{
+						float sum;
+						j = node_ent[k];
+						if (q[j].level < assigned)
+							continue;
+						if (x1 < bminx[j] || x0 > bmaxx[j] ||
+							y1 < bminy[j] || y0 > bmaxy[j] ||
+							z1 < bminz[j] || z0 > bmaxz[j])
+							continue;
+						sum = ai + ang[j];
+						if (!(sum >= (float)M_PI))
+						{
+							float dot = dxi * dx[j] + dyi * dy[j] + dzi * dz[j];
+							float cos_sum_f = cafi * ca_f[j] - safi * sa_f[j];
+							if (dot <= cos_sum_f - 1e-4f)
+								continue;
+							if (dot < cos_sum_f + 1e-4f)
+							{
+								double cos_sum = cos_a[i] * cos_a[j] - sin_a[i] * sin_a[j];
+								if ((double)dot <= cos_sum - 1e-6)
+									continue;
+								if ((double)dot <= cos_sum + 1e-6 && !(dot > cos (sum)))
+									continue;
+							}
+						}
+						assigned = q[j].level + 1;
+						if (assigned > tile_maxlevel[t])
+							break;
+					}
+				}
+			}
 		}
-		if (q[i].level > maxlevel)
-			maxlevel = q[i].level;
+		else
+		{
+			for (j = i - 1; j >= 0; --j)
+			{
+				float sum;
+				if (q[j].level < assigned)
+					continue;
+				if (x1 < bminx[j] || x0 > bmaxx[j] ||
+					y1 < bminy[j] || y0 > bmaxy[j] ||
+					z1 < bminz[j] || z0 > bmaxz[j])
+					continue;
+				sum = ai + ang[j];
+				if (!(sum >= (float)M_PI))
+				{
+					float dot = dxi * dx[j] + dyi * dy[j] + dzi * dz[j];
+					float cos_sum_f = cafi * ca_f[j] - safi * sa_f[j];
+					if (dot <= cos_sum_f - 1e-4f)
+						continue;
+					if (dot < cos_sum_f + 1e-4f)
+					{
+						double cos_sum = cos_a[i] * cos_a[j] - sin_a[i] * sin_a[j];
+						if ((double)dot <= cos_sum - 1e-6)
+							continue;
+						if ((double)dot <= cos_sum + 1e-6 && !(dot > cos (sum)))
+							continue;
+					}
+				}
+				assigned = q[j].level + 1;
+				if (assigned > maxlevel)
+					break;
+			}
+		}
+
+		q[i].level = assigned;
+		if (assigned > maxlevel)
+			maxlevel = assigned;
+
+		if (ntiles <= 16 && num_nodes + ntiles <= MAX_SHADOWQ * 16)
+		{
+			int rr, cc;
+			for (rr = r0; rr <= r1; ++rr)
+			{
+				int row = rr << 3;
+				for (cc = c0; cc <= c1; ++cc)
+				{
+					int t = row + cc;
+					node_ent[num_nodes] = i;
+					node_next[num_nodes] = tile_head[t];
+					tile_head[t] = num_nodes++;
+					if (assigned > tile_maxlevel[t])
+						tile_maxlevel[t] = assigned;
+				}
+			}
+		}
+		else
+		{
+			big_ents[num_big++] = i;
+			if (assigned > big_maxlevel)
+				big_maxlevel = assigned;
+		}
 	}
 	return maxlevel;
 }
@@ -5897,8 +6274,6 @@ static qboolean R_CanInstanceDeferredAliasOutline (entity_t *e)
 		!e->model->meshvbo || !e->model->meshindexesvbo)
 		return false;
 	if (e->model == cl.viewent.model || (e->model->flags & (MF_HOLEY | MOD_NOOUTLINE)))
-		return false;
-	if (e->netstate.scale != ENTSCALE_DEFAULT)
 		return false;
 	if (e->csqc_renderflags & (CSQC_RENDER_AXIS | CSQC_RENDER_DEPTHHACK | CSQC_RENDER_MIRRORED))
 		return false;
@@ -6028,7 +6403,16 @@ static int R_DrawDeferredAliasOutlinesInstancedRun (int start, int count, GLbool
 		rec->color[3] *= distfade * boundsfade;
 
 		maxscale = q_max (hdr->scale[0], q_max (hdr->scale[1], hdr->scale[2]));
-		rad = R_ShadowModelRadius (e->model) + width * maxscale + 2.0f;
+		rad = R_ShadowModelRadius (e->model) + width * maxscale;
+		if (e->netstate.scale != ENTSCALE_DEFAULT)
+		{
+			float sf = (float)e->netstate.scale / (float)ENTSCALE_DEFAULT;
+			float maxz = q_max (fabsf (e->model->mins[2]), fabsf (e->model->maxs[2]));
+			if (sf <= 0.0f)
+				sf = 1.0f;
+			rad = rad * sf + maxz * fabsf (1.0f - sf);
+		}
+		rad += 2.0f;
 		r_shadowq[m].index = m;
 		R_ShadowConeFromSphere (&r_shadowq[m], lerpdata.origin, rad);
 		m++;
@@ -6039,56 +6423,71 @@ static int R_DrawDeferredAliasOutlinesInstancedRun (int start, int count, GLbool
 
 	maxlevel = R_ShadowAssignLevels (r_shadowq, m);
 
-	for (level = 0; level <= maxlevel; ++level)
 	{
-		int wm = 0;
-
-		wave_start[level] = nruns;
-		for (i = 0; i < m; ++i)
-			if (r_shadowq[i].level == level)
-				r_shadowq_sorted[wm++] = i;
-		if (wm > 1)
-			qsort (r_shadowq_sorted, wm, sizeof(r_shadowq_sorted[0]), R_CompareOutlineInst);
-
-		for (i = 0; i < wm; i = j)
+		static int lvl_head[MAX_ALIAS_INSTANCES];
+		static int lvl_next[MAX_ALIAS_INSTANCES];
+		for (level = 0; level <= maxlevel; ++level)
+			lvl_head[level] = -1;
+		for (i = m - 1; i >= 0; --i)
 		{
-			const outline_inst_rec_t *first = &r_outline_inst_recs[r_shadowq_sorted[i]];
-			outline_inst_run_t *run;
-
-			for (j = i + 1; j < wm; ++j)
-			{
-				const outline_inst_rec_t *cur = &r_outline_inst_recs[r_shadowq_sorted[j]];
-				if (cur->ent->model != first->ent->model ||
-					cur->lerp.pose1 != first->lerp.pose1 ||
-					cur->lerp.pose2 != first->lerp.pose2)
-					break;
-			}
-			run = &r_outline_inst_runs[nruns++];
-			run->level = level;
-			run->first = ndata;
-			run->count = j - i;
-			run->rec = r_shadowq_sorted[i];
-			for (k = i; k < j; ++k)
-			{
-				const outline_inst_rec_t *rec = &r_outline_inst_recs[r_shadowq_sorted[k]];
-				alias_inst_data_t *dst = &r_alias_inst_data[ndata++];
-				alias_inst_rec_t fill;
-
-				fill.lerp = rec->lerp;
-				VectorCopy (rec->hdr->scale, fill.scale);
-				VectorCopy (rec->hdr->scale_origin, fill.scale_origin);
-				R_AliasInst_BuildMatrix (&fill, dst->matrix);
-				dst->light[0] = rec->color[0];
-				dst->light[1] = rec->color[1];
-				dst->light[2] = rec->color[2];
-				dst->light[3] = rec->color[3];
-				dst->shade_blend[0] = rec->width;
-				dst->shade_blend[1] = 0.0f;
-				dst->shade_blend[2] = 0.0f;
-				dst->shade_blend[3] = rec->lerp.pose1 == rec->lerp.pose2 ? 0.0f : rec->lerp.blend;
-			}
+			int lv = r_shadowq[i].level;
+			lvl_next[i] = lvl_head[lv];
+			lvl_head[lv] = i;
 		}
-		wave_end[level] = nruns;
+		for (level = 0; level <= maxlevel; ++level)
+		{
+			int wm = 0;
+
+			wave_start[level] = nruns;
+			for (i = lvl_head[level]; i >= 0; i = lvl_next[i])
+				r_shadowq_sorted[wm++] = i;
+#define R_OUTLINE_INST_LT(a, b) (R_CompareOutlineInst (&(a), &(b)) < 0)
+			Q_QSORT_ARRAY (int, r_shadowq_sorted, wm, R_OUTLINE_INST_LT);
+#undef R_OUTLINE_INST_LT
+
+			for (i = 0; i < wm; i = j)
+			{
+				const outline_inst_rec_t *first = &r_outline_inst_recs[r_shadowq_sorted[i]];
+				outline_inst_run_t *run;
+
+				for (j = i + 1; j < wm; ++j)
+				{
+					const outline_inst_rec_t *cur = &r_outline_inst_recs[r_shadowq_sorted[j]];
+					if (cur->ent->model != first->ent->model ||
+						cur->lerp.pose1 != first->lerp.pose1 ||
+						cur->lerp.pose2 != first->lerp.pose2)
+						break;
+				}
+				run = &r_outline_inst_runs[nruns++];
+				run->level = level;
+				run->first = ndata;
+				run->count = j - i;
+				run->rec = r_shadowq_sorted[i];
+				for (k = i; k < j; ++k)
+				{
+					const outline_inst_rec_t *rec = &r_outline_inst_recs[r_shadowq_sorted[k]];
+					alias_inst_data_t *dst = &r_alias_inst_data[ndata++];
+					alias_inst_rec_t fill;
+
+					memset (&fill, 0, sizeof(fill));
+					fill.ent = rec->ent;
+					fill.model = rec->ent->model;
+					fill.lerp = rec->lerp;
+					VectorCopy (rec->hdr->scale, fill.scale);
+					VectorCopy (rec->hdr->scale_origin, fill.scale_origin);
+					R_AliasInst_BuildMatrix (&fill, dst->matrix);
+					dst->light[0] = rec->color[0];
+					dst->light[1] = rec->color[1];
+					dst->light[2] = rec->color[2];
+					dst->light[3] = rec->color[3];
+					dst->shade_blend[0] = rec->width;
+					dst->shade_blend[1] = 0.0f;
+					dst->shade_blend[2] = 0.0f;
+					dst->shade_blend[3] = rec->lerp.pose1 == rec->lerp.pose2 ? 0.0f : rec->lerp.blend;
+				}
+			}
+			wave_end[level] = nruns;
+		}
 	}
 
 	if (!R_AliasInst_Upload (ndata))
@@ -6146,8 +6545,12 @@ static int R_DrawDeferredAliasOutlinesInstancedRun (int start, int count, GLbool
 			const outline_inst_rec_t *rec = &r_outline_inst_recs[run->rec];
 
 			R_AliasInst_BindAttribs (rec->ent->model, rec->hdr, &rec->lerp, run->first, &last_ebo);
-			GL_DrawElementsInstancedFunc (GL_TRIANGLES, rec->hdr->numindexes, GL_UNSIGNED_SHORT,
-				rec->ent->model->meshindexesvboptr + rec->hdr->eboofs, run->count);
+			if (GL_DrawElementsInstancedBaseInstanceFunc)
+				GL_DrawElementsInstancedBaseInstanceFunc (GL_TRIANGLES, rec->hdr->numindexes, GL_UNSIGNED_SHORT,
+					rec->ent->model->meshindexesvboptr + rec->hdr->eboofs, run->count, (GLuint)run->first);
+			else
+				GL_DrawElementsInstancedFunc (GL_TRIANGLES, rec->hdr->numindexes, GL_UNSIGNED_SHORT,
+					rec->ent->model->meshindexesvboptr + rec->hdr->eboofs, run->count);
 			rs_aliaspolys += rec->hdr->numtris * run->count;
 			rs_aliaspasses += rec->hdr->numtris * run->count;
 		}
@@ -6162,15 +6565,19 @@ static int R_DrawDeferredAliasOutlinesInstancedRun (int start, int count, GLbool
 		glCullFace (GL_FRONT);
 		GL_Uniform1iFunc (glsl->isOutlinePassLoc, 1);
 
-		for (i = rs; i < re; ++i)
+		for (i = re - 1; i >= rs; --i)
 		{
 			const outline_inst_run_t *run = &r_outline_inst_runs[i];
 			const outline_inst_rec_t *rec = &r_outline_inst_recs[run->rec];
 
 			if (re - rs > 1)
 				R_AliasInst_BindAttribs (rec->ent->model, rec->hdr, &rec->lerp, run->first, &last_ebo);
-			GL_DrawElementsInstancedFunc (GL_TRIANGLES, rec->hdr->numindexes, GL_UNSIGNED_SHORT,
-				rec->ent->model->meshindexesvboptr + rec->hdr->eboofs, run->count);
+			if (GL_DrawElementsInstancedBaseInstanceFunc)
+				GL_DrawElementsInstancedBaseInstanceFunc (GL_TRIANGLES, rec->hdr->numindexes, GL_UNSIGNED_SHORT,
+					rec->ent->model->meshindexesvboptr + rec->hdr->eboofs, run->count, (GLuint)run->first);
+			else
+				GL_DrawElementsInstancedFunc (GL_TRIANGLES, rec->hdr->numindexes, GL_UNSIGNED_SHORT,
+					rec->ent->model->meshindexesvboptr + rec->hdr->eboofs, run->count);
 			rs_aliaspolys += rec->hdr->numtris * run->count;
 			rs_aliaspasses += rec->hdr->numtris * run->count;
 		}
@@ -6338,6 +6745,9 @@ static void GL_AliasShadowInstanceMatrix (const alias_shadow_rec_t *rec, float *
 	float a[3], b[3];
 	int c, r;
 
+	memset (&fill, 0, sizeof(fill));
+	fill.ent = rec->ent;
+	fill.model = rec->ent->model;
 	fill.lerp = rec->lerp;
 	VectorCopy (rec->hdr->scale, fill.scale);
 	VectorCopy (rec->hdr->scale_origin, fill.scale_origin);
@@ -6396,9 +6806,15 @@ static shadowq_run_t r_shadowq_runs[MAX_SHADOWQ];
 static bshadowq_run_t r_bshadowq_runs[MAX_SHADOWQ];
 static bshadow_inst_data_t r_bshadow_inst_data[MAX_SHADOWQ];
 static int r_num_bshadowq_runs;
+static int r_bshadowq_wave_start[MAX_SHADOWQ], r_bshadowq_wave_end[MAX_SHADOWQ];
+static int r_ashadowq_wave_start[MAX_SHADOWQ], r_ashadowq_wave_end[MAX_SHADOWQ];
 static qboolean r_bshadowq_keep_open[MAX_SHADOWQ];
+static qboolean r_ashadowq_keep_open[MAX_SHADOWQ];
 static qboolean r_bshadowq_bound;
+static qboolean r_ashadowq_bound;
 static GLuint r_bshadowq_last_ebo;
+static GLuint r_ashadowq_last_ebo;
+static int r_ashadowq_last_use_at;
 static qboolean r_shadowq_batched[MAX_SHADOWQ];
 
 static int R_CompareBrushShadows (const void *a, const void *b)
@@ -6490,26 +6906,52 @@ static int R_PackShadowQueueRuns (int n, int maxlevel, int *ndata_out)
 
 	r_num_bshadowq_runs = 0;
 	r_bshadowq_bound = false;
+	r_ashadowq_bound = false;
 	r_bshadowq_last_ebo = 0;
-	for (level = 0; level <= maxlevel; ++level)
-		r_bshadowq_keep_open[level] = false;
-	for (level = 0; level <= maxlevel; ++level)
+	r_ashadowq_last_ebo = 0;
+	r_ashadowq_last_use_at = -1;
 	{
-		if (brush_inst)
+		static int brush_head[MAX_SHADOWQ], brush_next[MAX_SHADOWQ];
+		static int alias_head[MAX_SHADOWQ], alias_next[MAX_SHADOWQ];
+
+		for (level = 0; level <= maxlevel; ++level)
 		{
-			for (i = 0, m = 0; i < n; ++i)
+			r_bshadowq_keep_open[level] = false;
+			r_ashadowq_keep_open[level] = false;
+			r_bshadowq_wave_start[level] = r_bshadowq_wave_end[level] = 0;
+			r_ashadowq_wave_start[level] = r_ashadowq_wave_end[level] = 0;
+			brush_head[level] = -1;
+			alias_head[level] = -1;
+		}
+		for (i = n - 1; i >= 0; --i)
+		{
+			int lv = r_shadowq[i].level;
+			if (brush_inst && r_shadowq[i].kind == SHADOWQ_BRUSH)
 			{
-				if (r_shadowq[i].level == level && r_shadowq[i].kind == SHADOWQ_BRUSH)
+				const entity_t *e = r_brush_shadow_recs[r_shadowq[i].index].e;
+				if (!(e->csqc_renderflags & CSQC_RENDER_AXIS))
 				{
-					const entity_t *e = r_brush_shadow_recs[r_shadowq[i].index].e;
-					if (!(e->csqc_renderflags & CSQC_RENDER_AXIS))
-						r_shadowq_sorted[m++] = i;
+					brush_next[i] = brush_head[lv];
+					brush_head[lv] = i;
 				}
 			}
-			if (m > 0)
+			else if (alias_inst && r_shadowq[i].kind == SHADOWQ_ALIAS_INST)
 			{
-				if (m > 1)
-					qsort (r_shadowq_sorted, m, sizeof(r_shadowq_sorted[0]), R_CompareBrushShadows);
+				alias_next[i] = alias_head[lv];
+				alias_head[lv] = i;
+			}
+		}
+
+		for (level = 0; level <= maxlevel; ++level)
+		{
+			r_bshadowq_wave_start[level] = nbruns;
+			if (brush_head[level] >= 0)
+			{
+				for (i = brush_head[level], m = 0; i >= 0; i = brush_next[i])
+					r_shadowq_sorted[m++] = i;
+#define R_BSHADOW_LT(a, b) (R_CompareBrushShadows (&(a), &(b)) < 0)
+				Q_QSORT_ARRAY (int, r_shadowq_sorted, m, R_BSHADOW_LT);
+#undef R_BSHADOW_LT
 				for (i = 0; i < m; i = j)
 				{
 					qmodel_t *mod = r_brush_shadow_recs[r_shadowq[r_shadowq_sorted[i]].index].e->model;
@@ -6539,69 +6981,74 @@ static int R_PackShadowQueueRuns (int n, int maxlevel, int *ndata_out)
 					}
 				}
 			}
-		}
+			r_bshadowq_wave_end[level] = nbruns;
 
-		if (!alias_inst)
-			continue;
-		for (i = 0, m = 0; i < n; ++i)
-			if (r_shadowq[i].level == level && r_shadowq[i].kind == SHADOWQ_ALIAS_INST)
-				r_shadowq_sorted[m++] = i;
-		if (m < 2)
-			continue;
-		qsort (r_shadowq_sorted, m, sizeof(r_shadowq_sorted[0]), R_CompareAliasShadows);
-		for (i = 0; i < m; i = j)
-		{
-			alias_shadow_rec_t *first = &r_alias_shadow_recs[r_shadowq[r_shadowq_sorted[i]].index];
-			shadowq_run_t *run;
-
-			for (j = i + 1; j < m && GL_AliasShadowSameBatch (first, &r_alias_shadow_recs[r_shadowq[r_shadowq_sorted[j]].index]); ++j)
-				;
-			run = &r_shadowq_runs[nruns++];
-			run->level = level;
-			run->first = ndata;
-			run->count = j - i;
-			run->entry = r_shadowq_sorted[i];
-			for (k = i; k < j; ++k)
+			r_ashadowq_wave_start[level] = nruns;
+			if (alias_head[level] >= 0)
 			{
-				alias_shadow_rec_t *rec = &r_alias_shadow_recs[r_shadowq[r_shadowq_sorted[k]].index];
-				alias_inst_data_t *data = &r_alias_inst_data[ndata++];
+				for (i = alias_head[level], m = 0; i >= 0; i = alias_next[i])
+					r_shadowq_sorted[m++] = i;
+#define R_ASHADOW_LT(a, b) (R_CompareAliasShadows (&(a), &(b)) < 0)
+				Q_QSORT_ARRAY (int, r_shadowq_sorted, m, R_ASHADOW_LT);
+#undef R_ASHADOW_LT
+				for (i = 0; i < m; i = j)
+				{
+					alias_shadow_rec_t *first = &r_alias_shadow_recs[r_shadowq[r_shadowq_sorted[i]].index];
+					shadowq_run_t *run;
 
-				r_shadowq_batched[r_shadowq_sorted[k]] = true;
-				GL_AliasShadowInstanceMatrix (rec, data->matrix);
-				// the fragment shader applies the colour alpha twice; see GL_DrawAliasShadow_GLSL
-				data->light[0] = data->light[1] = data->light[2] = 0.0f;
-				data->light[3] = sqrt (rec->alpha);
-				data->shade_blend[0] = data->shade_blend[1] = data->shade_blend[2] = 0.0f;
-				data->shade_blend[3] = rec->lerp.pose1 == rec->lerp.pose2 ? 0.0f : rec->lerp.blend;
+					for (j = i + 1; j < m && GL_AliasShadowSameBatch (first, &r_alias_shadow_recs[r_shadowq[r_shadowq_sorted[j]].index]); ++j)
+						;
+					run = &r_shadowq_runs[nruns++];
+					run->level = level;
+					run->first = ndata;
+					run->count = j - i;
+					run->entry = r_shadowq_sorted[i];
+					for (k = i; k < j; ++k)
+					{
+						alias_shadow_rec_t *rec = &r_alias_shadow_recs[r_shadowq[r_shadowq_sorted[k]].index];
+						alias_inst_data_t *data = &r_alias_inst_data[ndata++];
+
+						r_shadowq_batched[r_shadowq_sorted[k]] = true;
+						GL_AliasShadowInstanceMatrix (rec, data->matrix);
+						// the fragment shader applies the colour alpha twice; see GL_DrawAliasShadow_GLSL
+						data->light[0] = data->light[1] = data->light[2] = 0.0f;
+						data->light[3] = sqrt (rec->alpha);
+						data->shade_blend[0] = data->shade_blend[1] = data->shade_blend[2] = 0.0f;
+						data->shade_blend[3] = rec->lerp.pose1 == rec->lerp.pose2 ? 0.0f : rec->lerp.blend;
+					}
+				}
 			}
+			r_ashadowq_wave_end[level] = nruns;
 		}
 	}
 	if (nbruns)
 	{
 		if (R_BrushShadowInst_Upload (r_bshadow_inst_data, nbdata))
-		{
-			qboolean has_unbatched[MAX_SHADOWQ];
-			qboolean has_alias_run[MAX_SHADOWQ];
-
 			r_num_bshadowq_runs = nbruns;
-			for (level = 0; level <= maxlevel; ++level)
-			{
-				has_unbatched[level] = false;
-				has_alias_run[level] = false;
-			}
-			for (i = 0; i < n; ++i)
-				if (!r_shadowq_batched[i])
-					has_unbatched[r_shadowq[i].level] = true;
-			for (i = 0; i < nruns; ++i)
-				has_alias_run[r_shadowq_runs[i].level] = true;
-			for (level = 0; level < maxlevel; ++level)
-				r_bshadowq_keep_open[level] = !has_alias_run[level] && !has_unbatched[level + 1];
-		}
 		else
 		{
 			for (i = 0; i < n; ++i)
 				if (r_shadowq[i].kind == SHADOWQ_BRUSH)
 					r_shadowq_batched[i] = false;
+			for (level = 0; level <= maxlevel; ++level)
+				r_bshadowq_wave_start[level] = r_bshadowq_wave_end[level] = 0;
+		}
+	}
+	if (r_num_bshadowq_runs || nruns)
+	{
+		qboolean has_unbatched[MAX_SHADOWQ];
+
+		for (level = 0; level <= maxlevel; ++level)
+			has_unbatched[level] = false;
+		for (i = 0; i < n; ++i)
+			if (!r_shadowq_batched[i])
+				has_unbatched[r_shadowq[i].level] = true;
+		for (level = 0; level < maxlevel; ++level)
+		{
+			qboolean has_alias = (r_ashadowq_wave_end[level] > r_ashadowq_wave_start[level]);
+			qboolean next_brush = (r_bshadowq_wave_end[level + 1] > r_bshadowq_wave_start[level + 1]);
+			r_bshadowq_keep_open[level] = !has_alias && !has_unbatched[level + 1];
+			r_ashadowq_keep_open[level] = !has_unbatched[level + 1] && !next_brush;
 		}
 	}
 	*ndata_out = ndata;
@@ -6612,17 +7059,15 @@ static void R_DrawShadowQueueRuns (int level, int nruns)
 {
 	static const GLfloat zerotints[3][4] = {{0,0,0,0},{0,0,0,0},{0,0,0,0}};
 	const aliasglsl_t *glsl = &r_alias_inst_glsl;
-	qboolean bound = false;
-	GLuint last_ebo = 0;
-	int last_use_at = -1;
 	int i;
 
 	if (r_num_bshadowq_runs)
 	{
-		for (i = 0; i < r_num_bshadowq_runs; ++i)
+		int bs = r_bshadowq_wave_start[level], be = r_bshadowq_wave_end[level];
+		for (i = bs; i < be; ++i)
 		{
 			const bshadowq_run_t *brun = &r_bshadowq_runs[i];
-			if (brun->level != level || !r_shadowq_batched[brun->entry])
+			if (!r_shadowq_batched[brun->entry])
 				continue;
 			if (!r_bshadowq_bound)
 			{
@@ -6640,53 +7085,61 @@ static void R_DrawShadowQueueRuns (int level, int nruns)
 		}
 	}
 
-	for (i = 0; i < nruns; ++i)
+	if (nruns)
 	{
-		const shadowq_run_t *run = &r_shadowq_runs[i];
-		const alias_shadow_rec_t *first;
-		int use_at;
+		int as = r_ashadowq_wave_start[level], ae = r_ashadowq_wave_end[level];
+		for (i = as; i < ae; ++i)
+		{
+			const shadowq_run_t *run = &r_shadowq_runs[i];
+			const alias_shadow_rec_t *first;
+			int use_at;
 
-		if (run->level != level)
-			continue;
-		if (!bound)
-		{
-			GL_UseProgramFunc (glsl->program);
-			R_AliasInst_BeginAttribs ();
-			glDepthMask (GL_FALSE);
-			glEnable (GL_BLEND);
-			GL_Uniform1iFunc (glsl->useFullbrightTexLoc, 0);
-			GL_Uniform1fFunc (glsl->useOverbrightLoc, 0.0f);
-			GL_Uniform4fvFunc (glsl->colorTintLoc, 3, zerotints[0]);
-			GL_Uniform1iFunc (glsl->fogModeLoc, Fog_GetMode());
-			bound = true;
+			if (!r_ashadowq_bound)
+			{
+				GL_UseProgramFunc (glsl->program);
+				R_AliasInst_BeginAttribs ();
+				glDepthMask (GL_FALSE);
+				glEnable (GL_BLEND);
+				GL_Uniform1iFunc (glsl->useFullbrightTexLoc, 0);
+				GL_Uniform1fFunc (glsl->useOverbrightLoc, 0.0f);
+				GL_Uniform4fvFunc (glsl->colorTintLoc, 3, zerotints[0]);
+				GL_Uniform1iFunc (glsl->fogModeLoc, Fog_GetMode());
+				r_ashadowq_bound = true;
+				r_ashadowq_last_ebo = 0;
+				r_ashadowq_last_use_at = -1;
+			}
+			first = &r_alias_shadow_recs[r_shadowq[run->entry].index];
+			R_AliasInst_BindAttribs (first->ent->model, first->hdr, &first->lerp, run->first, &r_ashadowq_last_ebo);
+			GL_SelectTexture (GL_TEXTURE0);
+			GL_Bind (first->skin);
+			use_at = (first->ent->model->flags & MF_HOLEY) ? 1 : 0;
+			if (r_ashadowq_last_use_at != use_at)
+			{
+				GL_Uniform1iFunc (glsl->useAlphaTestLoc, use_at);
+				r_ashadowq_last_use_at = use_at;
+			}
+			R_AliasInst_DrawElements (first->hdr->numindexes,
+				first->ent->model->meshindexesvboptr + first->hdr->eboofs, run->count, run->first);
+			rs_aliaspasses += first->hdr->numtris * run->count;
 		}
-		first = &r_alias_shadow_recs[r_shadowq[run->entry].index];
-		R_AliasInst_BindAttribs (first->ent->model, first->hdr, &first->lerp, run->first, &last_ebo);
-		GL_SelectTexture (GL_TEXTURE0);
-		GL_Bind (first->skin);
-		use_at = (first->ent->model->flags & MF_HOLEY) ? 1 : 0;
-		if (last_use_at != use_at)
+		if (r_ashadowq_bound && !r_ashadowq_keep_open[level])
 		{
-			GL_Uniform1iFunc (glsl->useAlphaTestLoc, use_at);
-			last_use_at = use_at;
+			R_AliasInst_Unbind ();
+			glDisable (GL_BLEND);
+			glDepthMask (GL_TRUE);
+			r_ashadowq_bound = false;
+			r_ashadowq_last_ebo = 0;
+			r_ashadowq_last_use_at = -1;
 		}
-		GL_DrawElementsInstancedFunc (GL_TRIANGLES, first->hdr->numindexes, GL_UNSIGNED_SHORT,
-			first->ent->model->meshindexesvboptr + first->hdr->eboofs, run->count);
-		rs_aliaspasses += first->hdr->numtris * run->count;
-	}
-	if (bound)
-	{
-		R_AliasInst_Unbind ();
-		glDisable (GL_BLEND);
-		glDepthMask (GL_TRUE);
 	}
 }
 
 static void R_FlushShadowQueue (void)
 {
+	static int unbatched_brush_head[MAX_SHADOWQ], unbatched_alias_head[MAX_SHADOWQ], unbatched_next[MAX_SHADOWQ];
 	entity_t *saved = currententity;
 	qboolean brushstate = false;
-	int i, level, maxlevel, nruns = 0, ndata = 0, n = r_num_shadowq;
+	int i, level, maxlevel, nruns = 0, ndata = 0, n = r_num_shadowq, num_unbatched = 0;
 
 	if (!n)
 		return;
@@ -6701,6 +7154,35 @@ static void R_FlushShadowQueue (void)
 			nruns = 0;
 			for (i = 0; i < n; ++i)
 				r_shadowq_batched[i] = false;
+			for (level = 0; level <= maxlevel; ++level)
+			{
+				r_bshadowq_keep_open[level] = false;
+				r_ashadowq_keep_open[level] = false;
+			}
+		}
+	}
+
+	for (level = 0; level <= maxlevel; ++level)
+	{
+		unbatched_brush_head[level] = -1;
+		unbatched_alias_head[level] = -1;
+	}
+	for (i = n - 1; i >= 0; --i)
+	{
+		if (!r_shadowq_batched[i])
+		{
+			int lv = r_shadowq[i].level;
+			num_unbatched++;
+			if (r_shadowq[i].kind == SHADOWQ_BRUSH)
+			{
+				unbatched_next[i] = unbatched_brush_head[lv];
+				unbatched_brush_head[lv] = i;
+			}
+			else
+			{
+				unbatched_next[i] = unbatched_alias_head[lv];
+				unbatched_alias_head[lv] = i;
+			}
 		}
 	}
 
@@ -6708,16 +7190,32 @@ static void R_FlushShadowQueue (void)
 	// state, the rest go one by one, and identical plain MDL shadows instance.
 	for (level = 0; level <= maxlevel; ++level)
 	{
-		for (i = 0; i < n; ++i)
-			if (r_shadowq[i].level == level && r_shadowq[i].kind == SHADOWQ_BRUSH && !r_shadowq_batched[i])
+		if (num_unbatched)
+		{
+			for (i = unbatched_brush_head[level]; i >= 0; i = unbatched_next[i])
 				R_DrawShadowQueueEntry (&r_shadowq[i], &brushstate);
-		for (i = 0; i < n; ++i)
-			if (r_shadowq[i].level == level && r_shadowq[i].kind != SHADOWQ_BRUSH && !r_shadowq_batched[i])
+			for (i = unbatched_alias_head[level]; i >= 0; i = unbatched_next[i])
 				R_DrawShadowQueueEntry (&r_shadowq[i], &brushstate);
-		if (brushstate)
-			GL_BrushShadowEndState ();
-		brushstate = false;
+			if (brushstate)
+				GL_BrushShadowEndState ();
+			brushstate = false;
+		}
 		R_DrawShadowQueueRuns (level, nruns);
+	}
+	if (r_bshadowq_bound)
+	{
+		R_BrushShadowInst_End ();
+		r_bshadowq_bound = false;
+		r_bshadowq_last_ebo = 0;
+	}
+	if (r_ashadowq_bound)
+	{
+		R_AliasInst_Unbind ();
+		glDisable (GL_BLEND);
+		glDepthMask (GL_TRUE);
+		r_ashadowq_bound = false;
+		r_ashadowq_last_ebo = 0;
+		r_ashadowq_last_use_at = -1;
 	}
 
 	r_num_shadowq = r_num_alias_shadows = r_num_brush_shadows = 0;
