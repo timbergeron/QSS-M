@@ -4851,9 +4851,39 @@ static void CL_ParsePrint(const char *msg, const char *original)
 	}
 }
 
+/*
+==================
+CL_QCFunctionReturnsValue
+
+True if any OP_RETURN in the function's body carries a value. A void
+function (or one that only says "return;") returns via OFS_NULL.
+==================
+*/
+static qboolean CL_QCFunctionReturnsValue(qcvm_t *vm, func_t fnum)
+{
+	dfunction_t	*f;
+	int			s;
+
+	if (fnum <= 0 || (unsigned int)fnum >= (unsigned int)vm->progs->numfunctions)
+		return false;
+	f = &vm->functions[fnum];
+	if (f->first_statement < 0)
+		return true;	//builtin; can't tell, assume the modern contract
+	for (s = f->first_statement; s < vm->progs->numstatements; s++)
+	{
+		dstatement_t *st = &vm->statements[s];
+		if (st->op == OP_DONE)
+			break;
+		if (st->op == OP_RETURN && st->a != OFS_NULL)
+			return true;
+	}
+	return false;
+}
+
 static void CL_ParseCenterPrint(const char *msg)
 {
 	char *tmp;
+	qboolean consumed;
 	if (cl.qcvm.extfuncs.CSQC_Parse_CenterPrint)
 	{	//let the csqc do it.
 		PR_SwitchQCVM(&cl.qcvm);
@@ -4861,9 +4891,17 @@ static void CL_ParseCenterPrint(const char *msg)
 		tmp = PR_GetTempString();
 		q_strlcpy(tmp, msg, STRINGTEMP_LENGTH);
 		G_INT(OFS_PARM0) = PR_SetEngineString(tmp);
+		G_FLOAT(OFS_RETURN) = 0;
 		PR_ExecuteProgram(qcvm->extfuncs.CSQC_Parse_CenterPrint);
-		//qc calls cprint if it wants the legacy behaviour...
+		//like fte, false lets the engine show it and true consumes it.
+		//legacy dp/qss handlers are void and call cprint themselves, so
+		//one that never returns a value always consumes (fte keys this off
+		//the dp csprogs crc, which we refuse to load).
+		consumed = G_FLOAT(OFS_RETURN) ||
+			!CL_QCFunctionReturnsValue(qcvm, qcvm->extfuncs.CSQC_Parse_CenterPrint);
 		PR_SwitchQCVM(NULL);
+		if (!consumed)
+			SCR_CenterPrint(msg);
 	}
 	else
 		SCR_CenterPrint(msg);
