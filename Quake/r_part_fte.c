@@ -538,9 +538,6 @@ typedef struct
 static scenetris_t *cl_stris;
 static unsigned int cl_numstris;
 static unsigned int cl_maxstris;
-static vec3_t *cl_strisvertv;
-static vec2_t *cl_strisvertt;
-static vec4_t *cl_strisvertc;
 static unsigned int cl_numstrisvert;
 static unsigned int cl_maxstrisvert;
 static unsigned short *cl_strisidx;
@@ -548,12 +545,15 @@ static unsigned int cl_numstrisidx;
 #define PSCRIPT_VBO_RING 4
 typedef struct
 {
+	byte c[4];
+} strisrgba_t;
+typedef struct
+{
 	vec3_t xyz;
 	vec2_t st;
-	vec4_t rgba;
+	strisrgba_t rgba;
 } strisvert_t;
 static strisvert_t *cl_strispacked;
-static unsigned int cl_maxstrispacked;
 static unsigned short *cl_strisidxpacked;
 static unsigned int cl_maxstrisidxpacked;
 static scenetris_t *cl_strismerged;
@@ -8107,215 +8107,242 @@ int PScript_ParticleTrail (vec3_t startpos, vec3_t end, int type, float timeinte
 
 static vec3_t pright, pup;
 
+static FUNC_ALWAYSINLINE strisrgba_t PScript_PackRGBA(float r, float g, float b, float a)
+{
+	strisrgba_t out;
+	int ri = (int)(r * 255.0f + 0.5f);
+	int gi = (int)(g * 255.0f + 0.5f);
+	int bi = (int)(b * 255.0f + 0.5f);
+	int ai = (int)(a * 255.0f + 0.5f);
+	if (ri < 0) ri = 0; else if (ri > 255) ri = 255;
+	if (gi < 0) gi = 0; else if (gi > 255) gi = 255;
+	if (bi < 0) bi = 0; else if (bi > 255) bi = 255;
+	if (ai < 0) ai = 0; else if (ai > 255) ai = 255;
+	out.c[0] = (byte)ri;
+	out.c[1] = (byte)gi;
+	out.c[2] = (byte)bi;
+	out.c[3] = (byte)ai;
+	return out;
+}
+
+static FUNC_ALWAYSINLINE strisrgba_t PScript_PackParticleRGBA(const vec4_t rgba, int premul)
+{
+	if (premul)
+	{
+		float a = rgba[3];
+		if (a > 1.0f)
+			a = 1.0f;
+		return PScript_PackRGBA(rgba[0] * a, rgba[1] * a, rgba[2] * a, (premul == 2) ? 0.0f : a);
+	}
+	return PScript_PackRGBA(rgba[0], rgba[1], rgba[2], rgba[3]);
+}
+
+static void PScript_GrowStrisVerts(unsigned int need)
+{
+	unsigned int cap = cl_maxstrisvert ? cl_maxstrisvert : 256u;
+	while (cap < need)
+		cap *= 2u;
+	cl_maxstrisvert = cap;
+	cl_strispacked = Z_Realloc(cl_strispacked, sizeof(*cl_strispacked) * cl_maxstrisvert);
+}
+
+static void PScript_GrowStrisIdx(unsigned int need)
+{
+	unsigned int cap = cl_maxstrisidx ? cl_maxstrisidx : 384u;
+	while (cap < need)
+		cap *= 2u;
+	cl_maxstrisidx = cap;
+	cl_strisidx = Z_Realloc(cl_strisidx, sizeof(*cl_strisidx) * cl_maxstrisidx);
+}
+
 static void R_AddFanSparkParticle(scenetris_t *t, particle_t *p, plooks_t *type)
 {
 	vec3_t v, cr, o2;
 	float scale;
+	strisvert_t *dst;
+	strisrgba_t col;
+	unsigned short base;
 
-	if (cl_numstrisvert+3 > cl_maxstrisvert)
-	{
-		cl_maxstrisvert+=64*3;
-		cl_strisvertv = Z_Realloc(cl_strisvertv, sizeof(*cl_strisvertv)*cl_maxstrisvert);
-		cl_strisvertt = Z_Realloc(cl_strisvertt, sizeof(*cl_strisvertt)*cl_maxstrisvert);
-		cl_strisvertc = Z_Realloc(cl_strisvertc, sizeof(*cl_strisvertc)*cl_maxstrisvert);
-	}
+	if (cl_numstrisvert + 3 > cl_maxstrisvert)
+		PScript_GrowStrisVerts(cl_numstrisvert + 3);
+	dst = cl_strispacked + cl_numstrisvert;
 
 	scale = (p->org[0] - r_origin[0])*vpn[0] + (p->org[1] - r_origin[1])*vpn[1]
 		+ (p->org[2] - r_origin[2])*vpn[2];
 	scale = (scale*p->scale)*(type->invscalefactor) + p->scale * (type->scalefactor*250);
 	if (scale < 20)
-		scale = 0.05;
+		scale = 0.05f;
 	else
-		scale = 0.05 + scale * 0.0001;
+		scale = 0.05f + scale * 0.0001f;
 
-	if (type->premul)
-	{
-		vec4_t rgba;
-		float a = p->rgba[3];
-		if (a > 1)
-			a = 1;
-		rgba[0] = p->rgba[0] * a;
-		rgba[1] = p->rgba[1] * a;
-		rgba[2] = p->rgba[2] * a;
-		rgba[3] = (type->premul==2)?0:a;
-		Vector4Copy(rgba, cl_strisvertc[cl_numstrisvert+0]);
-		Vector4Copy(rgba, cl_strisvertc[cl_numstrisvert+1]);
-		Vector4Copy(rgba, cl_strisvertc[cl_numstrisvert+2]);
-	}
-	else
-	{
-		Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+0]);
-		Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+1]);
-		Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+2]);
-	}
+	col = PScript_PackParticleRGBA(p->rgba, type->premul);
+	dst[0].rgba = col;
+	dst[1].rgba = col;
+	dst[2].rgba = col;
 
-	Vector2Set(cl_strisvertt[cl_numstrisvert+0], p->s1, p->t1);
-	Vector2Set(cl_strisvertt[cl_numstrisvert+1], p->s1, p->t2);
-	Vector2Set(cl_strisvertt[cl_numstrisvert+2], p->s2, p->t1);
-
+	Vector2Set(dst[0].st, p->s1, p->t1);
+	Vector2Set(dst[1].st, p->s1, p->t2);
+	Vector2Set(dst[2].st, p->s2, p->t1);
 
 	VectorMA(p->org, -scale, p->vel, o2);
 	VectorSubtract(r_refdef.vieworg, o2, v);
 	CrossProduct(v, p->vel, cr);
 	VectorNormalize(cr);
 
-	VectorCopy(p->org, cl_strisvertv[cl_numstrisvert+0]);
-	VectorMA(o2, -p->scale, cr, cl_strisvertv[cl_numstrisvert+1]);
-	VectorMA(o2, p->scale, cr, cl_strisvertv[cl_numstrisvert+2]);
+	VectorCopy(p->org, dst[0].xyz);
+	VectorMA(o2, -p->scale, cr, dst[1].xyz);
+	VectorMA(o2, p->scale, cr, dst[2].xyz);
 
-	if (cl_numstrisidx+3 > cl_maxstrisidx)
-	{
-		cl_maxstrisidx += 64*3;
-		cl_strisidx = Z_Realloc(cl_strisidx, sizeof(*cl_strisidx)*cl_maxstrisidx);
-	}
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 0;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 1;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 2;
+	if (cl_numstrisidx + 3 > cl_maxstrisidx)
+		PScript_GrowStrisIdx(cl_numstrisidx + 3);
+	base = (unsigned short)(cl_numstrisvert - t->firstvert);
+	cl_strisidx[cl_numstrisidx++] = base + 0;
+	cl_strisidx[cl_numstrisidx++] = base + 1;
+	cl_strisidx[cl_numstrisidx++] = base + 2;
 
 	cl_numstrisvert += 3;
-
 	t->numvert += 3;
 	t->numidx += 3;
-
 }
 
-//static void R_AddLineSparkParticle(int count, particle_t **plist, plooks_t *type)
-static void R_AddLineSparkParticle(scenetris_t *t, particle_t *p, plooks_t *type)
+static FUNC_ALWAYSINLINE void R_AddLineSparkParticle(scenetris_t *t, particle_t *p, plooks_t *type)
 {
-	if (cl_numstrisvert+2 > cl_maxstrisvert)
-	{
-		cl_maxstrisvert+=64*2;
-		cl_strisvertv = Z_Realloc(cl_strisvertv, sizeof(*cl_strisvertv)*cl_maxstrisvert);
-		cl_strisvertt = Z_Realloc(cl_strisvertt, sizeof(*cl_strisvertt)*cl_maxstrisvert);
-		cl_strisvertc = Z_Realloc(cl_strisvertc, sizeof(*cl_strisvertc)*cl_maxstrisvert);
-	}
+	strisvert_t *dst;
+	unsigned short base;
+
+	if (cl_numstrisvert + 2 > cl_maxstrisvert)
+		PScript_GrowStrisVerts(cl_numstrisvert + 2);
+	dst = cl_strispacked + cl_numstrisvert;
 
 	if (type->premul)
 	{
 		float a = p->rgba[3];
-		if (a > 1)
-			a = 1;
-		VectorScale(p->rgba, a, cl_strisvertc[cl_numstrisvert+0]);
-		cl_strisvertc[cl_numstrisvert+0][3] = (type->premul==2)?0:a;
-		Vector4Clear(cl_strisvertc[cl_numstrisvert+1]);
+		strisrgba_t zero = {{0, 0, 0, 0}};
+		if (a > 1.0f)
+			a = 1.0f;
+		dst[0].rgba = PScript_PackRGBA(p->rgba[0] * a, p->rgba[1] * a, p->rgba[2] * a, (type->premul == 2) ? 0.0f : a);
+		dst[1].rgba = zero;
 	}
 	else
 	{
-		Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+0]);
-		VectorCopy(p->rgba, cl_strisvertc[cl_numstrisvert+1]);
-		cl_strisvertc[cl_numstrisvert+1][3] = 0;
+		strisrgba_t col = PScript_PackRGBA(p->rgba[0], p->rgba[1], p->rgba[2], p->rgba[3]);
+		dst[0].rgba = col;
+		col.c[3] = 0;
+		dst[1].rgba = col;
 	}
-	Vector2Set(cl_strisvertt[cl_numstrisvert+0], p->s1, p->t1);
-	Vector2Set(cl_strisvertt[cl_numstrisvert+1], p->s2, p->t2);
+	Vector2Set(dst[0].st, p->s1, p->t1);
+	Vector2Set(dst[1].st, p->s2, p->t2);
 
-	VectorCopy(p->org, cl_strisvertv[cl_numstrisvert+0]);
-	VectorMA(p->org, -1.0/10, p->vel, cl_strisvertv[cl_numstrisvert+1]);
-	
-	if (cl_numstrisidx+2 > cl_maxstrisidx)
-	{
-		cl_maxstrisidx += 64*2;
-		cl_strisidx = Z_Realloc(cl_strisidx, sizeof(*cl_strisidx)*cl_maxstrisidx);
-	}
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 0;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 1;
+	VectorCopy(p->org, dst[0].xyz);
+	VectorMA(p->org, -0.1f, p->vel, dst[1].xyz);
+
+	if (cl_numstrisidx + 2 > cl_maxstrisidx)
+		PScript_GrowStrisIdx(cl_numstrisidx + 2);
+	base = (unsigned short)(cl_numstrisvert - t->firstvert);
+	cl_strisidx[cl_numstrisidx++] = base + 0;
+	cl_strisidx[cl_numstrisidx++] = base + 1;
 
 	cl_numstrisvert += 2;
-
 	t->numvert += 2;
 	t->numidx += 2;
 }
 
-static void R_AddTSparkParticle(scenetris_t *t, particle_t *p, plooks_t *type)
+static FUNC_ALWAYSINLINE void R_AddTSparkParticle(scenetris_t *t, particle_t *p, plooks_t *type)
 {
-	vec3_t v, cr, o2;
-//	float scale;
+	strisvert_t *dst;
+	strisrgba_t col;
+	unsigned short base;
+	unsigned short *idx;
+	float vx = p->vel[0], vy = p->vel[1], vz = p->vel[2];
+	float len2 = vx * vx + vy * vy + vz * vz;
+	float mx = 0.0f, my = 0.0f, mz = 0.0f, length = 0.0f;
+	float halfscale = p->scale * 0.5f;
+	float o2x, o2y, o2z, dx, dy, dz, crx, cry, crz, crlen2, inv;
 
-	if (cl_numstrisvert+4 > cl_maxstrisvert)
-	{
-		cl_maxstrisvert+=64*4;
-		cl_strisvertv = Z_Realloc(cl_strisvertv, sizeof(*cl_strisvertv)*cl_maxstrisvert);
-		cl_strisvertt = Z_Realloc(cl_strisvertt, sizeof(*cl_strisvertt)*cl_maxstrisvert);
-		cl_strisvertc = Z_Realloc(cl_strisvertc, sizeof(*cl_strisvertc)*cl_maxstrisvert);
-	}
+	if (cl_numstrisvert + 4 > cl_maxstrisvert)
+		PScript_GrowStrisVerts(cl_numstrisvert + 4);
+	dst = cl_strispacked + cl_numstrisvert;
 
-	if (type->premul)
+	col = PScript_PackParticleRGBA(p->rgba, type->premul);
+	dst[0].rgba = col;
+	dst[1].rgba = col;
+	dst[2].rgba = col;
+	dst[3].rgba = col;
+
+	dst[0].st[0] = p->s1; dst[0].st[1] = p->t1;
+	dst[1].st[0] = p->s1; dst[1].st[1] = p->t2;
+	dst[2].st[0] = p->s2; dst[2].st[1] = p->t2;
+	dst[3].st[0] = p->s2; dst[3].st[1] = p->t1;
+
+	if (len2 > 0.0f)
 	{
-		vec4_t rgba;
-		float a = p->rgba[3];
-		if (a > 1)
-			a = 1;
-		rgba[0] = p->rgba[0] * a;
-		rgba[1] = p->rgba[1] * a;
-		rgba[2] = p->rgba[2] * a;
-		rgba[3] = (type->premul==2)?0:a;
-		Vector4Copy(rgba, cl_strisvertc[cl_numstrisvert+0]);
-		Vector4Copy(rgba, cl_strisvertc[cl_numstrisvert+1]);
-		Vector4Copy(rgba, cl_strisvertc[cl_numstrisvert+2]);
-		Vector4Copy(rgba, cl_strisvertc[cl_numstrisvert+3]);
+		length = sqrtf(len2);
+		inv = 1.0f / length;
+		mx = vx * inv;
+		my = vy * inv;
+		mz = vz * inv;
 	}
+	if (type->stretch < 0.0f)
+		length = -type->stretch;
+	else if (type->stretch)
+		length *= type->stretch;
 	else
 	{
-		Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+0]);
-		Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+1]);
-		Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+2]);
-		Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+3]);
+		Con_DPrintf("Warning: PT_TEXTUREDSPARK particle missing stretch value, using fallback 0.05\n");
+		length *= 0.05f;
 	}
+	if (length < halfscale * type->minstretch)
+		length = halfscale * type->minstretch;
 
-	Vector2Set(cl_strisvertt[cl_numstrisvert+0], p->s1, p->t1);
-	Vector2Set(cl_strisvertt[cl_numstrisvert+1], p->s1, p->t2);
-	Vector2Set(cl_strisvertt[cl_numstrisvert+2], p->s2, p->t2);
-	Vector2Set(cl_strisvertt[cl_numstrisvert+3], p->s2, p->t1);
-
+	o2x = p->org[0] - length * mx;
+	o2y = p->org[1] - length * my;
+	o2z = p->org[2] - length * mz;
+	dx = r_refdef.vieworg[0] - o2x;
+	dy = r_refdef.vieworg[1] - o2y;
+	dz = r_refdef.vieworg[2] - o2z;
+	crx = dy * vz - dz * vy;
+	cry = dz * vx - dx * vz;
+	crz = dx * vy - dy * vx;
+	crlen2 = crx * crx + cry * cry + crz * crz;
+	if (crlen2 > 0.0f)
 	{
-		vec3_t movedir;
-		float halfscale = p->scale*0.5;
-		float length = VectorNormalize2(p->vel, movedir);
-		if (type->stretch < 0)
-			length = -type->stretch;	//fixed lengths
-		else if (type->stretch)
-			length *= type->stretch;	//velocity multiplier
-		else
-		{
-			Con_DPrintf("Warning: PT_TEXTUREDSPARK particle missing stretch value, using fallback 0.05\n"); // woods
-			length *= 0.05;				//fallback
-		}
-
-		if (length < halfscale * type->minstretch)
-			length = halfscale * type->minstretch;
-
-		VectorMA(p->org, -length, movedir, o2);
-		VectorSubtract(r_refdef.vieworg, o2, v);
-		CrossProduct(v, p->vel, cr);
-		VectorNormalize(cr);
-		VectorMA(o2, -p->scale/2, cr, cl_strisvertv[cl_numstrisvert+0]);
-		VectorMA(o2, p->scale/2, cr, cl_strisvertv[cl_numstrisvert+1]);
-
-		VectorMA(p->org, length, movedir, o2);
+		inv = halfscale / sqrtf(crlen2);
+		crx *= inv; cry *= inv; crz *= inv;
 	}
+	dst[0].xyz[0] = o2x - crx; dst[0].xyz[1] = o2y - cry; dst[0].xyz[2] = o2z - crz;
+	dst[1].xyz[0] = o2x + crx; dst[1].xyz[1] = o2y + cry; dst[1].xyz[2] = o2z + crz;
 
-	VectorSubtract(r_refdef.vieworg, o2, v);
-	CrossProduct(v, p->vel, cr);
-	VectorNormalize(cr);
-
-	VectorMA(o2, p->scale*0.5, cr, cl_strisvertv[cl_numstrisvert+2]);
-	VectorMA(o2, -p->scale*0.5, cr, cl_strisvertv[cl_numstrisvert+3]);
-
-
-
-	if (cl_numstrisidx+6 > cl_maxstrisidx)
+	o2x = p->org[0] + length * mx;
+	o2y = p->org[1] + length * my;
+	o2z = p->org[2] + length * mz;
+	dx = r_refdef.vieworg[0] - o2x;
+	dy = r_refdef.vieworg[1] - o2y;
+	dz = r_refdef.vieworg[2] - o2z;
+	crx = dy * vz - dz * vy;
+	cry = dz * vx - dx * vz;
+	crz = dx * vy - dy * vx;
+	crlen2 = crx * crx + cry * cry + crz * crz;
+	if (crlen2 > 0.0f)
 	{
-		cl_maxstrisidx += 64*6;
-		cl_strisidx = Z_Realloc(cl_strisidx, sizeof(*cl_strisidx)*cl_maxstrisidx);
+		inv = halfscale / sqrtf(crlen2);
+		crx *= inv; cry *= inv; crz *= inv;
 	}
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 0;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 1;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 2;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 0;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 2;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 3;
+	dst[2].xyz[0] = o2x + crx; dst[2].xyz[1] = o2y + cry; dst[2].xyz[2] = o2z + crz;
+	dst[3].xyz[0] = o2x - crx; dst[3].xyz[1] = o2y - cry; dst[3].xyz[2] = o2z - crz;
+
+	if (cl_numstrisidx + 6 > cl_maxstrisidx)
+		PScript_GrowStrisIdx(cl_numstrisidx + 6);
+	base = (unsigned short)(cl_numstrisvert - t->firstvert);
+	idx = cl_strisidx + cl_numstrisidx;
+	idx[0] = base;
+	idx[1] = (unsigned short)(base + 1);
+	idx[2] = (unsigned short)(base + 2);
+	idx[3] = base;
+	idx[4] = (unsigned short)(base + 2);
+	idx[5] = (unsigned short)(base + 3);
+	cl_numstrisidx += 6;
 
 	cl_numstrisvert += 4;
-
 	t->numvert += 4;
 	t->numidx += 6;
 }
@@ -8328,134 +8355,122 @@ static void R_DrawParticleBeam(scenetris_t *t, beamseg_t *b, plooks_t *type)
 	particle_t *p;
 	particle_t *q;
 	float ts;
+	strisvert_t *dst;
+	strisrgba_t qcol, pcol;
+	unsigned short base;
 
 	c = b->next;
-
 	q = c->p;
 	if (!q)
 		return;
 	p = b->p;
 
-	if (cl_numstrisvert+4 > cl_maxstrisvert)
-	{
-		cl_maxstrisvert+=64*4;
-		cl_strisvertv = Z_Realloc(cl_strisvertv, sizeof(*cl_strisvertv)*cl_maxstrisvert);
-		cl_strisvertt = Z_Realloc(cl_strisvertt, sizeof(*cl_strisvertt)*cl_maxstrisvert);
-		cl_strisvertc = Z_Realloc(cl_strisvertc, sizeof(*cl_strisvertc)*cl_maxstrisvert);
-	}
-
-//		q->rgba[3] = 1;
-//		p->rgba[3] = 1;
+	if (cl_numstrisvert + 4 > cl_maxstrisvert)
+		PScript_GrowStrisVerts(cl_numstrisvert + 4);
+	dst = cl_strispacked + cl_numstrisvert;
 
 	VectorSubtract(r_refdef.vieworg, q->org, v);
 	VectorNormalize(v);
 	CrossProduct(c->dir, v, cr);
 	VectorNormalize(cr);
 	ts = c->texture_s*q->angle + particletime*q->rotationspeed;
-	Vector4Copy(q->rgba, cl_strisvertc[cl_numstrisvert+0]);
-	Vector4Copy(q->rgba, cl_strisvertc[cl_numstrisvert+1]);
-	Vector2Set(cl_strisvertt[cl_numstrisvert+0], ts, p->t1);
-	Vector2Set(cl_strisvertt[cl_numstrisvert+1], ts, p->t2);
-	VectorMA(q->org, -q->scale, cr, cl_strisvertv[cl_numstrisvert+0]);
-	VectorMA(q->org, q->scale, cr, cl_strisvertv[cl_numstrisvert+1]);
+	qcol = PScript_PackRGBA(q->rgba[0], q->rgba[1], q->rgba[2], q->rgba[3]);
+	dst[0].rgba = qcol;
+	dst[1].rgba = qcol;
+	Vector2Set(dst[0].st, ts, p->t1);
+	Vector2Set(dst[1].st, ts, p->t2);
+	VectorMA(q->org, -q->scale, cr, dst[0].xyz);
+	VectorMA(q->org, q->scale, cr, dst[1].xyz);
 
 	VectorSubtract(r_refdef.vieworg, p->org, v);
 	VectorNormalize(v);
-	CrossProduct(b->dir, v, cr); // replace with old p->dir?
+	CrossProduct(b->dir, v, cr);
 	VectorNormalize(cr);
 	ts = b->texture_s*p->angle + particletime*p->rotationspeed;
-	Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+2]);
-	Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+3]);
-	Vector2Set(cl_strisvertt[cl_numstrisvert+2], ts, p->t2);
-	Vector2Set(cl_strisvertt[cl_numstrisvert+3], ts, p->t1);
-	VectorMA(p->org, p->scale, cr, cl_strisvertv[cl_numstrisvert+2]);
-	VectorMA(p->org, -p->scale, cr, cl_strisvertv[cl_numstrisvert+3]);
+	pcol = PScript_PackRGBA(p->rgba[0], p->rgba[1], p->rgba[2], p->rgba[3]);
+	dst[2].rgba = pcol;
+	dst[3].rgba = pcol;
+	Vector2Set(dst[2].st, ts, p->t2);
+	Vector2Set(dst[3].st, ts, p->t1);
+	VectorMA(p->org, p->scale, cr, dst[2].xyz);
+	VectorMA(p->org, -p->scale, cr, dst[3].xyz);
 
 	t->numvert += 4;
 
-	if (cl_numstrisidx+6 > cl_maxstrisidx)
-	{
-		cl_maxstrisidx += 64*6;
-		cl_strisidx = Z_Realloc(cl_strisidx, sizeof(*cl_strisidx)*cl_maxstrisidx);
-	}
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 0;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 1;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 2;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 0;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 2;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 3;
+	if (cl_numstrisidx + 6 > cl_maxstrisidx)
+		PScript_GrowStrisIdx(cl_numstrisidx + 6);
+	base = (unsigned short)(cl_numstrisvert - t->firstvert);
+	cl_strisidx[cl_numstrisidx++] = base + 0;
+	cl_strisidx[cl_numstrisidx++] = base + 1;
+	cl_strisidx[cl_numstrisidx++] = base + 2;
+	cl_strisidx[cl_numstrisidx++] = base + 0;
+	cl_strisidx[cl_numstrisidx++] = base + 2;
+	cl_strisidx[cl_numstrisidx++] = base + 3;
 	cl_numstrisvert += 4;
 	t->numidx += 4;
 }
 
 static void R_AddClippedDecal(scenetris_t *t, clippeddecal_t *d, plooks_t *type)
 {
-	if (cl_numstrisvert+4 > cl_maxstrisvert)
-	{
-		cl_maxstrisvert+=64*4;
-		cl_strisvertv = Z_Realloc(cl_strisvertv, sizeof(*cl_strisvertv)*cl_maxstrisvert);
-		cl_strisvertt = Z_Realloc(cl_strisvertt, sizeof(*cl_strisvertt)*cl_maxstrisvert);
-		cl_strisvertc = Z_Realloc(cl_strisvertc, sizeof(*cl_strisvertc)*cl_maxstrisvert);
-	}
+	strisvert_t *dst;
+	unsigned short base;
+
+	if (cl_numstrisvert + 4 > cl_maxstrisvert)
+		PScript_GrowStrisVerts(cl_numstrisvert + 4);
+	dst = cl_strispacked + cl_numstrisvert;
 
 	if (d->entity > 0)
 	{
 		entity_t *le = CL_EntityNum(d->entity);
 		if (le->angles[0] || le->angles[1] || le->angles[2])
-		{	//FIXME: deal with rotated entities.
+		{
 			d->die = -1;
 			return;
 		}
-		VectorAdd(d->vertex[0], le->origin, cl_strisvertv[cl_numstrisvert+0]);
-		VectorAdd(d->vertex[1], le->origin, cl_strisvertv[cl_numstrisvert+1]);
-		VectorAdd(d->vertex[2], le->origin, cl_strisvertv[cl_numstrisvert+2]);
+		VectorAdd(d->vertex[0], le->origin, dst[0].xyz);
+		VectorAdd(d->vertex[1], le->origin, dst[1].xyz);
+		VectorAdd(d->vertex[2], le->origin, dst[2].xyz);
 	}
 	else
 	{
-		VectorCopy(d->vertex[0], cl_strisvertv[cl_numstrisvert+0]);
-		VectorCopy(d->vertex[1], cl_strisvertv[cl_numstrisvert+1]);
-		VectorCopy(d->vertex[2], cl_strisvertv[cl_numstrisvert+2]);
+		VectorCopy(d->vertex[0], dst[0].xyz);
+		VectorCopy(d->vertex[1], dst[1].xyz);
+		VectorCopy(d->vertex[2], dst[2].xyz);
 	}
 
 	if (type->premul)
 	{
-		vec4_t rgba;
 		float a = d->rgba[3];
-		if (a > 1)
-			a = 1;
-		rgba[0] = d->rgba[0] * a;
-		rgba[1] = d->rgba[1] * a;
-		rgba[2] = d->rgba[2] * a;
-		rgba[3] = (type->premul==2)?0:a;
-		Vector4Scale(rgba, d->valpha[0], cl_strisvertc[cl_numstrisvert+0]);
-		Vector4Scale(rgba, d->valpha[1], cl_strisvertc[cl_numstrisvert+1]);
-		Vector4Scale(rgba, d->valpha[2], cl_strisvertc[cl_numstrisvert+2]);
+		float r, g, b, pa;
+		if (a > 1.0f)
+			a = 1.0f;
+		r = d->rgba[0] * a;
+		g = d->rgba[1] * a;
+		b = d->rgba[2] * a;
+		pa = (type->premul==2) ? 0.0f : a;
+		dst[0].rgba = PScript_PackRGBA(r * d->valpha[0], g * d->valpha[0], b * d->valpha[0], pa * d->valpha[0]);
+		dst[1].rgba = PScript_PackRGBA(r * d->valpha[1], g * d->valpha[1], b * d->valpha[1], pa * d->valpha[1]);
+		dst[2].rgba = PScript_PackRGBA(r * d->valpha[2], g * d->valpha[2], b * d->valpha[2], pa * d->valpha[2]);
 	}
 	else
 	{
-		Vector4Copy(d->rgba, cl_strisvertc[cl_numstrisvert+0]);
-		cl_strisvertc[cl_numstrisvert+0][3] *= d->valpha[0];
-		Vector4Copy(d->rgba, cl_strisvertc[cl_numstrisvert+1]);
-		cl_strisvertc[cl_numstrisvert+1][3] *= d->valpha[1];
-		Vector4Copy(d->rgba, cl_strisvertc[cl_numstrisvert+2]);
-		cl_strisvertc[cl_numstrisvert+2][3] *= d->valpha[2];
+		dst[0].rgba = PScript_PackRGBA(d->rgba[0], d->rgba[1], d->rgba[2], d->rgba[3] * d->valpha[0]);
+		dst[1].rgba = PScript_PackRGBA(d->rgba[0], d->rgba[1], d->rgba[2], d->rgba[3] * d->valpha[1]);
+		dst[2].rgba = PScript_PackRGBA(d->rgba[0], d->rgba[1], d->rgba[2], d->rgba[3] * d->valpha[2]);
 	}
 
-	Vector2Copy(d->texcoords[0], cl_strisvertt[cl_numstrisvert+0]);
-	Vector2Copy(d->texcoords[1], cl_strisvertt[cl_numstrisvert+1]);
-	Vector2Copy(d->texcoords[2], cl_strisvertt[cl_numstrisvert+2]);
+	Vector2Copy(d->texcoords[0], dst[0].st);
+	Vector2Copy(d->texcoords[1], dst[1].st);
+	Vector2Copy(d->texcoords[2], dst[2].st);
 
-	if (cl_numstrisidx+3 > cl_maxstrisidx)
-	{
-		cl_maxstrisidx += 64*3;
-		cl_strisidx = Z_Realloc(cl_strisidx, sizeof(*cl_strisidx)*cl_maxstrisidx);
-	}
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 0;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 1;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 2;
+	if (cl_numstrisidx + 3 > cl_maxstrisidx)
+		PScript_GrowStrisIdx(cl_numstrisidx + 3);
+	base = (unsigned short)(cl_numstrisvert - t->firstvert);
+	cl_strisidx[cl_numstrisidx++] = base + 0;
+	cl_strisidx[cl_numstrisidx++] = base + 1;
+	cl_strisidx[cl_numstrisidx++] = base + 2;
 
 	cl_numstrisvert += 3;
-
 	t->numvert += 3;
 	t->numidx += 3;
 }
@@ -8464,188 +8479,152 @@ static void R_AddUnclippedDecal(scenetris_t *t, particle_t *p, plooks_t *type)
 {
 	float x, y;
 	vec3_t sdir, tdir;
+	strisvert_t *dst;
+	strisrgba_t col;
+	unsigned short base;
 
-	if (cl_numstrisvert+4 > cl_maxstrisvert)
-	{
-		cl_maxstrisvert+=64*4;
-		cl_strisvertv = Z_Realloc(cl_strisvertv, sizeof(*cl_strisvertv)*cl_maxstrisvert);
-		cl_strisvertt = Z_Realloc(cl_strisvertt, sizeof(*cl_strisvertt)*cl_maxstrisvert);
-		cl_strisvertc = Z_Realloc(cl_strisvertc, sizeof(*cl_strisvertc)*cl_maxstrisvert);
-	}
+	if (cl_numstrisvert + 4 > cl_maxstrisvert)
+		PScript_GrowStrisVerts(cl_numstrisvert + 4);
+	dst = cl_strispacked + cl_numstrisvert;
 
-	if (type->premul)
-	{
-		vec4_t rgba;
-		float a = p->rgba[3];
-		if (a > 1)
-			a = 1;
-		rgba[0] = p->rgba[0] * a;
-		rgba[1] = p->rgba[1] * a;
-		rgba[2] = p->rgba[2] * a;
-		rgba[3] = (type->premul==2)?0:a;
-		Vector4Copy(rgba, cl_strisvertc[cl_numstrisvert+0]);
-		Vector4Copy(rgba, cl_strisvertc[cl_numstrisvert+1]);
-		Vector4Copy(rgba, cl_strisvertc[cl_numstrisvert+2]);
-		Vector4Copy(rgba, cl_strisvertc[cl_numstrisvert+3]);
-	}
-	else
-	{
-		Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+0]);
-		Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+1]);
-		Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+2]);
-		Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+3]);
-	}
+	col = PScript_PackParticleRGBA(p->rgba, type->premul);
+	dst[0].rgba = col;
+	dst[1].rgba = col;
+	dst[2].rgba = col;
+	dst[3].rgba = col;
 
-	Vector2Set(cl_strisvertt[cl_numstrisvert+0], p->s1, p->t1);
-	Vector2Set(cl_strisvertt[cl_numstrisvert+1], p->s1, p->t2);
-	Vector2Set(cl_strisvertt[cl_numstrisvert+2], p->s2, p->t2);
-	Vector2Set(cl_strisvertt[cl_numstrisvert+3], p->s2, p->t1);
+	Vector2Set(dst[0].st, p->s1, p->t1);
+	Vector2Set(dst[1].st, p->s1, p->t2);
+	Vector2Set(dst[2].st, p->s2, p->t2);
+	Vector2Set(dst[3].st, p->s2, p->t1);
 
-//	if (p->vel[1] == 1)
-	{
-		VectorSet(sdir, 1, 0, 0);
-		VectorSet(tdir, 0, 1, 0);
-	}
+	VectorSet(sdir, 1, 0, 0);
+	VectorSet(tdir, 0, 1, 0);
 
 	if (p->angle)
 	{
-		x = sin(p->angle)*p->scale;
-		y = cos(p->angle)*p->scale;
+		int aidx = (int)(p->angle * (float)(128.0 / M_PI));
+		x = psintable[aidx & 255] * p->scale;
+		y = psintable[(aidx + 64) & 255] * p->scale;
 
-		cl_strisvertv[cl_numstrisvert+0][0] = p->org[0] - x*sdir[0] - y*tdir[0];
-		cl_strisvertv[cl_numstrisvert+0][1] = p->org[1] - x*sdir[1] - y*tdir[1];
-		cl_strisvertv[cl_numstrisvert+0][2] = p->org[2] - x*sdir[2] - y*tdir[2];
-		cl_strisvertv[cl_numstrisvert+1][0] = p->org[0] - y*sdir[0] + x*tdir[0];
-		cl_strisvertv[cl_numstrisvert+1][1] = p->org[1] - y*sdir[1] + x*tdir[1];
-		cl_strisvertv[cl_numstrisvert+1][2] = p->org[2] - y*sdir[2] + x*tdir[2];
-		cl_strisvertv[cl_numstrisvert+2][0] = p->org[0] + x*sdir[0] + y*tdir[0];
-		cl_strisvertv[cl_numstrisvert+2][1] = p->org[1] + x*sdir[1] + y*tdir[1];
-		cl_strisvertv[cl_numstrisvert+2][2] = p->org[2] + x*sdir[2] + y*tdir[2];
-		cl_strisvertv[cl_numstrisvert+3][0] = p->org[0] + y*sdir[0] - x*tdir[0];
-		cl_strisvertv[cl_numstrisvert+3][1] = p->org[1] + y*sdir[1] - x*tdir[1];
-		cl_strisvertv[cl_numstrisvert+3][2] = p->org[2] + y*sdir[2] - x*tdir[2];
+		dst[0].xyz[0] = p->org[0] - x*sdir[0] - y*tdir[0];
+		dst[0].xyz[1] = p->org[1] - x*sdir[1] - y*tdir[1];
+		dst[0].xyz[2] = p->org[2] - x*sdir[2] - y*tdir[2];
+		dst[1].xyz[0] = p->org[0] - y*sdir[0] + x*tdir[0];
+		dst[1].xyz[1] = p->org[1] - y*sdir[1] + x*tdir[1];
+		dst[1].xyz[2] = p->org[2] - y*sdir[2] + x*tdir[2];
+		dst[2].xyz[0] = p->org[0] + x*sdir[0] + y*tdir[0];
+		dst[2].xyz[1] = p->org[1] + x*sdir[1] + y*tdir[1];
+		dst[2].xyz[2] = p->org[2] + x*sdir[2] + y*tdir[2];
+		dst[3].xyz[0] = p->org[0] + y*sdir[0] - x*tdir[0];
+		dst[3].xyz[1] = p->org[1] + y*sdir[1] - x*tdir[1];
+		dst[3].xyz[2] = p->org[2] + y*sdir[2] - x*tdir[2];
 	}
 	else
 	{
-		VectorMA(p->org, -p->scale, tdir, cl_strisvertv[cl_numstrisvert+0]);
-		VectorMA(p->org, -p->scale, sdir, cl_strisvertv[cl_numstrisvert+1]);
-		VectorMA(p->org, p->scale, tdir, cl_strisvertv[cl_numstrisvert+2]);
-		VectorMA(p->org, p->scale, sdir, cl_strisvertv[cl_numstrisvert+3]);
+		VectorMA(p->org, -p->scale, tdir, dst[0].xyz);
+		VectorMA(p->org, -p->scale, sdir, dst[1].xyz);
+		VectorMA(p->org, p->scale, tdir, dst[2].xyz);
+		VectorMA(p->org, p->scale, sdir, dst[3].xyz);
 	}
 
-	if (cl_numstrisidx+6 > cl_maxstrisidx)
-	{
-		cl_maxstrisidx += 64*6;
-		cl_strisidx = Z_Realloc(cl_strisidx, sizeof(*cl_strisidx)*cl_maxstrisidx);
-	}
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 0;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 1;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 2;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 0;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 2;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 3;
+	if (cl_numstrisidx + 6 > cl_maxstrisidx)
+		PScript_GrowStrisIdx(cl_numstrisidx + 6);
+	base = (unsigned short)(cl_numstrisvert - t->firstvert);
+	cl_strisidx[cl_numstrisidx++] = base + 0;
+	cl_strisidx[cl_numstrisidx++] = base + 1;
+	cl_strisidx[cl_numstrisidx++] = base + 2;
+	cl_strisidx[cl_numstrisidx++] = base + 0;
+	cl_strisidx[cl_numstrisidx++] = base + 2;
+	cl_strisidx[cl_numstrisidx++] = base + 3;
 
 	cl_numstrisvert += 4;
-
 	t->numvert += 4;
 	t->numidx += 6;
 }
 
-static void R_AddTexturedParticle(scenetris_t *t, particle_t *p, plooks_t *type)
+static FUNC_ALWAYSINLINE void R_EmitTexturedQuad(scenetris_t *t, const particle_t *p, const plooks_t *type, float scale)
 {
-	float scale, x, y;
+	strisvert_t *dst;
+	strisrgba_t col;
+	unsigned short base;
+	unsigned short *idx;
 
-	if (cl_numstrisvert+4 > cl_maxstrisvert)
+	if (cl_numstrisvert + 4 > cl_maxstrisvert)
+		PScript_GrowStrisVerts(cl_numstrisvert + 4);
+	dst = cl_strispacked + cl_numstrisvert;
+
+	col = PScript_PackParticleRGBA(p->rgba, type->premul);
+	dst[0].rgba = col;
+	dst[1].rgba = col;
+	dst[2].rgba = col;
+	dst[3].rgba = col;
+
+	dst[0].st[0] = p->s1; dst[0].st[1] = p->t1;
+	dst[1].st[0] = p->s1; dst[1].st[1] = p->t2;
+	dst[2].st[0] = p->s2; dst[2].st[1] = p->t2;
+	dst[3].st[0] = p->s2; dst[3].st[1] = p->t1;
+
+	if (p->angle)
 	{
-		cl_maxstrisvert+=64*4;
-		cl_strisvertv = Z_Realloc(cl_strisvertv, sizeof(*cl_strisvertv)*cl_maxstrisvert);
-		cl_strisvertt = Z_Realloc(cl_strisvertt, sizeof(*cl_strisvertt)*cl_maxstrisvert);
-		cl_strisvertc = Z_Realloc(cl_strisvertc, sizeof(*cl_strisvertc)*cl_maxstrisvert);
+		const float px = p->org[0], py = p->org[1], pz = p->org[2];
+		int aidx = (int)(p->angle * (float)(128.0 / M_PI));
+		float x = psintable[aidx & 255] * scale;
+		float y = psintable[(aidx + 64) & 255] * scale;
+		float rx = x * pright[0], ry = x * pright[1], rz = x * pright[2];
+		float ux = y * pup[0],    uy = y * pup[1],    uz = y * pup[2];
+		dst[0].xyz[0] = px - rx - ux; dst[0].xyz[1] = py - ry - uy; dst[0].xyz[2] = pz - rz - uz;
+		dst[2].xyz[0] = px + rx + ux; dst[2].xyz[1] = py + ry + uy; dst[2].xyz[2] = pz + rz + uz;
+		rx = y * pright[0]; ry = y * pright[1]; rz = y * pright[2];
+		ux = x * pup[0];    uy = x * pup[1];    uz = x * pup[2];
+		dst[1].xyz[0] = px - rx + ux; dst[1].xyz[1] = py - ry + uy; dst[1].xyz[2] = pz - rz + uz;
+		dst[3].xyz[0] = px + rx - ux; dst[3].xyz[1] = py + ry - uy; dst[3].xyz[2] = pz + rz - uz;
+	}
+	else
+	{
+		const float px = p->org[0], py = p->org[1], pz = p->org[2];
+		const float ux = scale * pup[0],    uy = scale * pup[1],    uz = scale * pup[2];
+		const float rx = scale * pright[0], ry = scale * pright[1], rz = scale * pright[2];
+		dst[0].xyz[0] = px - ux; dst[0].xyz[1] = py - uy; dst[0].xyz[2] = pz - uz;
+		dst[1].xyz[0] = px - rx; dst[1].xyz[1] = py - ry; dst[1].xyz[2] = pz - rz;
+		dst[2].xyz[0] = px + ux; dst[2].xyz[1] = py + uy; dst[2].xyz[2] = pz + uz;
+		dst[3].xyz[0] = px + rx; dst[3].xyz[1] = py + ry; dst[3].xyz[2] = pz + rz;
 	}
 
+	if (cl_numstrisidx + 6 > cl_maxstrisidx)
+		PScript_GrowStrisIdx(cl_numstrisidx + 6);
+	base = (unsigned short)(cl_numstrisvert - t->firstvert);
+	idx = cl_strisidx + cl_numstrisidx;
+	idx[0] = base;
+	idx[1] = (unsigned short)(base + 1);
+	idx[2] = (unsigned short)(base + 2);
+	idx[3] = base;
+	idx[4] = (unsigned short)(base + 2);
+	idx[5] = (unsigned short)(base + 3);
+	cl_numstrisidx += 6;
+
+	cl_numstrisvert += 4;
+	t->numvert += 4;
+	t->numidx += 6;
+}
+
+static FUNC_ALWAYSINLINE void R_AddTexturedParticle(scenetris_t *t, particle_t *p, plooks_t *type)
+{
+	float scale;
+
 	if (type->scalefactor == 1)
-		scale = p->scale*0.25;
+		scale = p->scale * 0.25f;
 	else
 	{
 		scale = (p->org[0] - r_origin[0])*vpn[0] + (p->org[1] - r_origin[1])*vpn[1]
 			+ (p->org[2] - r_origin[2])*vpn[2];
-		scale = (scale*p->scale)*(type->invscalefactor) + p->scale * (type->scalefactor*250);
-		if (scale < 20)
-			scale = 0.25;
+		scale = (scale*p->scale)*(type->invscalefactor) + p->scale * (type->scalefactor*250.0f);
+		if (scale < 20.0f)
+			scale = 0.25f;
 		else
-			scale = 0.25 + scale * 0.001;
+			scale = 0.25f + scale * 0.001f;
 	}
-
-	if (type->premul)
-	{
-		vec4_t rgba;
-		float a = p->rgba[3];
-		if (a > 1)
-			a = 1;
-		rgba[0] = p->rgba[0] * a;
-		rgba[1] = p->rgba[1] * a;
-		rgba[2] = p->rgba[2] * a;
-		rgba[3] = (type->premul==2)?0:a;
-		Vector4Copy(rgba, cl_strisvertc[cl_numstrisvert+0]);
-		Vector4Copy(rgba, cl_strisvertc[cl_numstrisvert+1]);
-		Vector4Copy(rgba, cl_strisvertc[cl_numstrisvert+2]);
-		Vector4Copy(rgba, cl_strisvertc[cl_numstrisvert+3]);
-	}
-	else
-	{
-		Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+0]);
-		Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+1]);
-		Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+2]);
-		Vector4Copy(p->rgba, cl_strisvertc[cl_numstrisvert+3]);
-	}
-
-	Vector2Set(cl_strisvertt[cl_numstrisvert+0], p->s1, p->t1);
-	Vector2Set(cl_strisvertt[cl_numstrisvert+1], p->s1, p->t2);
-	Vector2Set(cl_strisvertt[cl_numstrisvert+2], p->s2, p->t2);
-	Vector2Set(cl_strisvertt[cl_numstrisvert+3], p->s2, p->t1);
-
-	if (p->angle)
-	{
-		x = sin(p->angle)*scale;
-		y = cos(p->angle)*scale;
-
-		cl_strisvertv[cl_numstrisvert+0][0] = p->org[0] - x*pright[0] - y*pup[0];
-		cl_strisvertv[cl_numstrisvert+0][1] = p->org[1] - x*pright[1] - y*pup[1];
-		cl_strisvertv[cl_numstrisvert+0][2] = p->org[2] - x*pright[2] - y*pup[2];
-		cl_strisvertv[cl_numstrisvert+1][0] = p->org[0] - y*pright[0] + x*pup[0];
-		cl_strisvertv[cl_numstrisvert+1][1] = p->org[1] - y*pright[1] + x*pup[1];
-		cl_strisvertv[cl_numstrisvert+1][2] = p->org[2] - y*pright[2] + x*pup[2];
-		cl_strisvertv[cl_numstrisvert+2][0] = p->org[0] + x*pright[0] + y*pup[0];
-		cl_strisvertv[cl_numstrisvert+2][1] = p->org[1] + x*pright[1] + y*pup[1];
-		cl_strisvertv[cl_numstrisvert+2][2] = p->org[2] + x*pright[2] + y*pup[2];
-		cl_strisvertv[cl_numstrisvert+3][0] = p->org[0] + y*pright[0] - x*pup[0];
-		cl_strisvertv[cl_numstrisvert+3][1] = p->org[1] + y*pright[1] - x*pup[1];
-		cl_strisvertv[cl_numstrisvert+3][2] = p->org[2] + y*pright[2] - x*pup[2];
-	}
-	else
-	{
-		VectorMA(p->org, -scale, pup, cl_strisvertv[cl_numstrisvert+0]);
-		VectorMA(p->org, -scale, pright, cl_strisvertv[cl_numstrisvert+1]);
-		VectorMA(p->org, scale, pup, cl_strisvertv[cl_numstrisvert+2]);
-		VectorMA(p->org, scale, pright, cl_strisvertv[cl_numstrisvert+3]);
-	}
-
-	if (cl_numstrisidx+6 > cl_maxstrisidx)
-	{
-		cl_maxstrisidx += 64*6;
-		cl_strisidx = Z_Realloc(cl_strisidx, sizeof(*cl_strisidx)*cl_maxstrisidx);
-	}
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 0;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 1;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 2;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 0;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 2;
-	cl_strisidx[cl_numstrisidx++] = (cl_numstrisvert - t->firstvert) + 3;
-
-	cl_numstrisvert += 4;
-
-	t->numvert += 4;
-	t->numidx += 6;
+	R_EmitTexturedQuad(t, p, type, scale);
 }
 
 static qboolean PScript_IsParticleDead(const particle_t *p)
@@ -9178,19 +9157,171 @@ static void PScript_DrawParticleTypes (float pframetime)
 			}
 		}
 
+		{
+		const qboolean demo_rewind = (cls.demoplayback && cls.demospeed < 0.f);
+		const qboolean has_vel = (type->flags & PT_VELOCITY) != 0;
+		const qboolean has_fric = (type->flags & PT_FRICTION) != 0;
+		const qboolean has_flurry = (type->flurry != 0.0f && doflurry);
+		const qboolean has_emit = (type->emit >= 0);
+		const qboolean has_clip = (type->cliptype >= 0 && r_bouncysparks.value != 0.0f);
+		const float ramp_scale = (type->die > 0.0f) ? ((float)type->rampindexes / type->die) : 0.0f;
+		const float rgb_step0 = pframetime * type->rgbchange[0];
+		const float rgb_step1 = pframetime * type->rgbchange[1];
+		const float rgb_step2 = pframetime * type->rgbchange[2];
+		const float alpha_step = pframetime * type->alphachange;
+		const float scale_step = pframetime * type->scaledelta;
+		const float rgb_bias = particletime + type->die - type->rgbchangetime;
+		const int ltype = type->looks.type;
+		plooks_t * const slooks = type->slooks;
+
 		grav = type->gravity*pframetime;
 		friction[0] = 1 - type->friction[0]*pframetime;
 		friction[1] = 1 - type->friction[1]*pframetime;
 		friction[2] = 1 - type->friction[2]*pframetime;
 
-		for (p=type->particles ; p ; p=p->next)
+		if (!demo_rewind && !has_emit && !has_clip && !has_flurry &&
+			type->emittime >= 0 && ltype == PT_NORMAL && tdraw)
+		{
+			const float vpn0 = vpn[0], vpn1 = vpn[1], vpn2 = vpn[2];
+			const qboolean sf1 = (slooks->scalefactor == 1.0f);
+			const float invsf = slooks->invscalefactor;
+			const float sf250 = slooks->scalefactor * 250.0f;
+			const float fric0 = friction[0], fric1 = friction[1], fric2 = friction[2];
+			const int rmode = type->rampmode;
+			const int rmax = type->rampindexes - 1;
+			const ramp_t * const ramps = type->ramp;
+			const float tdie_plus_pt = type->die + particletime;
+			const qboolean fast4 = (cull_frustum && nplanes == 4);
+			const float f0x = fast4 ? frustum[0].normal[0] : 0.0f, f0y = fast4 ? frustum[0].normal[1] : 0.0f, f0z = fast4 ? frustum[0].normal[2] : 0.0f, f0d = fast4 ? frustum[0].dist : 0.0f;
+			const float f1x = fast4 ? frustum[1].normal[0] : 0.0f, f1y = fast4 ? frustum[1].normal[1] : 0.0f, f1z = fast4 ? frustum[1].normal[2] : 0.0f, f1d = fast4 ? frustum[1].dist : 0.0f;
+			const float f2x = fast4 ? frustum[2].normal[0] : 0.0f, f2y = fast4 ? frustum[2].normal[1] : 0.0f, f2z = fast4 ? frustum[2].normal[2] : 0.0f, f2d = fast4 ? frustum[2].dist : 0.0f;
+			const float f3x = fast4 ? frustum[3].normal[0] : 0.0f, f3y = fast4 ? frustum[3].normal[1] : 0.0f, f3z = fast4 ? frustum[3].normal[2] : 0.0f, f3d = fast4 ? frustum[3].dist : 0.0f;
+
+			for (p = type->particles; p; p = p->next)
+			{
+				float viewdist, scale, radius, ox, oy, oz;
+				for ( ;; )
+				{
+					kill = p->next;
+					if (kill && kill->die < particletime)
+					{
+						p->next = kill->next;
+						kill->next = kill_list;
+						kill_list = kill;
+						if (!kill_first)
+							kill_first = kill;
+						continue;
+					}
+					break;
+				}
+				if (p->next)
+					Q_PREFETCH(p->next);
+				if (has_vel)
+				{
+					p->org[0] += p->vel[0] * pframetime;
+					p->org[1] += p->vel[1] * pframetime;
+					p->org[2] += p->vel[2] * pframetime;
+					p->vel[2] -= grav;
+					if (has_fric)
+					{
+						p->vel[0] *= fric0;
+						p->vel[1] *= fric1;
+						p->vel[2] *= fric2;
+					}
+				}
+				p->angle += p->rotationspeed * pframetime;
+				if (rmode == RAMP_NONE)
+				{
+					if (rgb_bias < p->die)
+					{
+						p->rgba[0] += rgb_step0;
+						p->rgba[1] += rgb_step1;
+						p->rgba[2] += rgb_step2;
+					}
+					p->rgba[3] += alpha_step;
+					p->scale += scale_step;
+				}
+				else if (rmode == RAMP_LERP)
+				{
+					float frac = (tdie_plus_pt - p->die) * ramp_scale;
+					int s1 = (int)frac;
+					int s2 = s1 + 1;
+					if (s1 > rmax) s1 = rmax;
+					if (s2 > rmax) s2 = rmax;
+					frac -= (float)s1;
+					p->rgba[0] = ramps[s1].rgb[0] + frac * (ramps[s2].rgb[0] - ramps[s1].rgb[0]);
+					p->rgba[1] = ramps[s1].rgb[1] + frac * (ramps[s2].rgb[1] - ramps[s1].rgb[1]);
+					p->rgba[2] = ramps[s1].rgb[2] + frac * (ramps[s2].rgb[2] - ramps[s1].rgb[2]);
+					p->rgba[3] = ramps[s1].alpha + frac * (ramps[s2].alpha - ramps[s1].alpha);
+					p->scale   = ramps[s1].scale + frac * (ramps[s2].scale - ramps[s1].scale);
+				}
+				else if (rmode == RAMP_NEAREST)
+				{
+					int ri = (int)((tdie_plus_pt - p->die) * ramp_scale);
+					if (ri > rmax) ri = rmax;
+					VectorCopy(ramps[ri].rgb, p->rgba);
+					p->rgba[3] = ramps[ri].alpha;
+					p->scale = ramps[ri].scale;
+				}
+				else
+				{
+					int ri = (int)((tdie_plus_pt - p->die) * ramp_scale);
+					if (ri > rmax) ri = rmax;
+					VectorMA(p->rgba, pframetime, ramps[ri].rgb, p->rgba);
+					p->rgba[3] -= pframetime * ramps[ri].alpha;
+					p->scale += pframetime * ramps[ri].scale;
+				}
+
+				ox = p->org[0]; oy = p->org[1]; oz = p->org[2];
+				viewdist = ox * vpn0 + oy * vpn1 + oz * vpn2 - org_dot_vpn;
+				if (sf1)
+				{
+					scale = p->scale * 0.25f;
+					radius = fabsf(p->scale) * 0.4f;
+				}
+				else
+				{
+					float s = (viewdist * p->scale) * invsf + p->scale * sf250;
+					scale = (s < 20.0f) ? 0.25f : (0.25f + s * 0.001f);
+					radius = fabsf(scale) * 1.55f;
+				}
+				if (cull_behind)
+				{
+					float margin = radius + 1.0f;
+					if (viewdist < -margin)
+						continue;
+					if (fast4)
+					{
+						if (ox * f0x + oy * f0y + oz * f0z < f0d - margin ||
+							ox * f1x + oy * f1y + oz * f1z < f1d - margin ||
+							ox * f2x + oy * f2y + oz * f2z < f2d - margin ||
+							ox * f3x + oy * f3y + oz * f3z < f3d - margin)
+							continue;
+					}
+					else if (cull_frustum)
+					{
+						int fi;
+						for (fi = 0; fi < nplanes; fi++)
+						{
+							if (ox * frustum[fi].normal[0] + oy * frustum[fi].normal[1] + oz * frustum[fi].normal[2] < frustum[fi].dist - margin)
+								goto skip_fast_normal;
+						}
+					}
+				}
+				if (!scenetri || cl_numstrisvert - scenetri->firstvert >= MAX_INDICIES - 6)
+					scenetri = PScript_EnsureSceneTri(scenetri, type->looks.texture, type->looks.blendmode, batchflags);
+				R_EmitTexturedQuad(scenetri, p, slooks, scale);
+			skip_fast_normal:;
+			}
+		}
+		else for (p=type->particles ; p ; p=p->next)
 		{
 			if (type->emittime < 0)
 			{
 				for ( ;; )
 				{
 					kill = p->next;
-					if (kill && PScript_IsParticleDead(kill))
+					if (kill && (kill->die < particletime || (demo_rewind && kill->spawn > cl.mtime[0])))
 					{
 						PScript_DelinkTrailstate(&kill->state.trailstate);
 						p->next = kill->next;
@@ -9208,7 +9339,7 @@ static void PScript_DrawParticleTypes (float pframetime)
 				for ( ;; )
 				{
 					kill = p->next;
-					if (kill && PScript_IsParticleDead(kill))
+					if (kill && (kill->die < particletime || (demo_rewind && kill->spawn > cl.mtime[0])))
 					{
 						p->next = kill->next;
 						kill->next = kill_list;
@@ -9221,21 +9352,24 @@ static void PScript_DrawParticleTypes (float pframetime)
 				}
 			}
 
-			VectorCopy(p->org, oldorg);
-			if (type->flags & PT_VELOCITY)
+			if (p->next)
+				Q_PREFETCH(p->next);
+			if (has_emit)
+				VectorCopy(p->org, oldorg);
+			if (has_vel)
 			{
 				p->org[0] += p->vel[0]*pframetime;
 				p->org[1] += p->vel[1]*pframetime;
 				p->org[2] += p->vel[2]*pframetime;
 				p->vel[2] -= grav;
-				if (type->flags & PT_FRICTION)
+				if (has_fric)
 				{
 					p->vel[0] *= friction[0];
 					p->vel[1] *= friction[1];
 					p->vel[2] *= friction[2];
 				}
-				if (type->flurry && doflurry)
-				{	//these should probably be partially synced, 
+				if (has_flurry)
+				{
 					p->vel[0] += crandom() * type->flurry;
 					p->vel[1] += crandom() * type->flurry;
 				}
@@ -9256,8 +9390,18 @@ static void PScript_DrawParticleTypes (float pframetime)
 
 			switch (type->rampmode)
 			{
+			case RAMP_NONE:
+				if (rgb_bias < p->die)
+				{
+					p->rgba[0] += rgb_step0;
+					p->rgba[1] += rgb_step1;
+					p->rgba[2] += rgb_step2;
+				}
+				p->rgba[3] += alpha_step;
+				p->scale += scale_step;
+				break;
 			case RAMP_NEAREST:
-				rampind = (int)(type->rampindexes * (type->die - (p->die - particletime)) / type->die);
+				rampind = (int)((type->die - (p->die - particletime)) * ramp_scale);
 				if (rampind >= type->rampindexes)
 					rampind = type->rampindexes - 1;
 				ramp = type->ramp + rampind;
@@ -9267,9 +9411,9 @@ static void PScript_DrawParticleTypes (float pframetime)
 				break;
 			case RAMP_LERP:
 				{
-					float frac = (type->rampindexes * (type->die - (p->die - particletime)) / type->die);
+					float frac = (type->die - (p->die - particletime)) * ramp_scale;
 					int s1, s2;
-					s1 = frac;
+					s1 = (int)frac;
 					s2 = s1+1;
 					if (s1 > type->rampindexes-1)
 						s1 = type->rampindexes-1;
@@ -9281,8 +9425,8 @@ static void PScript_DrawParticleTypes (float pframetime)
 					FloatInterpolate(type->ramp[s1].scale, frac, type->ramp[s2].scale, p->scale);
 				}
 				break;
-			case RAMP_DELTA:	//particle ramps
-				rampind = (int)(type->rampindexes * (type->die - (p->die - particletime)) / type->die);
+			case RAMP_DELTA:
+				rampind = (int)((type->die - (p->die - particletime)) * ramp_scale);
 				if (rampind >= type->rampindexes)
 					rampind = type->rampindexes - 1;
 				ramp = type->ramp + rampind;
@@ -9290,18 +9434,9 @@ static void PScript_DrawParticleTypes (float pframetime)
 				p->rgba[3] -= pframetime*ramp->alpha;
 				p->scale += pframetime*ramp->scale;
 				break;
-			case RAMP_NONE:	//particle changes acording to it's preset properties.
-				if (particletime < (p->die-type->die+type->rgbchangetime))
-				{
-					p->rgba[0] += pframetime*type->rgbchange[0];
-					p->rgba[1] += pframetime*type->rgbchange[1];
-					p->rgba[2] += pframetime*type->rgbchange[2];
-				}
-				p->rgba[3] += pframetime*type->alphachange;
-				p->scale += pframetime*type->scaledelta;
 			}
 
-			if (type->emit >= 0)
+			if (has_emit)
 			{
 				if (type->emittime < 0)
 					PScript_ParticleTrail(oldorg, p->org, type->emit, pframetime, 0, NULL, &p->state.trailstate);
@@ -9312,7 +9447,7 @@ static void PScript_DrawParticleTypes (float pframetime)
 				}
 			}
 
-			if (type->cliptype>=0 && r_bouncysparks.value)
+			if (has_clip)
 			{
 				VectorSubtract(p->org, p->oldorg, stop);
 				if (!type->clipbounce || DotProduct(stop,stop) > 10*10)
@@ -9439,11 +9574,20 @@ static void PScript_DrawParticleTypes (float pframetime)
 			}
 #endif
 
-			if (tdraw && (!cull_behind || !PScript_CullParticleDraw(p, type->slooks, cull_frustum, org_dot_vpn, nplanes)))
+			if (tdraw && (!cull_behind || !PScript_CullParticleDraw(p, slooks, cull_frustum, org_dot_vpn, nplanes)))
 			{
-				scenetri = PScript_EnsureSceneTri(scenetri, type->looks.texture, type->looks.blendmode, batchflags);
-				tdraw(scenetri, p, type->slooks);
+				if (!scenetri || cl_numstrisvert - scenetri->firstvert >= MAX_INDICIES - 6)
+					scenetri = PScript_EnsureSceneTri(scenetri, type->looks.texture, type->looks.blendmode, batchflags);
+				if (ltype == PT_NORMAL)
+					R_AddTexturedParticle(scenetri, p, slooks);
+				else if (ltype == PT_SPARK)
+					R_AddLineSparkParticle(scenetri, p, slooks);
+				else if (ltype == PT_TEXTUREDSPARK)
+					R_AddTSparkParticle(scenetri, p, slooks);
+				else
+					tdraw(scenetri, p, slooks);
 			}
+		}
 		}
 
 		// beams are dealt with here
@@ -9599,19 +9743,7 @@ endtype:
 	if (usevbo)
 	{
 		unsigned int slot = cl_strisvboslot;
-		unsigned int v;
 		cl_strisvboslot = (slot + 1) & (PSCRIPT_VBO_RING - 1);
-		if (cl_numstrisvert > cl_maxstrispacked)
-		{
-			cl_maxstrispacked = (cl_numstrisvert + 255u) & ~255u;
-			cl_strispacked = Z_Realloc(cl_strispacked, sizeof(*cl_strispacked) * cl_maxstrispacked);
-		}
-		for (v = 0; v < cl_numstrisvert; v++)
-		{
-			VectorCopy(cl_strisvertv[v], cl_strispacked[v].xyz);
-			Vector2Copy(cl_strisvertt[v], cl_strispacked[v].st);
-			Vector4Copy(cl_strisvertc[v], cl_strispacked[v].rgba);
-		}
 		GL_BindBuffer(GL_ARRAY_BUFFER, cl_strisarrayvbo[slot]);
 		GL_BufferDataFunc(GL_ARRAY_BUFFER, (GLsizeiptr)(sizeof(*cl_strispacked) * (size_t)cl_numstrisvert), cl_strispacked, GL_STREAM_DRAW);
 		GL_BindBuffer(GL_ELEMENT_ARRAY_BUFFER, cl_strisidxvbo[slot]);
@@ -9718,7 +9850,7 @@ endtype:
 	{
 		glVertexPointer(3, GL_FLOAT, sizeof(*cl_strispacked), (const GLvoid *)(uintptr_t)offsetof(strisvert_t, xyz));
 		glTexCoordPointer(2, GL_FLOAT, sizeof(*cl_strispacked), (const GLvoid *)(uintptr_t)offsetof(strisvert_t, st));
-		glColorPointer(4, GL_FLOAT, sizeof(*cl_strispacked), (const GLvoid *)(uintptr_t)offsetof(strisvert_t, rgba));
+		glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(*cl_strispacked), (const GLvoid *)(uintptr_t)offsetof(strisvert_t, rgba));
 
 		for (i = 0; i < num_merged; i++)
 		{
@@ -9783,16 +9915,17 @@ endtype:
 					size_t base = (size_t)cl_stris[i].firstvert * sizeof(*cl_strispacked);
 					glVertexPointer(3, GL_FLOAT, sizeof(*cl_strispacked), (const GLvoid *)(uintptr_t)(base + offsetof(strisvert_t, xyz)));
 					glTexCoordPointer(2, GL_FLOAT, sizeof(*cl_strispacked), (const GLvoid *)(uintptr_t)(base + offsetof(strisvert_t, st)));
-					glColorPointer(4, GL_FLOAT, sizeof(*cl_strispacked), (const GLvoid *)(uintptr_t)(base + offsetof(strisvert_t, rgba)));
+					glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(*cl_strispacked), (const GLvoid *)(uintptr_t)(base + offsetof(strisvert_t, rgba)));
 					last_firstvert = cl_stris[i].firstvert;
 				}
 				indices = (const GLvoid *)(uintptr_t)((size_t)cl_stris[i].firstidx * sizeof(*cl_strisidx));
 			}
 			else
 			{
-				glVertexPointer(3, GL_FLOAT, sizeof(*cl_strisvertv), cl_strisvertv + cl_stris[i].firstvert);
-				glTexCoordPointer(2, GL_FLOAT, sizeof(*cl_strisvertt), cl_strisvertt + cl_stris[i].firstvert);
-				glColorPointer(4, GL_FLOAT, sizeof(*cl_strisvertc), cl_strisvertc + cl_stris[i].firstvert);
+				const strisvert_t *vp = cl_strispacked + cl_stris[i].firstvert;
+				glVertexPointer(3, GL_FLOAT, sizeof(*cl_strispacked), vp->xyz);
+				glTexCoordPointer(2, GL_FLOAT, sizeof(*cl_strispacked), vp->st);
+				glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(*cl_strispacked), vp->rgba.c);
 				indices = cl_strisidx + cl_stris[i].firstidx;
 			}
 			if (cl_stris[i].beflags & BEF_LINES)

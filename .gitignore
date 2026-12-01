@@ -1,6 +1,8 @@
 # Windows 
 /Windows/VisualStudio/.vs/
+/Windows/VisualStudio/.codex-build/
 /Windows/VisualStudio/Build-quakespasm/
+/Windows/VisualStudio/Build-quakespasm-sdl2/
 /Windows/VisualStudio/history.txt
 /Windows/VisualStudio/*.user
 /Windows/VisualStudio/id1/
