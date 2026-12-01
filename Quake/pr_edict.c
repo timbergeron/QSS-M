@@ -1656,6 +1656,11 @@ qboolean ED_ParseEpair (void *base, ddef_t *key, const char *s, qboolean zoned)
 	void	*d;
 	dfunction_t	*func;
 
+	if (qcvm)
+	{
+		qcvm->pushcache_valid = false;
+		PR_InvalidateFindField (qcvm, key->ofs);
+	}
 	d = (void *)((int *)base + key->ofs);
 
 	switch (key->type & ~DEF_SAVEGLOBAL)
@@ -2063,6 +2068,7 @@ static ed_ctf_flag_spawn_result_t ED_SpawnSinglePlayerCTFFlag (edict_t *ent, con
 	}
 
 	ent->v.model = PR_SetEngineString (modelname);
+	PR_InvalidateFindEntvar (qcvm, model);
 	// flag.mdl skin 0 is red and skin 1 is blue; key fallback models use skin 0.
 	ent->v.skin = using_key_model ? 0 : (blue ? 1 : 0);
 	ent->v.effects = (float)((int)ent->v.effects | (blue ? EF_BLUE : EF_RED));
@@ -2224,6 +2230,16 @@ void PR_ClearProgs(qcvm_t *vm)
 		Z_Free ((void *)qcvm->knownstrings);
 	free(qcvm->pushcache);
 	free(qcvm->pushcache_map);
+	{
+		int i;
+		for (i = 0; i < qcvm->find_num_slots; i++)
+		{
+			free(qcvm->find_slots[i].buckets);
+			free(qcvm->find_slots[i].next);
+			free(qcvm->find_slots[i].hashes);
+			free(qcvm->find_slots[i].dyn_edicts);
+		}
+	}
 	free(qcvm->edicts); // ericw -- sv.edicts switched to use malloc()
 	free(qcvm->savefield_words);
 	if (qcvm->fielddefs != (ddef_t *)((byte *)qcvm->progs + qcvm->progs->ofs_fielddefs))
@@ -2753,6 +2769,7 @@ void PR_ClearEngineString(int num)
 		qcvm->knownstrings[num] = NULL;
 		if (qcvm->freeknownstrings > num)
 			qcvm->freeknownstrings = num;
+		PR_InvalidateFindCache (qcvm);
 	}
 }
 

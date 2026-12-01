@@ -53,6 +53,7 @@ typedef struct edict_s
 	int		leafs_modgen;
 	float	leafs_absmin[3];
 	float	leafs_absmax[3];
+	float	leafs_margin;
 	const struct qmodel_s	*water_model;
 	int		water_modgen;
 	int		water_cont;
@@ -86,6 +87,22 @@ typedef struct pushcache_entry_s
 	float	absmin[3];
 	float	absmax[3];
 } pushcache_entry_t;
+
+#define PR_FIND_INDEX_SLOTS 4
+typedef struct pr_find_slot_s
+{
+	int				field_ofs;
+	qboolean		valid;
+	int				num_edicts;
+	int				edict_cap;
+	int				num_buckets;
+	int				*buckets;
+	int				*next;
+	unsigned int	*hashes;
+	int				*dyn_edicts;
+	int				dyn_count;
+	int				dyn_cap;
+} pr_find_slot_t;
 
 void PR_Init (void);
 
@@ -582,6 +599,8 @@ struct qcvm_s
 	int			pushcache_map_max;
 	int			pushcache_map_edicts;
 	qboolean	pushcache_valid;
+	pr_find_slot_t find_slots[PR_FIND_INDEX_SLOTS];
+	int			find_num_slots;
 	edict_t		*edicts;			// can NOT be array indexed, because edict_t is variable sized, but can be used to reference the world ent
 	qboolean	worldlocked;
 	struct qmodel_s	*worldmodel;
@@ -612,6 +631,26 @@ extern qcvm_t ssqcvm;
 extern THREAD_LOCAL qcvm_t *qcvm;
 void PR_SwitchQCVM(qcvm_t *nvm);
 #endif
+
+static FUNC_ALWAYSINLINE void PR_InvalidateFindCache (qcvm_t *vm)
+{
+	int i;
+	if (!vm)
+		return;
+	for (i = 0; i < vm->find_num_slots; i++)
+		vm->find_slots[i].valid = false;
+}
+
+static FUNC_ALWAYSINLINE void PR_InvalidateFindField (qcvm_t *vm, int field_ofs)
+{
+	int i;
+	if (!vm)
+		return;
+	for (i = 0; i < vm->find_num_slots; i++)
+		if (vm->find_slots[i].field_ofs == field_ofs)
+			vm->find_slots[i].valid = false;
+}
+#define PR_InvalidateFindEntvar(vm, fld) PR_InvalidateFindField ((vm), (int)(offsetof(entvars_t, fld) / sizeof(int)))
 
 void PR_GetSetInputs(usercmd_t *cmd, qboolean set);
 void PR_CSQC_BeginRenderFrame(void);

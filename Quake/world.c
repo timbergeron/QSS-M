@@ -528,6 +528,129 @@ SV_FindTouchedLeafs
 
 ===============
 */
+static void SV_FindTouchedLeafs_WalkMargin (edict_t *ent, const vec_t *mins, const vec_t *maxs, const mleaf_t *leafs_base, const mnode_t *node, float *min_margin)
+{
+	for (;;)
+	{
+		mplane_t	*splitplane;
+		int			sides;
+		float		m;
+
+		if (node->contents == CONTENTS_SOLID)
+			return;
+
+		if (ent->num_leafs == MAX_ENT_LEAFS)
+			return;
+
+	// add an efrag if the node is a leaf
+		if (node->contents < 0)
+		{
+			ent->leafnums[ent->num_leafs++] = (int)((const mleaf_t *)node - leafs_base) - 1;
+			return;
+		}
+
+	// NODE_MIXED
+		splitplane = node->plane;
+		if (splitplane->type < 3)
+		{
+			int ax = splitplane->type;
+			float d = splitplane->dist;
+			if (d <= mins[ax])
+			{
+				sides = 1;
+				m = mins[ax] - d;
+			}
+			else if (d >= maxs[ax])
+			{
+				sides = 2;
+				m = d - maxs[ax];
+			}
+			else
+			{
+				float m1 = d - mins[ax];
+				float m2 = maxs[ax] - d;
+				sides = 3;
+				m = m1 < m2 ? m1 : m2;
+			}
+		}
+		else
+		{
+			float dist1, dist2;
+			float d = splitplane->dist;
+			switch (splitplane->signbits)
+			{
+			case 0:
+				dist1 = splitplane->normal[0]*maxs[0] + splitplane->normal[1]*maxs[1] + splitplane->normal[2]*maxs[2];
+				dist2 = splitplane->normal[0]*mins[0] + splitplane->normal[1]*mins[1] + splitplane->normal[2]*mins[2];
+				break;
+			case 1:
+				dist1 = splitplane->normal[0]*mins[0] + splitplane->normal[1]*maxs[1] + splitplane->normal[2]*maxs[2];
+				dist2 = splitplane->normal[0]*maxs[0] + splitplane->normal[1]*mins[1] + splitplane->normal[2]*mins[2];
+				break;
+			case 2:
+				dist1 = splitplane->normal[0]*maxs[0] + splitplane->normal[1]*mins[1] + splitplane->normal[2]*maxs[2];
+				dist2 = splitplane->normal[0]*mins[0] + splitplane->normal[1]*maxs[1] + splitplane->normal[2]*mins[2];
+				break;
+			case 3:
+				dist1 = splitplane->normal[0]*mins[0] + splitplane->normal[1]*mins[1] + splitplane->normal[2]*maxs[2];
+				dist2 = splitplane->normal[0]*maxs[0] + splitplane->normal[1]*maxs[1] + splitplane->normal[2]*mins[2];
+				break;
+			case 4:
+				dist1 = splitplane->normal[0]*maxs[0] + splitplane->normal[1]*maxs[1] + splitplane->normal[2]*mins[2];
+				dist2 = splitplane->normal[0]*mins[0] + splitplane->normal[1]*mins[1] + splitplane->normal[2]*maxs[2];
+				break;
+			case 5:
+				dist1 = splitplane->normal[0]*mins[0] + splitplane->normal[1]*maxs[1] + splitplane->normal[2]*mins[2];
+				dist2 = splitplane->normal[0]*maxs[0] + splitplane->normal[1]*mins[1] + splitplane->normal[2]*maxs[2];
+				break;
+			case 6:
+				dist1 = splitplane->normal[0]*maxs[0] + splitplane->normal[1]*mins[1] + splitplane->normal[2]*mins[2];
+				dist2 = splitplane->normal[0]*mins[0] + splitplane->normal[1]*maxs[1] + splitplane->normal[2]*maxs[2];
+				break;
+			case 7:
+				dist1 = splitplane->normal[0]*mins[0] + splitplane->normal[1]*mins[1] + splitplane->normal[2]*mins[2];
+				dist2 = splitplane->normal[0]*maxs[0] + splitplane->normal[1]*maxs[1] + splitplane->normal[2]*maxs[2];
+				break;
+			default:
+				dist1 = dist2 = 0.0f;
+				break;
+			}
+			sides = 0;
+			if (dist1 >= d)
+				sides = 1;
+			if (dist2 < d)
+				sides |= 2;
+			if (sides == 1)
+				m = dist2 - d;
+			else if (sides == 2)
+				m = d - dist1;
+			else if (sides == 3)
+			{
+				float m1 = dist1 - d;
+				float m2 = d - dist2;
+				m = m1 < m2 ? m1 : m2;
+			}
+			else
+				m = 0.0f;
+		}
+		if (m < *min_margin)
+			*min_margin = m;
+
+	// recurse down the contacted sides (tail-iterate the single/second child)
+		if (sides == 1)
+			node = node->children[0];
+		else if (sides == 2)
+			node = node->children[1];
+		else
+		{
+			SV_FindTouchedLeafs_WalkMargin (ent, mins, maxs, leafs_base, node->children[0], min_margin);
+			if (ent->num_leafs == MAX_ENT_LEAFS)
+				return;
+			node = node->children[1];
+		}
+	}
+}
+
 static void SV_FindTouchedLeafs_Walk (edict_t *ent, vec_t *mins, vec_t *maxs, const mleaf_t *leafs_base, const mnode_t *node)
 {
 	for (;;)
@@ -998,30 +1121,41 @@ void SV_LinkEdict (edict_t *ent, qboolean touch_triggers)
 
 	SV_PushCache_RefreshEdict (ent);
 
-// link to PVS leafs (reuse cached leafs when worldmodel and absbox are unchanged)
+// link to PVS leafs (reuse cached leafs when absbox stays inside exact split-plane margin)
 	if (ent->v.modelindex)
 	{
 		const qmodel_t *wm = qcvm->worldmodel;
-		if (ent->leafs_model != wm || ent->leafs_modgen != mod_generation ||
-			ent->leafs_absmin[0] != ent->v.absmin[0] ||
-			ent->leafs_absmin[1] != ent->v.absmin[1] ||
-			ent->leafs_absmin[2] != ent->v.absmin[2] ||
-			ent->leafs_absmax[0] != ent->v.absmax[0] ||
-			ent->leafs_absmax[1] != ent->v.absmax[1] ||
-			ent->leafs_absmax[2] != ent->v.absmax[2])
+		qboolean reuse = false;
+
+		if (ent->leafs_model == wm && ent->leafs_modgen == mod_generation)
 		{
+			float dx0 = fabsf (ent->v.absmin[0] - ent->leafs_absmin[0]);
+			float dx1 = fabsf (ent->v.absmax[0] - ent->leafs_absmax[0]);
+			float dy0 = fabsf (ent->v.absmin[1] - ent->leafs_absmin[1]);
+			float dy1 = fabsf (ent->v.absmax[1] - ent->leafs_absmax[1]);
+			float dz0 = fabsf (ent->v.absmin[2] - ent->leafs_absmin[2]);
+			float dz1 = fabsf (ent->v.absmax[2] - ent->leafs_absmax[2]);
+			float l1 = (dx0 > dx1 ? dx0 : dx1) + (dy0 > dy1 ? dy0 : dy1) + (dz0 > dz1 ? dz0 : dz1);
+			if (l1 == 0.0f || l1 < ent->leafs_margin)
+				reuse = true;
+		}
+		if (!reuse)
+		{
+			float margin = 1e30f;
 			ent->num_leafs = 0;
-			SV_FindTouchedLeafs_Walk (ent, ent->v.absmin, ent->v.absmax, wm->leafs, wm->nodes);
+			SV_FindTouchedLeafs_WalkMargin (ent, ent->v.absmin, ent->v.absmax, wm->leafs, wm->nodes, &margin);
 			ent->leafs_model = wm;
 			ent->leafs_modgen = mod_generation;
 			VectorCopy (ent->v.absmin, ent->leafs_absmin);
 			VectorCopy (ent->v.absmax, ent->leafs_absmax);
+			ent->leafs_margin = (margin > 0.0625f) ? (margin - 0.0625f) : 0.0f;
 		}
 	}
 	else
 	{
 		ent->num_leafs = 0;
 		ent->leafs_model = NULL;
+		ent->leafs_margin = 0.0f;
 	}
 
 	if (ent->v.solid == SOLID_NOT)

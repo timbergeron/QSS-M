@@ -7588,6 +7588,7 @@ static void Host_Resurrect_f (void)
 	{
 		sv_player->v.currentammo = saved_currentammo;
 		sv_player->v.weaponmodel = saved_weaponmodel;
+		PR_InvalidateFindEntvar (qcvm, weaponmodel);
 
 		/* Progs without W_SetCurrentAmmo: stock weapons can still derive the
 		   correct ammo counter. Custom weapons keep their saved values. */
@@ -11037,6 +11038,7 @@ static void Host_PrepareSpawn (void)
 		ent->v.colormap = NUM_FOR_EDICT(ent);
 		ent->v.team = (host_client->colors & 15) + 1;
 		ent->v.netname = PR_SetEngineString(host_client->name);
+		PR_InvalidateFindCache (qcvm);
 
 		// copy spawn parms out of the client_t
 		for (i=0 ; i< NUM_BASIC_SPAWN_PARMS ; i++)
@@ -12581,6 +12583,7 @@ static void Host_Viewmodel_f (void)
 	PR_SwitchQCVM(&sv.qcvm);
 	e->v.modelindex = m?SV_Precache_Model(m->name):0;
 	e->v.model = PR_SetEngineString(sv.model_precache[(int)e->v.modelindex]);
+	PR_InvalidateFindEntvar (qcvm, model);
 	e->v.frame = 0;
 	PR_SwitchQCVM(NULL);
 }

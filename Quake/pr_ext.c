@@ -2250,6 +2250,7 @@ static void PF_both_pmove(edict_t *e)
 	}
 	else
 		e->v.flags = (int)e->v.flags & ~FL_ONGROUND;
+	SV_PushCache_RefreshEdict (e);
 
 	//waterlevel+type
 	e->v.waterlevel = pmove.waterlevel;
@@ -2608,6 +2609,7 @@ static void PF_sv_setmodelindex(void)
 	unsigned int newidx	= G_FLOAT(OFS_PARM1);
 	qmodel_t *mod = PR_GetVMModel(newidx);
 	e->v.model = (newidx<MAX_MODELS)?PR_SetEngineString(sv.model_precache[newidx]):0;
+	PR_InvalidateFindEntvar (qcvm, model);
 	e->v.modelindex = newidx;
 
 	if (mod)
@@ -2628,6 +2630,7 @@ static void PF_cl_setmodelindex(void)
 	int newidx		= G_FLOAT(OFS_PARM1);
 	qmodel_t *mod = PR_GetVMModel(newidx);
 	e->v.model = mod?PR_SetEngineString(mod->name):0;	//FIXME: is this going to cause issues with vid_restart?
+	PR_InvalidateFindEntvar (qcvm, model);
 	e->v.modelindex = newidx;
 
 	if (mod)
@@ -3181,6 +3184,7 @@ static void PF_spawnclient(void)
 			ent->v.colormap = NUM_FOR_EDICT(ent);
 			ent->v.team = (svs.clients[i].colors & 15) + 1;
 			ent->v.netname = PR_SetEngineString(svs.clients[i].name);
+			PR_InvalidateFindCache (qcvm);
 			RETURN_EDICT(ent);
 			return;
 		}
@@ -5356,6 +5360,8 @@ static void PF_copyentity(void)
 	if (src->free || dst->free)
 		Con_Printf("PF_copyentity: entity is free\n");
 	memcpy(&dst->v, &src->v, qcvm->progs->entityfields * 4);
+	qcvm->pushcache_valid = false;
+	PR_InvalidateFindCache (qcvm);
 	dst->alpha = src->alpha;
 	dst->sendinterval = src->sendinterval;
 	SV_LinkEdict(dst, false);
@@ -9752,12 +9758,16 @@ static void PF_m_setmodel(void)
 	qmodel_t *model = PR_MenuModelForIndex(modelindex);
 	if (!model)
 		modelindex = 0;	//don't leave a positive but unusable handle on the entity
-	eval_t *emodel = GetEdictFieldValue(ed, ED_FindFieldOffset("model"));
+	int model_ofs = ED_FindFieldOffset("model");
+	eval_t *emodel = GetEdictFieldValue(ed, model_ofs);
 	ddef_t *dmodelindex = ED_FindField("modelindex");
 	eval_t *emins = GetEdictFieldValue(ed, ED_FindFieldOffset("mins"));
 	eval_t *emaxs = GetEdictFieldValue(ed, ED_FindFieldOffset("maxs"));
 	if (emodel)
+	{
 		emodel->_int = PR_SetEngineString(model?model->name:"");
+		PR_InvalidateFindField (qcvm, model_ofs);
+	}
 	if (dmodelindex && (dmodelindex->type & ~DEF_SAVEGLOBAL) == ev_float)
 	{	//so frameforname(ent.modelindex, ...) works, as it does in fte
 		eval_t *emodelindex = GetEdictFieldValue(ed, dmodelindex->ofs);
@@ -10047,19 +10057,26 @@ static void PF_cs_addentities(void)
 	if ((mask & MASK_ENGINE) && qcvm->worldmodel)
 	{
 		CL_UpdateTEnts();
-		for (i=1,ent=cl.entities+1 ; i<cl.num_entities ; i++,ent++)
 		{
-			if (!ent->model)
-				continue;
-
-			// woods #demoeyecam - hide chased player model when rendering demo eyecam
-			if (cls.demoplayback && cl_demo_eyecam.value && cl.demo_eyecam_target > 0 && i == cl.demo_eyecam_target)
-				continue;
-
-			if (cl_numvisedicts < cl_maxvisedicts)
+			const qboolean use_active = cl.active_entities_valid;
+			const int count = use_active ? cl.num_active_entities : (cl.num_entities - 1);
+			const qboolean check_eyecam = (cls.demoplayback && cl_demo_eyecam.value && cl.demo_eyecam_target > 0);
+			int ai;
+			for (ai = 0; ai < count; ai++)
 			{
-				cl_visedicts[cl_numvisedicts] = ent;
-				cl_numvisedicts++;
+				i = use_active ? cl.active_entities[ai] : (ai + 1);
+				if (ai + 8 < count)
+				{
+					int ahead = use_active ? cl.active_entities[ai + 8] : (ai + 9);
+					Q_PREFETCH (&cl.entities[ahead].model);
+				}
+				ent = &cl.entities[i];
+				if (!ent->model)
+					continue;
+				if (check_eyecam && i == cl.demo_eyecam_target)
+					continue;
+				if (cl_numvisedicts < cl_maxvisedicts)
+					cl_visedicts[cl_numvisedicts++] = ent;
 			}
 		}
 	}

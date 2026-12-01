@@ -311,6 +311,7 @@ static void PF_sv_setmodel (void)
 			PR_RunError ("no precache: %s", m);
 	}
 	e->v.model = PR_SetEngineString(*check);
+	PR_InvalidateFindEntvar (qcvm, model);
 	e->v.modelindex = i; //SV_ModelIndex (m);
 
 	mod = sv.models[ (int)e->v.modelindex];  // Mod_ForName (m, true);
@@ -1132,6 +1133,149 @@ static void PF_Remove (void)
 // entity (entity start, .string field, string match) find = #5;
 #define PF_FIND_PREFETCH	8
 
+static FUNC_ALWAYSINLINE qboolean PF_IsTempStringPtr (const char *s)
+{
+	return s >= &pr_string_temp[0][0] && s < &pr_string_temp[STRINGTEMP_BUFFERS][0];
+}
+
+static FUNC_ALWAYSINLINE unsigned int PF_FindHashString (const char *s)
+{
+	unsigned int h = 2166136261u;
+	while (*s)
+	{
+		h ^= (unsigned char)(*s++);
+		h *= 16777619u;
+	}
+	return h;
+}
+
+static pr_find_slot_t *PF_FindGetSlot (qcvm_t *vm, int f)
+{
+	int i;
+	pr_find_slot_t *slot = NULL;
+
+	for (i = 0; i < vm->find_num_slots; i++)
+	{
+		if (vm->find_slots[i].field_ofs == f)
+		{
+			slot = &vm->find_slots[i];
+			break;
+		}
+	}
+	if (!slot)
+	{
+		if (vm->find_num_slots >= PR_FIND_INDEX_SLOTS)
+			return NULL;
+		slot = &vm->find_slots[vm->find_num_slots++];
+		memset (slot, 0, sizeof(*slot));
+		slot->field_ofs = f;
+	}
+
+	if (!slot->valid)
+	{
+		int num_edicts = vm->num_edicts;
+		int need_buckets = 256;
+		int mask;
+		size_t edict_size = (size_t)vm->edict_size;
+		const char *strings = vm->strings;
+		int stringssize = vm->stringssize;
+
+		while (need_buckets < num_edicts * 2 && need_buckets < 65536)
+			need_buckets <<= 1;
+
+		if (need_buckets > slot->num_buckets)
+		{
+			int *nb = (int *)realloc (slot->buckets, (size_t)need_buckets * sizeof(*nb));
+			if (!nb)
+				return NULL;
+			slot->buckets = nb;
+			slot->num_buckets = need_buckets;
+		}
+		if (num_edicts > slot->edict_cap)
+		{
+			int cap = slot->edict_cap ? slot->edict_cap : 256;
+			int *nn;
+			unsigned int *nh;
+			while (cap < num_edicts)
+				cap <<= 1;
+			nn = (int *)realloc (slot->next, (size_t)cap * sizeof(*nn));
+			if (!nn)
+				return NULL;
+			slot->next = nn;
+			nh = (unsigned int *)realloc (slot->hashes, (size_t)cap * sizeof(*nh));
+			if (!nh)
+				return NULL;
+			slot->hashes = nh;
+			slot->edict_cap = cap;
+		}
+
+		memset (slot->buckets, -1, (size_t)slot->num_buckets * sizeof(*slot->buckets));
+		slot->dyn_count = 0;
+		mask = slot->num_buckets - 1;
+		for (i = num_edicts - 1; i >= 0; i--)
+		{
+			edict_t *ed = (edict_t *)((byte *)vm->edicts + (size_t)i * edict_size);
+			int strnum;
+			const char *t;
+			unsigned int h;
+			int b;
+
+			if (ed->free)
+				continue;
+			strnum = ((const int *)&ed->v)[f];
+			if (!strnum)
+				continue;
+			if (strnum > 0 && strnum < stringssize)
+			{
+				t = strings + strnum;
+			}
+			else
+			{
+				t = PR_GetString (strnum);
+				if (!t)
+					continue;
+				if (PF_IsTempStringPtr (t))
+				{
+					// Tempstring ring buffers can mutate in-place without a field write;
+					// check these edicts live during PF_Find rather than hashing them.
+					if (slot->dyn_count >= slot->dyn_cap)
+					{
+						int newcap = slot->dyn_cap ? (slot->dyn_cap * 2) : 32;
+						int *nd = (int *)realloc (slot->dyn_edicts, (size_t)newcap * sizeof(*nd));
+						if (!nd)
+							return NULL;
+						slot->dyn_edicts = nd;
+						slot->dyn_cap = newcap;
+					}
+					slot->dyn_edicts[slot->dyn_count++] = i;
+					continue;
+				}
+			}
+			if (!t[0])
+				continue;
+			h = PF_FindHashString (t);
+			slot->hashes[i] = h;
+			b = (int)(h & (unsigned int)mask);
+			slot->next[i] = slot->buckets[b];
+			slot->buckets[b] = i;
+		}
+		// Reverse dyn_edicts so it is in strictly ascending edict order.
+		if (slot->dyn_count > 1)
+		{
+			int lo = 0, hi = slot->dyn_count - 1;
+			while (lo < hi)
+			{
+				int tmp = slot->dyn_edicts[lo];
+				slot->dyn_edicts[lo++] = slot->dyn_edicts[hi];
+				slot->dyn_edicts[hi--] = tmp;
+			}
+		}
+		slot->num_edicts = num_edicts;
+		slot->valid = true;
+	}
+	return slot;
+}
+
 static void PF_Find (void)
 {
 	qcvm_t		*vm = qcvm;
@@ -1162,6 +1306,118 @@ static void PF_Find (void)
 	stringssize = vm->stringssize;
 	s0 = s[0];
 	zero_is_empty = (stringssize > 0 && strings[0] == '\0');
+
+	if (s0 && zero_is_empty && f >= 0 && vm->progs && f < vm->progs->entityfields &&
+		f != (int)(offsetof(entvars_t, netname) / sizeof(int)))
+	{
+		pr_find_slot_t *slot = PF_FindGetSlot (vm, f);
+		if (slot)
+		{
+			unsigned int h = PF_FindHashString (s);
+			int cand = slot->buckets[h & (unsigned int)(slot->num_buckets - 1)];
+			const int *next = slot->next;
+			const unsigned int *hashes = slot->hashes;
+
+			while (cand >= 0 && cand < e)
+				cand = next[cand];
+
+			if (!slot->dyn_count)
+			{
+				for (; cand >= 0; cand = next[cand])
+				{
+					edict_t *ed;
+					int strnum;
+
+					if (hashes[cand] != h || cand >= num_edicts)
+						continue;
+					ed = (edict_t *)((byte *)vm->edicts + (size_t)cand * edict_size);
+					if (ed->free)
+						continue;
+					strnum = ((const int *)&ed->v)[f];
+					if (strnum == s_num)
+					{
+						RETURN_EDICT(ed);
+						return;
+					}
+					if (!strnum)
+						continue;
+					if (strnum > 0 && strnum < stringssize)
+						t = strings + strnum;
+					else
+					{
+						t = PR_GetString (strnum);
+						if (!t)
+							continue;
+					}
+					if (t[0] == s0 && !strcmp (t, s))
+					{
+						RETURN_EDICT(ed);
+						return;
+					}
+				}
+			}
+			else
+			{
+				const int *dyn = slot->dyn_edicts;
+				int dyn_count = slot->dyn_count;
+				int di = 0;
+
+				while (di < dyn_count && dyn[di] < e)
+					di++;
+
+				while (cand >= 0 || di < dyn_count)
+				{
+					int idx;
+					qboolean from_dyn;
+					edict_t *ed;
+					int strnum;
+
+					if (cand >= 0 && (di >= dyn_count || cand < dyn[di]))
+					{
+						idx = cand;
+						cand = next[cand];
+						from_dyn = false;
+						if (hashes[idx] != h)
+							continue;
+					}
+					else
+					{
+						idx = dyn[di++];
+						from_dyn = true;
+					}
+					if (idx >= num_edicts)
+						continue;
+					ed = (edict_t *)((byte *)vm->edicts + (size_t)idx * edict_size);
+					if (ed->free)
+						continue;
+					strnum = ((const int *)&ed->v)[f];
+					if (strnum == s_num)
+					{
+						RETURN_EDICT(ed);
+						return;
+					}
+					if (!strnum)
+						continue;
+					if (!from_dyn && strnum > 0 && strnum < stringssize)
+						t = strings + strnum;
+					else
+					{
+						t = PR_GetString (strnum);
+						if (!t)
+							continue;
+					}
+					if (t[0] == s0 && !strcmp (t, s))
+					{
+						RETURN_EDICT(ed);
+						return;
+					}
+				}
+			}
+			RETURN_EDICT(vm->edicts);
+			return;
+		}
+	}
+
 	ptr = (byte *)vm->edicts + (size_t)e * edict_size;
 	end = (byte *)vm->edicts + (size_t)num_edicts * edict_size;
 
@@ -1407,6 +1663,7 @@ static void PF_droptofloor (void)
 		SV_LinkEdict (ent, false);
 		ent->v.flags = (int)ent->v.flags | FL_ONGROUND;
 		ent->v.groundentity = EDICT_TO_PROG(trace.ent);
+		SV_PushCache_RefreshEdict (ent);
 		G_FLOAT(OFS_RETURN) = 1;
 	}
 }
@@ -1912,9 +2169,15 @@ void PR_spawnfunc_misc_model(edict_t *self)
 {
 	eval_t *val;
 	if (!self->v.model && (val = GetEdictFieldValue(self, ED_FindFieldOffset("mdl"))))
+	{
 		self->v.model = val->string;
+		PR_InvalidateFindEntvar (qcvm, model);
+	}
 	if (!*PR_GetString(self->v.model)) //must have a model, because otherwise various things will assume its not valid at all.
+	{
 		self->v.model = PR_SetEngineString("*null");
+		PR_InvalidateFindEntvar (qcvm, model);
+	}
 
 	if (self->v.angles[1] < 0)	//mimic AD. shame there's no avelocity clientside.
 		self->v.angles[1] = (rand()*(360.0f/RAND_MAX));
@@ -2132,6 +2395,7 @@ static void PF_cl_setmodel (void)
 
 	mod = qcvm->GetModel(i);
 	e->v.model = mod?PR_SetEngineString(mod->name):0;	//I believe this to be safe in QS.
+	PR_InvalidateFindEntvar (qcvm, model);
 	e->v.modelindex = i;
 	if (mod)
 	//johnfitz -- correct physics cullboxes for bmodels

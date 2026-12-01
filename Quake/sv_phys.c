@@ -651,6 +651,12 @@ static qboolean SV_UpdatePushCandidates (void)
 	for (e = 1; e < num_edicts; e++, ptr += edict_size)
 	{
 		const edict_t *check = (const edict_t *)ptr;
+		if (e + 8 < num_edicts)
+		{
+			const edict_t *ahead = (const edict_t *)(ptr + 8 * edict_size);
+			Q_PREFETCH (&ahead->v.movetype);
+			Q_PREFETCH (&ahead->free);
+		}
 		if (SV_IsPushCandidate (check))
 		{
 			pushcache_entry_t *dst = &cache[count];

@@ -82,6 +82,7 @@ static void SV_EnsureSinglePlayerStart(void) // woods #spawn
 
 	start = ED_Alloc();
 	start->v.classname = PR_SetEngineString("info_player_start");
+	PR_InvalidateFindCache (qcvm);
 	VectorCopy(origin, start->v.origin);
 	VectorCopy(angles, start->v.angles);
 
@@ -1585,6 +1586,13 @@ static void SVFTE_BuildSnapshotForClient (client_t *client)
 	ent = (edict_t *)((byte *)vm->edicts + edict_size);
 	for (e=1 ; e<maxentities ; e++, ent = (edict_t *)((byte *)ent + edict_size))
 	{
+		if (e + 8 < maxentities)
+		{
+			const edict_t *ahead = (const edict_t *)((const byte *)ent + 8 * edict_size);
+			Q_PREFETCH (&ahead->free);
+			Q_PREFETCH (&ahead->num_leafs);
+			Q_PREFETCH (&ahead->v.modelindex);
+		}
 		if (ent->free)
 			goto invisible;
 		if (fld_customize >= 0)
@@ -1618,7 +1626,7 @@ static void SVFTE_BuildSnapshotForClient (client_t *client)
 			if (!has_model && !emiteffect && !iscsqc)
 			{
 invisible:
-				if (pendingcsqc[e] && !(fld_pvsflags >= 0 && ((int)((eval_t *)((float *)&ent->v + fld_pvsflags))->_float & PVSF_NOREMOVE)))
+				if (cancsqc && pendingcsqc[e] && !(fld_pvsflags >= 0 && ((int)((eval_t *)((float *)&ent->v + fld_pvsflags))->_float & PVSF_NOREMOVE)))
 					pendingcsqc[e] |= SENDFLAG_REMOVE;
 				continue;
 			}
@@ -2917,7 +2925,10 @@ void SV_CheckDuplicateNames (client_t* client) // woods #dupnames
 		q_strlcpy(client->name, newname, sizeof(client->name));
 		Info_SetKey(client->userinfo, sizeof(client->userinfo), "name", client->name);
 		if (client->edict)
+		{
 			client->edict->v.netname = PR_SetEngineString(client->name);
+			PR_InvalidateFindEntvar (qcvm, netname);
+		}
 	}
 }
 
@@ -5038,6 +5049,7 @@ static void SV_SpawnServer_Load (const char *server)
 	memset (&ent->v, 0, qcvm->progs->entityfields * 4);
 	ent->free = false;
 	ent->v.model = PR_SetEngineString(qcvm->worldmodel->name);
+	PR_InvalidateFindEntvar (qcvm, model);
 	ent->v.modelindex = 1;		// world model
 	ent->v.solid = SOLID_BSP;
 	ent->v.movetype = MOVETYPE_PUSH;

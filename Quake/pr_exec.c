@@ -450,9 +450,6 @@ void PR_ExecuteProgram (func_t fnum)
 	//FIXME: if this is a builtin, then we're going to crash.
 
 	//progs code can assign .movetype, spawn, or remove entities, so the pusher
-	//candidate cache cannot outlive a call into QC. see SV_UpdatePushCandidates.
-	qcvm->pushcache_valid = false;
-
 	qcvm->trace = false;
 
 // make a stack frame
@@ -648,6 +645,18 @@ void PR_ExecuteProgram (func_t fnum)
 			qcvm->xstatement = st - qcvm->statements;
 			PR_RunError(ed == qcvm->edicts ? "assignment to world entity" : "assignment to protected entity");
 		}
+		if (qcvm->pushcache_valid)
+		{
+			unsigned int fld = (unsigned int)OPB->_int;
+			if (fld == (unsigned int)(offsetof(entvars_t, movetype) / sizeof(int)) ||
+				fld == (unsigned int)(offsetof(entvars_t, flags) / sizeof(int)) ||
+				fld == (unsigned int)(offsetof(entvars_t, groundentity) / sizeof(int)) ||
+				(fld - (unsigned int)(offsetof(entvars_t, absmin) / sizeof(int))) < 3u ||
+				(fld - (unsigned int)(offsetof(entvars_t, absmax) / sizeof(int))) < 3u)
+				qcvm->pushcache_valid = false;
+		}
+		if (qcvm->find_num_slots)
+			PR_InvalidateFindField (qcvm, OPB->_int);
 		OPC->_int = (byte *)((int *)&ed->v + OPB->_int) - (byte *)qcvm->edicts;
 		break;
 

@@ -184,6 +184,7 @@ qboolean SV_movestep (edict_t *ent, vec3_t move, qboolean relink)
 			if (relink)
 				SV_LinkEdict (ent, true);
 			ent->v.flags = (int)ent->v.flags & ~FL_ONGROUND;
+			SV_PushCache_RefreshEdict (ent);
 		//	Con_Printf ("fall down\n");
 			return true;
 		}
@@ -217,6 +218,8 @@ qboolean SV_movestep (edict_t *ent, vec3_t move, qboolean relink)
 // the move is ok
 	if (relink)
 		SV_LinkEdict (ent, true);
+	else
+		SV_PushCache_RefreshEdict (ent);
 	return true;
 }
 

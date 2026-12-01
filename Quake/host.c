@@ -3383,6 +3383,8 @@ static qboolean CL_LoadCSProgs(void)
 			VectorCopy(cl.worldmodel->mins, qcvm->edicts->v.mins);
 			VectorCopy(cl.worldmodel->maxs, qcvm->edicts->v.maxs);
 			qcvm->edicts->v.message = PR_SetEngineString(cl.levelname);
+			PR_InvalidateFindEntvar (qcvm, model);
+			PR_InvalidateFindEntvar (qcvm, message);
 
 			//and call the init function... if it exists.
 			qcvm->worldmodel = cl.worldmodel;
