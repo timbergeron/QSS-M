@@ -1240,6 +1240,7 @@ static void CL_ParseStartSoundPacket(void)
 	int	volume;
 	int	field_mask;
 	float	attenuation;
+	float	pitch = 100;	//percent, for CSQC_Event_Sound (mixer still ignores it)
 	int	i;
 
 	field_mask = MSG_ReadByte();
@@ -1265,8 +1266,13 @@ static void CL_ParseStartSoundPacket(void)
 	if (cl.protocol_pext2 & PEXT2_REPLACEMENTDELTAS)
 	{
 		//spike -- our mixer can't deal with these, so just parse and ignore
+		//(pitch is still forwarded to CSQC_Event_Sound, as in FTE)
 		if (field_mask & SND_FTE_PITCHADJ)
-			MSG_ReadByte();	//percentage
+		{
+			int pct = MSG_ReadByte();	//percentage
+			if (pct)
+				pitch = pct;
+		}
 		if (field_mask & SND_FTE_TIMEOFS)
 			MSG_ReadShort(); //in ms
 		if (field_mask & SND_FTE_VELOCITY)
@@ -1282,7 +1288,11 @@ static void CL_ParseStartSoundPacket(void)
 	if (cl.protocol == PROTOCOL_VERSION_DP7 || (cl.protocol_pext2 & PEXT2_REPLACEMENTDELTAS))
 	{
 		if (field_mask & SND_DP_PITCH)
-			MSG_ReadShort();
+		{	//speed*4000, read unsigned like FTE/DP
+			unsigned short speed = (unsigned short)MSG_ReadShort();
+			if (speed)
+				pitch = speed / 40.f;
+		}
 	}
 	else if (field_mask & SND_DP_PITCH)
 		Con_Warning("Unknown meaning for sound flags\n");
@@ -1337,7 +1347,7 @@ static void CL_ParseStartSoundPacket(void)
 		G_FLOAT(OFS_PARM3) = volume / 255.0f;
 		G_FLOAT(OFS_PARM4) = attenuation;
 		VectorCopy(pos, G_VECTOR(OFS_PARM5));
-		G_FLOAT(OFS_PARM6) = 100;
+		G_FLOAT(OFS_PARM6) = pitch;
 		G_FLOAT(OFS_PARM7) = field_mask>>8;
 		PR_ExecuteProgram(cl.qcvm.extfuncs.CSQC_Event_Sound);
 		ret = G_FLOAT(OFS_RETURN);
