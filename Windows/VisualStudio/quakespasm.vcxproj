@@ -282,6 +282,7 @@
     <ClCompile Include="..\..\Quake\net_address.c" />
     <ClCompile Include="..\..\Quake\net_dgrm.c" />
     <ClCompile Include="..\..\Quake\netgraph.c" />
+    <ClCompile Include="..\..\Quake\descriptions.c" />
     <ClCompile Include="..\..\Quake\net_hostname_cache.c" />
     <ClCompile Include="..\..\Quake\net_loop.c" />
     <ClCompile Include="..\..\Quake\net_main.c" />
@@ -371,6 +372,7 @@
     <ClInclude Include="..\..\Quake\net_hostname_cache.h" />
     <ClInclude Include="..\..\Quake\net_dgrm.h" />
     <ClInclude Include="..\..\Quake\netgraph.h" />
+    <ClInclude Include="..\..\Quake\descriptions.h" />
     <ClInclude Include="..\..\Quake\net_loop.h" />
     <ClInclude Include="..\..\Quake\net_sys.h" />
     <ClInclude Include="..\..\Quake\net_wins.h" />

@@ -997,7 +997,7 @@ void Cmd_List_f (void)
 Cmd_ListAllContaining
 
 scans through each command and cvar names+descriptions for the given substring
-we don't support descriptions, so this isn't really all that useful, but even without the sake of consistency it still combines cvars+commands under a single command.
+descriptions come from the bundled misc/descriptions.json (descriptions.c) and are only searched by an explicit apropos/find.
 ============
 */
 // woods -- maxshow==0 means print everything (an explicit "apropos").
@@ -1049,6 +1049,27 @@ static int Cmd_ListAllContaining(const char* substr, int maxshow)
 			if (!maxshow || shown++ < maxshow)
 				Con_SafePrintf("   %s (alias)\n", COM_TintSubstring(alias->name, substr, tmpbuf, sizeof(tmpbuf)));
 		}
+	}
+
+	// woods -- an explicit search also matches description text, so "find
+	// gamma" reaches settings that only mention gamma. Names already listed
+	// above and entries this build doesn't register are skipped.
+	if (!maxshow)
+	{
+		int i, deschits = 0;
+		const char *name, *shortdesc, *longdesc;
+
+		for (i = 0; Desc_Get(i, &name, &shortdesc, &longdesc); i++)
+		{
+			if (q_strcasestr(name, substr) || (!q_strcasestr(shortdesc, substr) && !q_strcasestr(longdesc, substr)))
+				continue;
+			if (!Cvar_FindVar(name) && !(Cmd_Exists(name) && !Cmd_IsReservedName(name)))
+				continue;
+			if (!deschits++)
+				Con_SafePrintf("descriptions mentioning '%s':\n", substr);
+			Con_SafePrintf("   %s - %s\n", name, shortdesc);
+		}
+		hits += deschits;
 	}
 
 	if (maxshow && hits > maxshow)

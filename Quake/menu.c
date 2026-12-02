@@ -405,6 +405,7 @@ cvar_t ui_live_preview = {"ui_live_preview", "1", CVAR_ARCHIVE};
 cvar_t cl_modmenu = {"cl_modmenu", "1", CVAR_ARCHIVE};
 cvar_t menu_search_enable = {"menu_search_enable", "1", CVAR_ARCHIVE};
 cvar_t menu_search_debug = {"menu_search_debug", "0", 0};
+cvar_t menu_tooltips = {"menu_tooltips", "1", CVAR_ARCHIVE}; // woods -- footer descriptions, see M_DrawTooltip
 extern cvar_t gl_cshiftpercent;
 extern qboolean windowhasfocus;
 
@@ -15664,7 +15665,7 @@ void M_Graphics_Draw(void)
 			break;
 
 		case GRAPHICS_WATERWARP:
-			text = "    Underwater FX";
+			text = "     Underwater FX";
 			if ((int)r_waterwarp.value <= 0)
 				value = "off";
 			else if ((int)r_waterwarp.value == 1)
@@ -22786,13 +22787,13 @@ void M_Console_Draw(void)
 			if (consolemenu.search.len > 0 &&
 				q_strcasestr(text, consolemenu.search.text))
 			{
-				M_PrintHighlight(16, y, text,
+				M_PrintHighlight(144 - (int)strlen(text) * 8, y, text,
 					consolemenu.search.text,
 					consolemenu.search.len);
 			}
 			else
 			{
-				M_Print(16, y, text);
+				M_Print(144 - (int)strlen(text) * 8, y, text);
 			}
 
 			if (show_cvar_hint)
@@ -48774,6 +48775,7 @@ void M_Init (void)
 	Cvar_RegisterVariable (&cl_modmenu);
 	Cvar_RegisterVariable (&menu_search_enable);
 	Cvar_RegisterVariable (&menu_search_debug);
+	Cvar_RegisterVariable (&menu_tooltips);
 	Cvar_RegisterVariable (&menu_servers_sort);
 	Cvar_SetCompletion (&menu_servers_sort, M_MenuSortCompletion);
 	Cvar_RegisterVariable (&menu_servers_priority);
@@ -48792,6 +48794,8 @@ void M_Init (void)
 		MQC_Shutdown();
 }
 
+
+static void M_DrawTooltip(void);
 
 void M_Draw (void)
 {
@@ -48902,6 +48906,7 @@ void M_Draw (void)
 		}
 	}
 
+	draw_menu_text_bottom = 0;	// M_DrawTooltip places itself under the menu's text
 	switch (m_state)
 	{
 	case m_none:
@@ -49142,6 +49147,8 @@ void M_Draw (void)
 		M_ServerList_Draw ();
 		break;
 	}
+
+	M_DrawTooltip ();
 
 	if (M_LivePreview_Alpha () > 0.f)
 	{
@@ -50708,7 +50715,7 @@ void M_Startup_Draw(void)
 			text = " Custom Command";
 			break;
 		case STARTUP_FADE:
-			text = "Startup/Quit Fade";
+			text = " Startup/Quit Fade";
 			value = M_Startup_FadeValueText();
 			break;
 		case STARTUP_DEMO_ATTRACT:
@@ -52119,4 +52126,201 @@ void M_Menu_PakLoading_f(void)
 	pakmenu.list.search.text[0] = 0;
 
 	IN_UpdateGrabs();
+}
+
+/*
+==================
+Menu footer tooltips -- woods
+
+One plain-language line or two, one blank line under the lowest text the menu
+drew this frame, from the bundled descriptions (descriptions.c). The row's cvar is found through the
+Ctrl/Cmd-K search providers; rows without one fall back to the first name in
+their Ctrl/Cmd hint text ("cmd clear" -> clear). Drawn only where the window
+has room below the menu, never during searches or live previews, and
+after a short settle so holding up/down doesn't flicker text.
+==================
+*/
+
+#define MENU_TOOLTIP_GAP		8		// one blank line between the menu and its caption
+#define MENU_TOOLTIP_LINE		10
+#define MENU_TOOLTIP_MAX_LINES	3
+#define MENU_TOOLTIP_MAX_COLS	64		// keep lines short enough to read at a glance
+#define MENU_TOOLTIP_SETTLE		0.12
+#define MENU_TOOLTIP_FADE		0.15
+#define MENU_TOOLTIP_ALPHA		0.7f
+
+/* Self-explanatory rows stay quiet. */
+static const char * const menu_tooltip_skip[] = {
+	"volume", "bgmvolume", "sensitivity", "scr_menuscale", "scr_conscale",
+	"scr_sbarscale", "scr_crosshairscale", "vid_fullscreen",
+};
+
+static struct
+{
+	enum m_state_e	state;
+	int				index;
+	double			changed;
+	double			lastdraw;	// a gap means the menu was closed; settle again on reopen
+} menutooltip;
+
+static int M_Tooltip_ControllerIndex(void)
+{
+	int i, visible = 0;
+
+	for (i = 0; i < CONTROLLER_ITEMS; i++)
+	{
+		if (!M_Controller_IsOptionVisible(i))
+			continue;
+		if (visible++ == (int)controller_cursor)
+			return i;
+	}
+	return -1;
+}
+
+/* The provider and row under the cursor, or NULL while the menu is searching.
+   *bottom covers what text tracking can miss: the Controller and Misc lists'
+   "more below" bar is drawn even when the rows above it are blank. */
+static const menusearch_provider_t *M_Tooltip_Current(int *index, int *bottom)
+{
+	int provider = -1;
+
+	*index = -1;
+	*bottom = 0;
+	switch (m_state)
+	{
+	case m_options:		if (!optionsmenu.list.search.len) { provider = MENUSEARCH_PROVIDER_OPTIONS; *index = options_cursor; } break;
+	case m_video:		provider = MENUSEARCH_PROVIDER_VIDEO; *index = VID_Menu_TooltipCursor(); break;
+	case m_graphics:	if (!graphicsmenu.search.len) { provider = MENUSEARCH_PROVIDER_GRAPHICS; *index = graphics_cursor; } break;
+	case m_sound:		if (!soundmenu.search.len) { provider = MENUSEARCH_PROVIDER_SOUND; *index = sound_cursor; } break;
+	case m_game:		if (!gamemenu.search.len) { provider = MENUSEARCH_PROVIDER_GAME; *index = game_cursor; } break;
+	case m_hud:			if (!hudmenu.search.len) { provider = MENUSEARCH_PROVIDER_HUD; *index = hud_cursor; } break;
+	case m_console:		if (!consolemenu.search.len) { provider = MENUSEARCH_PROVIDER_CONSOLE; *index = console_cursor; } break;
+	case m_mouse:		if (!mousemenu.search.len) { provider = MENUSEARCH_PROVIDER_MOUSE; *index = mouse_cursor; } break;
+	case m_controller:
+		provider = MENUSEARCH_PROVIDER_CONTROLLER;
+		*index = M_Tooltip_ControllerIndex();
+		// rows plus the "more below" ellipsis bar
+		*bottom = CONTROLLER_TOP_Y + (q_min(M_Controller_GetVisibleItemCount(), CONTROLLER_MAX_VISIBLE) + 1) * 8;
+		break;
+	case m_sky:			provider = MENUSEARCH_PROVIDER_SKY; *index = sky_cursor; break;
+	case m_voip:		provider = MENUSEARCH_PROVIDER_VOIP; *index = voip_cursor; break;
+	case m_crosshair:	if (!crosshairmenu.search.len) { provider = MENUSEARCH_PROVIDER_CROSSHAIR; *index = crosshair_cursor; } break;
+	case m_playerxray:	provider = MENUSEARCH_PROVIDER_PLAYERXRAY; *index = playerxray_cursor; break;
+	case m_extras:
+		if (!extrasmenu.list.search.len)
+		{
+			provider = MENUSEARCH_PROVIDER_EXTRAS;
+			*index = extras_cursor;
+			*bottom = extrasmenu.y + (q_min(extrasmenu.list.viewsize, extrasmenu.list.numitems) + 1) * 8;
+		}
+		break;
+	case m_saving:		provider = MENUSEARCH_PROVIDER_SAVING; *index = saving_cursor; break;
+	case m_startup:		if (!startupmenu.search.len && !startupmenu.custom_editing) { provider = MENUSEARCH_PROVIDER_STARTUP; *index = startup_cursor; } break;
+	case m_demooptions:	if (!demooptionsmenu.search.len) { provider = MENUSEARCH_PROVIDER_DEMOOPTIONS; *index = demooptions_cursor; } break;
+	default:			break;	// Discord and Translate draw their own help
+	}
+	if (provider < 0 || *index < 0 || *index >= menusearch_providers[provider].count)
+		return NULL;
+	return &menusearch_providers[provider];
+}
+
+static const char *M_Tooltip_Lookup(const char *name)
+{
+	size_t i;
+
+	for (i = 0; i < Q_COUNTOF(menu_tooltip_skip); i++)
+		if (!q_strcasecmp(name, menu_tooltip_skip[i]))
+			return NULL;
+	return Desc_Short(name);
+}
+
+static const char *M_Tooltip_Text(const menusearch_provider_t *p, int index)
+{
+	cvar_t *cv = p->cvar_fn ? p->cvar_fn(index) : NULL;
+	const char *hint, *text;
+	char name[64];
+	size_t len;
+
+	if (cv && cv->name)
+		return M_Tooltip_Lookup(cv->name);
+	hint = p->hint_fn ? p->hint_fn(index) : NULL;
+	if (!hint || !*hint)
+		return NULL;
+	if (!q_strncasecmp(hint, "cmd ", 4))
+		hint += 4;
+	len = strcspn(hint, " ,");
+	if (!len || len >= sizeof(name))
+		return NULL;
+	memcpy(name, hint, len);
+	name[len] = 0;
+	text = M_Tooltip_Lookup(name);
+	return text;
+}
+
+/* Greedy word wrap into at most maxlines lines of cols characters. Returns
+   the line count, or 0 when the text doesn't fit: half a sentence is worse
+   than none, so a cramped window just shows no caption. */
+static int M_Tooltip_Wrap(const char *text, int cols, char lines[][MENU_TOOLTIP_MAX_COLS + 1], int maxlines)
+{
+	int count = 0;
+
+	while (*text)
+	{
+		int len = (int)strlen(text), cut = len;
+
+		if (count == maxlines)
+			return 0;
+		if (len > cols)
+		{
+			for (cut = cols; cut > 0 && text[cut] != ' '; cut--)
+				;
+			if (!cut)
+				cut = cols;
+		}
+		memcpy(lines[count], text, cut);
+		lines[count++][cut] = 0;
+		text += cut;
+		while (*text == ' ')
+			text++;
+	}
+	return count;
+}
+
+static void M_DrawTooltip(void)
+{
+	char lines[MENU_TOOLTIP_MAX_LINES][MENU_TOOLTIP_MAX_COLS + 1];
+	const menusearch_provider_t *p;
+	const char *text;
+	menucanvas_t mc;
+	int index, bottom, top, cols, avail, count, i;
+	float alpha;
+
+	if (!menu_tooltips.value || MenuSearch_IsActive() || M_LivePreview_Alpha() > 0.f)
+		return;
+	p = M_Tooltip_Current(&index, &bottom);
+	if (m_state != menutooltip.state || index != menutooltip.index || realtime - menutooltip.lastdraw > 0.25)
+	{
+		menutooltip.state = m_state;
+		menutooltip.index = index;
+		menutooltip.changed = realtime;
+	}
+	menutooltip.lastdraw = realtime;
+	if (!p || !(text = M_Tooltip_Text(p, index)))
+		return;
+
+	Draw_GetMenuCanvas(&mc);
+	top = q_max(bottom, draw_menu_text_bottom) + MENU_TOOLTIP_GAP;
+	avail = q_min(((int)mc.bottom - 4 - top + (MENU_TOOLTIP_LINE - 8)) / MENU_TOOLTIP_LINE, MENU_TOOLTIP_MAX_LINES);
+	// The footer sits outside the menu bounds, so wrap to the window instead.
+	cols = q_min(((int)(mc.right - mc.left) - 32) / 8, MENU_TOOLTIP_MAX_COLS);
+	if (avail < 1 || cols < 16)
+		return;
+	alpha = (float)CLAMP(0.0, (realtime - menutooltip.changed - MENU_TOOLTIP_SETTLE) / MENU_TOOLTIP_FADE, 1.0);
+	if (alpha <= 0.f)
+		return;
+
+	count = M_Tooltip_Wrap(text, cols, lines, avail);
+	for (i = 0; i < count; i++)
+		M_PrintRGBA(160 - (int)strlen(lines[i]) * 4, top + i * MENU_TOOLTIP_LINE,
+			lines[i], CL_PLColours_Parse("0xffffff"), MENU_TOOLTIP_ALPHA * alpha, false);
 }

@@ -104,6 +104,12 @@ typedef struct
 
 canvastype currentcanvas = CANVAS_NONE; //johnfitz -- for GL_SetCanvas
 
+// woods -- lowest menu-canvas text row drawn since M_Draw reset it, so the
+// menu footer tooltip can sit under whatever the current menu actually drew
+int draw_menu_text_bottom;
+#define DRAW_TRACK_MENU_TEXT(y) \
+	do { if (currentcanvas == CANVAS_MENU && (y) + 8 > draw_menu_text_bottom) draw_menu_text_bottom = (y) + 8; } while (0)
+
 //==============================================================================
 //
 //  PIC CACHING
@@ -1123,6 +1129,8 @@ void Draw_CharacterQuad (int x, int y, char num)
 	int				row, col;
 	float			frow, fcol, xsize, ysize;
 
+	DRAW_TRACK_MENU_TEXT (y);
+
 	if (char_hexen2)
 	{
 		row = (byte)num>>5;
@@ -1195,6 +1203,7 @@ void Draw_CharactersRGBA (int x, int y, const char *chars, int count, plcolour_t
 	}
 	if (count <= 0)
 		return;
+	DRAW_TRACK_MENU_TEXT (y);
 
 	glEnable (GL_BLEND);
 
@@ -1276,6 +1285,7 @@ void Draw_BatchCharacter (drawcharbatch_t *batch, int x, int y, int num)
 	num &= 255;
 	if (num == 32)
 		return;
+	DRAW_TRACK_MENU_TEXT (y);
 
 	if (!batch->active)
 	{

@@ -4076,6 +4076,20 @@ const char *VID_MenuSearch_GetItemHintText(int index)
 	return VID_Menu_GetItemHintText(index);
 }
 
+// woods -- the selected row for the menu footer tooltip, or -1 while searching
+static void VID_Menu_GetFooterInfo (int cursor, char *buf, size_t bufsize);
+
+// Rows with their own live footer (mode, refresh rate...) keep just that one.
+int VID_Menu_TooltipCursor(void)
+{
+	char footer[128];
+
+	if (videomenu.search.len)
+		return -1;
+	VID_Menu_GetFooterInfo(video_options_cursor, footer, sizeof(footer));
+	return footer[0] ? -1 : video_options_cursor;
+}
+
 const char *VID_MenuSearch_GetValueText(int index)
 {
 	static char value[32];

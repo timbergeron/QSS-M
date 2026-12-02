@@ -297,6 +297,7 @@ OBJS := strlcat.o \
 	net_hostname_cache.o \
 	net_dgrm.o \
 	netgraph.o \
+	descriptions.o \
 	net_loop.o \
 	net_main.o \
 	chase.o \

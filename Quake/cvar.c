@@ -1643,6 +1643,14 @@ qboolean	Cvar_Command (void)
 			Con_Printf("\"%s\" is \"%s\"\n", v->name, Cvar_DisplayString (v, v->string));
 		if (v->help)
 			v->help(v);
+		// woods -- one-line description for people typing at the console;
+		// remote queries and redirected output keep the classic single line.
+		if (cmd_source == src_command && !Con_IsRedirected() && !Cmd_IsUntrusted())
+		{
+			const char *desc = Desc_Short(v->name);
+			if (desc)
+				Con_Printf("%s\n", desc);
+		}
 		return true;
 	}
 

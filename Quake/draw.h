@@ -126,6 +126,7 @@ void Draw_PreloadStartupPics (void);
 qboolean Draw_GetCanvasTransform(canvastype canvas, vrect_t *bounds, vrect_t *viewport);
 qboolean Draw_WindowToCanvas(canvastype canvas, int win_x, int win_y, int *canvas_x, int *canvas_y);
 void Draw_GetMenuTransform(vrect_t* bounds, vrect_t* viewport); // woods #mousemenu (iw)
+extern int draw_menu_text_bottom; // woods -- lowest menu text row drawn, for the footer tooltip
 typedef struct menucanvas_s
 {
 	float	scale;			// pixels per menu unit
