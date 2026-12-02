@@ -406,6 +406,18 @@ cvar_t cl_modmenu = {"cl_modmenu", "1", CVAR_ARCHIVE};
 cvar_t menu_search_enable = {"menu_search_enable", "1", CVAR_ARCHIVE};
 cvar_t menu_search_debug = {"menu_search_debug", "0", 0};
 cvar_t menu_tooltips = {"menu_tooltips", "1", CVAR_ARCHIVE}; // woods -- footer descriptions, see M_DrawTooltip
+
+/* A menu's own short footer hint ("+shift for RGB colors"). M_DrawTooltip
+   draws it in the caption slot, so the caption never jumps when a hint comes
+   and goes. A fallback hint only shows when no caption does. */
+static const char *menu_hint;
+static qboolean menu_hint_fallback;
+
+static void M_SetMenuHint (const char *text, qboolean fallback)
+{
+	menu_hint = text;
+	menu_hint_fallback = fallback;
+}
 extern cvar_t gl_cshiftpercent;
 extern qboolean windowhasfocus;
 
@@ -17422,9 +17434,8 @@ void M_Skywind_Draw(void)
 			M_LivePreview_EndIsolate ();
 	}
 
-	if (dist == 0.0f)
-		M_PrintRGBA(80, 144, "strength 0 = disabled",
-			CL_PLColours_Parse("0xffffff"), 0.6f, false);
+	if (dist == 0.0f && skywind_cursor != SKYWIND_STRENGTH)	// Strength's caption says so
+		M_SetMenuHint("strength 0 = disabled", false);
 }
 
 void M_Skywind_Key(int k)
@@ -19949,7 +19960,7 @@ void M_Game_Draw(void)
 	}
 
 	if (!gamemenu.search.len && (game_cursor == GAME_TEAMCOLOR || game_cursor == GAME_ENEMYCOLOR))
-		M_PrintRGBA(74, 188, "+shift for RGB colors", CL_PLColours_Parse("0xffffff"), 0.6f, false);
+		M_SetMenuHint("+shift for RGB colors", false);
 
 	// Draw search box if search is active
 	if (gamemenu.search.len > 0)
@@ -20358,7 +20369,7 @@ void M_PlayerXray_Draw(void)
 	M_DrawCharacter(168, 48 + playerxray_cursor * 8, 12 + ((int)(realtime * 4) & 1));
 
 	if (playerxray_cursor == PLAYERXRAY_ENEMYCOLOR || playerxray_cursor == PLAYERXRAY_TEAMCOLOR)
-		M_PrintRGBA(74, 128, "+shift for RGB colors", CL_PLColours_Parse("0xffffff"), 0.6f, false);
+		M_SetMenuHint("+shift for RGB colors", false);
 }
 
 void M_PlayerXray_Key(int k)
@@ -21935,7 +21946,7 @@ void M_Crosshair_Draw(void)
 	M_DrawCharacter(168, 48 + crosshair_cursor * 8, 12 + ((int)(realtime * 4) & 1));
 
 	if (crosshair_cursor == CROSSHAIR_COLOR)
-		M_PrintRGBA(74, 120, "+shift for RGB colors", CL_PLColours_Parse("0xffffff"), 0.6f, false);
+		M_SetMenuHint("+shift for RGB colors", false);
 
 	// Draw search box if search is active
 	if (crosshairmenu.search.len > 0)
@@ -22831,17 +22842,11 @@ void M_Console_Draw(void)
 	// Position the hint below the last menu item so it doesn't overlap
 	int hint_y = M_Console_SearchBoxY() + 8;
 	if (console_field_editing)
-	{
-		const char* hint = "Enter applies, Esc cancels";
-		M_PrintRGBA((320 - (int)strlen(hint) * 8) / 2, hint_y, hint, CL_PLColours_Parse("0xffffff"), 0.5f, false);
-	}
+		M_SetMenuHint("Enter applies, Esc cancels", false);
 	else if (consolemenu.search.len == 0 && console_cursor == CONSOLE_CONCOLOR)
-		M_PrintRGBA(74, hint_y, "+shift for RGB colors", CL_PLColours_Parse("0xffffff"), 0.6f, false);
+		M_SetMenuHint("+shift for RGB colors", false);
 	else if (consolemenu.search.len == 0 && console_cursor == CONSOLE_ANNOUNCE_TRANSFER)
-	{
-		M_PrintRGBA(44, hint_y, "Tell players your destination", CL_PLColours_Parse("0xffffff"), 0.6f, false);
-		M_PrintRGBA(68, hint_y + 8, "when switching servers.", CL_PLColours_Parse("0xffffff"), 0.6f, false);
-	}
+		M_SetMenuHint("Tell players your destination when switching servers.", true);
 
 	// Draw search box if search is active
 	if (consolemenu.search.len > 0)
@@ -24195,7 +24200,7 @@ static const char * const menusearch_playerxray_labels[] = {
 static const char * const menusearch_extras_labels[] = {
 	"System Throttle", "Protocol Exts", "Download Policy", "Connection Retries",
 	"QC Extensions", "Prediction", "Auto Demo", "Port Ping Probe", "Spawn Trainer",
-	"Q3 Item Bobbing", "Reset Config", "Quake Pong", "Paused Hints", "Live Preview",
+	"Q3 Item Bobbing", "Reset Config", "Quake Pong", "Paused Hints", "Live Preview", "Menu Tooltips",
 	"Discord", "Model Viewer", "Saving", "Keyboard Shortcuts", "Version Info"
 };
 static const char * const menusearch_discord_labels[] = {
@@ -26929,6 +26934,7 @@ static enum extras_e
 	EXTRAS_PONG,
 	EXTRAS_HINTS,
 	EXTRAS_LIVEPREVIEW,
+	EXTRAS_TOOLTIPS,
 	EXTRAS_DISCORD,
 	EXTRAS_MODELVIEWER,
 	EXTRAS_SAVING,
@@ -26988,6 +26994,8 @@ static const char* M_Extras_GetItemText(int index) // Add this helper function
 		return "Paused Hints";
 	case EXTRAS_LIVEPREVIEW:
 		return "Live Preview";
+	case EXTRAS_TOOLTIPS:
+		return "Menu Tooltips";
 	case EXTRAS_DISCORD:
 		return "Discord";
 	case EXTRAS_MODELVIEWER:
@@ -27020,6 +27028,7 @@ static cvar_t *M_Extras_GetItemCvar(int index)
 	case EXTRAS_PONG:			return &cl_pong;
 	case EXTRAS_HINTS:			return &scr_hints;
 	case EXTRAS_LIVEPREVIEW:	return &ui_live_preview;
+	case EXTRAS_TOOLTIPS:		return &menu_tooltips;
 	default:					return NULL;
 	}
 }
@@ -27200,6 +27209,9 @@ static void M_Extras_AdjustSliders (int dir)
 		if (!ui_live_preview.value)
 			M_LivePreview_Reset();
 		break;
+	case EXTRAS_TOOLTIPS:
+		Cvar_SetValueQuick(&menu_tooltips, !menu_tooltips.value);
+		break;
 	case EXTRAS_DISCORD:
 		M_Menu_Discord_f();
 		break;
@@ -27376,6 +27388,11 @@ void M_Extras_Draw(void)
 		case EXTRAS_LIVEPREVIEW:
 			text = "      Live Preview";
 			value = ui_live_preview.value ? "on" : "off";
+			break;
+
+		case EXTRAS_TOOLTIPS:
+			text = "     Menu Tooltips";
+			value = menu_tooltips.value ? "on" : "off";
 			break;
 
 		case EXTRAS_DISCORD:
@@ -48935,6 +48952,7 @@ void M_Draw (void)
 	}
 
 	draw_menu_text_bottom = 0;	// M_DrawTooltip places itself under the menu's text
+	menu_hint = NULL;
 	switch (m_state)
 	{
 	case m_none:
@@ -51591,6 +51609,7 @@ static const char *MenuSearch_ExtrasKeywords(int index)
 	case EXTRAS_PONG: return "minigame easter egg arcade";
 	case EXTRAS_HINTS: return "help tips tutorial paused assistance";
 	case EXTRAS_LIVEPREVIEW: return "preview settings instant realtime";
+	case EXTRAS_TOOLTIPS: return "tooltips descriptions help captions explain";
 	case EXTRAS_DISCORD: return "discord status activity presence rich rpc webhook alerts community invite social privacy";
 	case EXTRAS_MODELVIEWER: return "models browser inspect preview mdl";
 	case EXTRAS_SAVING: return "savegame autosave autoload checkpoints";
@@ -52180,7 +52199,16 @@ after a short settle so holding up/down doesn't flicker text.
 /* Self-explanatory rows stay quiet. */
 static const char * const menu_tooltip_skip[] = {
 	"volume", "bgmvolume", "sensitivity", "scr_menuscale", "scr_conscale",
-	"scr_sbarscale", "scr_crosshairscale", "vid_fullscreen",
+	"scr_sbarscale", "scr_crosshairscale", "vid_fullscreen", "gamma",
+};
+
+/* Skywind's four sliders all live in one r_skywind cvar, so the sheet has
+   no row per slider. */
+static const char * const menu_tooltip_skywind[SKYWIND_ITEMS] = {
+	"How fast the sky drifts. Negative values reverse it, and 0 stops it.",
+	"The compass direction the sky drifts toward.",
+	"Tilts the drift up or down.",
+	"Seconds per drift cycle. Longer feels calmer.",
 };
 
 static struct
@@ -52222,7 +52250,7 @@ static const menusearch_provider_t *M_Tooltip_Current(int *index, int *bottom)
 	case m_sound:		if (!soundmenu.search.len) { provider = MENUSEARCH_PROVIDER_SOUND; *index = sound_cursor; } break;
 	case m_game:		if (!gamemenu.search.len) { provider = MENUSEARCH_PROVIDER_GAME; *index = game_cursor; } break;
 	case m_hud:			if (!hudmenu.search.len) { provider = MENUSEARCH_PROVIDER_HUD; *index = hud_cursor; } break;
-	case m_console:		if (!consolemenu.search.len) { provider = MENUSEARCH_PROVIDER_CONSOLE; *index = console_cursor; } break;
+	case m_console:		if (!consolemenu.search.len && !console_field_editing) { provider = MENUSEARCH_PROVIDER_CONSOLE; *index = console_cursor; } break;
 	case m_mouse:		if (!mousemenu.search.len) { provider = MENUSEARCH_PROVIDER_MOUSE; *index = mouse_cursor; } break;
 	case m_controller:
 		provider = MENUSEARCH_PROVIDER_CONTROLLER;
@@ -52285,10 +52313,24 @@ static const char *M_Tooltip_Text(const menusearch_provider_t *p, int index)
 	return text;
 }
 
-/* Greedy word wrap into at most maxlines lines of cols characters. Returns
-   the line count, or 0 when the text doesn't fit: half a sentence is worse
-   than none, so a cramped window just shows no caption. */
-static int M_Tooltip_Wrap(const char *text, int cols, char lines[][MENU_TOOLTIP_MAX_COLS + 1], int maxlines)
+/* The caption for the row under the cursor, or NULL. */
+static const char *M_Tooltip_Caption(int *index, int *bottom)
+{
+	const menusearch_provider_t *p;
+
+	if (m_state == m_skywind)
+	{
+		*index = skywind_cursor;
+		*bottom = 0;
+		return (*index >= 0 && *index < SKYWIND_ITEMS) ? menu_tooltip_skywind[*index] : NULL;
+	}
+	p = M_Tooltip_Current(index, bottom);
+	return p ? M_Tooltip_Text(p, *index) : NULL;
+}
+
+/* Greedy word wrap at width cols. Returns the line count, or maxlines + 1
+   when the text needs more lines than that. */
+static int M_Tooltip_Greedy(const char *text, int cols, char lines[][MENU_TOOLTIP_MAX_COLS + 1], int maxlines)
 {
 	int count = 0;
 
@@ -52297,7 +52339,7 @@ static int M_Tooltip_Wrap(const char *text, int cols, char lines[][MENU_TOOLTIP_
 		int len = (int)strlen(text), cut = len;
 
 		if (count == maxlines)
-			return 0;
+			return maxlines + 1;
 		if (len > cols)
 		{
 			for (cut = cols; cut > 0 && text[cut] != ' '; cut--)
@@ -52305,8 +52347,12 @@ static int M_Tooltip_Wrap(const char *text, int cols, char lines[][MENU_TOOLTIP_
 			if (!cut)
 				cut = cols;
 		}
-		memcpy(lines[count], text, cut);
-		lines[count++][cut] = 0;
+		if (lines)
+		{
+			memcpy(lines[count], text, cut);
+			lines[count][cut] = 0;
+		}
+		count++;
 		text += cut;
 		while (*text == ' ')
 			text++;
@@ -52314,18 +52360,44 @@ static int M_Tooltip_Wrap(const char *text, int cols, char lines[][MENU_TOOLTIP_
 	return count;
 }
 
+/* Balanced word wrap: the fewest lines that fit in cols, then the narrowest
+   width that keeps that line count, so a two-line caption splits near the
+   middle instead of leaving one word dangling. Returns 0 when the text
+   doesn't fit: half a sentence is worse than none. */
+static int M_Tooltip_Wrap(const char *text, int cols, char lines[][MENU_TOOLTIP_MAX_COLS + 1], int maxlines)
+{
+	int count = M_Tooltip_Greedy(text, cols, NULL, maxlines);
+	int lo, hi;
+
+	if (count < 1 || count > maxlines)
+		return 0;
+	lo = ((int)strlen(text) + count - 1) / count;
+	hi = cols;
+	while (lo < hi)
+	{
+		int mid = (lo + hi) / 2;
+		if (M_Tooltip_Greedy(text, mid, NULL, maxlines) <= count)
+			hi = mid;
+		else
+			lo = mid + 1;
+	}
+	return M_Tooltip_Greedy(text, lo, lines, maxlines);
+}
+
+/* The caption slot: one blank line under the menu's last row. The menu's
+   own hint (M_SetMenuHint) shares it, below the caption, so neither moves. */
 static void M_DrawTooltip(void)
 {
 	char lines[MENU_TOOLTIP_MAX_LINES][MENU_TOOLTIP_MAX_COLS + 1];
-	const menusearch_provider_t *p;
-	const char *text;
+	const char *text = NULL, *hint = menu_hint;
 	menucanvas_t mc;
-	int index, bottom, top, cols, avail, count, i;
+	int index = -1, bottom = 0, top, cols, avail, count = 0, i;
 	float alpha;
 
-	if (!menu_tooltips.value || MenuSearch_IsActive() || M_LivePreview_Alpha() > 0.f)
+	if (MenuSearch_IsActive())
 		return;
-	p = M_Tooltip_Current(&index, &bottom);
+	if (menu_tooltips.value && M_LivePreview_Alpha() <= 0.f)
+		text = M_Tooltip_Caption(&index, &bottom);
 	if (m_state != menutooltip.state || index != menutooltip.index || realtime - menutooltip.lastdraw > 0.25)
 	{
 		menutooltip.state = m_state;
@@ -52333,7 +52405,7 @@ static void M_DrawTooltip(void)
 		menutooltip.changed = realtime;
 	}
 	menutooltip.lastdraw = realtime;
-	if (!p || !(text = M_Tooltip_Text(p, index)))
+	if (!text && !hint)
 		return;
 
 	Draw_GetMenuCanvas(&mc);
@@ -52341,14 +52413,25 @@ static void M_DrawTooltip(void)
 	avail = q_min(((int)mc.bottom - 4 - top + (MENU_TOOLTIP_LINE - 8)) / MENU_TOOLTIP_LINE, MENU_TOOLTIP_MAX_LINES);
 	// The footer sits outside the menu bounds, so wrap to the window instead.
 	cols = q_min(((int)(mc.right - mc.left) - 32) / 8, MENU_TOOLTIP_MAX_COLS);
-	if (avail < 1 || cols < 16)
-		return;
-	alpha = (float)CLAMP(0.0, (realtime - menutooltip.changed - MENU_TOOLTIP_SETTLE) / MENU_TOOLTIP_FADE, 1.0);
-	if (alpha <= 0.f)
-		return;
 
-	count = M_Tooltip_Wrap(text, cols, lines, avail);
-	for (i = 0; i < count; i++)
-		M_PrintRGBA(160 - (int)strlen(lines[i]) * 4, top + i * MENU_TOOLTIP_LINE,
-			lines[i], CL_PLColours_Parse("0xffffff"), MENU_TOOLTIP_ALPHA * alpha, false);
+	// Lay the caption out even while it fades in, so the hint under it holds still.
+	if (text && cols >= 16)
+		count = M_Tooltip_Wrap(text, cols, lines, avail - (hint && !menu_hint_fallback ? 1 : 0));
+	if (count)
+	{
+		alpha = (float)CLAMP(0.0, (realtime - menutooltip.changed - MENU_TOOLTIP_SETTLE) / MENU_TOOLTIP_FADE, 1.0);
+		for (i = 0; i < count && alpha > 0.f; i++)
+			M_PrintRGBA(160 - (int)strlen(lines[i]) * 4, top + i * MENU_TOOLTIP_LINE,
+				lines[i], CL_PLColours_Parse("0xffffff"), MENU_TOOLTIP_ALPHA * alpha, false);
+		if (menu_hint_fallback)
+			return;
+	}
+	if (hint)
+	{
+		char hlines[MENU_TOOLTIP_MAX_LINES][MENU_TOOLTIP_MAX_COLS + 1];
+		int hcount = M_Tooltip_Wrap(hint, q_max(cols, 32), hlines, MENU_TOOLTIP_MAX_LINES);
+		for (i = 0; i < hcount; i++)
+			M_PrintRGBA(160 - (int)strlen(hlines[i]) * 4, top + (count + i) * MENU_TOOLTIP_LINE,
+				hlines[i], CL_PLColours_Parse("0xffffff"), 0.6f, false);
+	}
 }

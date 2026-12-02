@@ -53,7 +53,16 @@ bottom of the window; a cramped window shows nothing rather than half a
 sentence. It hides while an inline menu search or the Ctrl/Cmd-K palette is
 open, during live previews, on Display rows that show their own live footer,
 and for rows listed in `menu_tooltip_skip` in `menu.c` (self-explanatory
-settings such as volume). `menu_tooltips 0` turns them off.
+settings such as volume). `menu_tooltips 0`, or Misc > Menu Tooltips, turns
+them off.
+
+Two-line and three-line captions are balanced: the fewest lines that fit, split
+to near-equal widths so no word is left on its own. A menu's own short hint
+("+shift for RGB colors", "strength 0 = disabled") goes through
+`M_SetMenuHint` and is drawn in the same slot under the caption, so the caption
+never jumps when a hint comes and goes. Skywind's four sliders share one
+`r_skywind` cvar, so their captions live in `menu_tooltip_skywind` in `menu.c`
+rather than in the sheet.
 
 **Later: runtime refresh**
 
