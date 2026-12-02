@@ -6982,6 +6982,67 @@ void CL_ManualDownload_f (const char* filename)
 		CL_ManualMapCompanions_Clear();
 }
 
+/* A held mega has no respawn clock until its holder rots back to 100.
+ * Track the holder from //tinfo: the closest superhealth player at the
+ * pickup spot, then their health relative to the peak seen while held. */
+static void CL_UpdateMegaHolder (struct itemtimer_s *timer)
+{
+	scoreboard_t *s;
+
+	timer->held_fraction = 0;
+	if (timer->holder < 0 || !timer->timername ||
+		(q_strcasecmp(timer->timername, "mega") && q_strcasecmp(timer->timername, "mh")))
+		return;
+
+	if (!timer->holder)
+	{
+		float best = 160 * 160;
+		int i;
+		/* Holder lookup only right after pickup; later sends (the 20s respawn
+		 * countdown) would otherwise latch onto an unrelated rotting player. */
+		if (cl.time - timer->start > 2.0)
+		{
+			timer->holder = -1;
+			return;
+		}
+		for (i = 0; i < cl.maxclients; i++)
+		{
+			vec3_t delta;
+			float dist;
+			s = &cl.scores[i];
+			if (!s->name[0] || s->tinfo.time <= cl.time ||
+				!(s->tinfo.items & IT_SUPERHEALTH) || s->tinfo.health <= 100)
+				continue;
+			VectorSubtract(s->tinfo.origin, timer->origin, delta);
+			dist = DotProduct(delta, delta);
+			if (dist < best)
+			{
+				best = dist;
+				timer->holder = i + 1;
+			}
+		}
+		if (!timer->holder)
+			return;
+	}
+
+	if (timer->holder > cl.maxclients)
+	{
+		timer->holder = -1;
+		return;
+	}
+	s = &cl.scores[timer->holder - 1];
+	/* //tinfo is sent on change: a still holder during the 5s rot delay can
+	 * outlive the 5s freshness window, so keep showing the last known value. */
+	if (!s->name[0] || !(s->tinfo.items & IT_SUPERHEALTH) || s->tinfo.health <= 100)
+	{
+		timer->holder = -1;
+		return;
+	}
+	timer->holder_peak = q_max(timer->holder_peak, s->tinfo.health);
+	if (timer->holder_peak > 100)
+		timer->held_fraction = CLAMP(0.0f, (s->tinfo.health - 100) / (timer->holder_peak - 100), 1.0f);
+}
+
 /* Keep the item clock independent of which HUD/renderer passes are enabled. */
 static void CL_UpdateItemTimers (void)
 {
@@ -6998,6 +7059,7 @@ static void CL_UpdateItemTimers (void)
 		}
 		timer->last_update = cl.time;
 		timer->was_paused = cl.paused || cl.match_pause_time > 0;
+		CL_UpdateMegaHolder (timer);
 	}
 }
 
@@ -7636,6 +7698,9 @@ static void CL_ServerExtension_ItemTimer_f (void) // woods #obstimers (FTE)
 	timer->modelindex = 0;
 	timer->skinnum = 0;
 	timer->model_resolved = false;
+	timer->holder = 0;
+	timer->holder_peak = 0;
+	timer->held_fraction = 0;
 	if (entnum > 0 && entnum < (unsigned int)cl.num_entities)
 	{
 		const entity_t *ent = &cl.entities[entnum];

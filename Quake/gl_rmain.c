@@ -3981,7 +3981,7 @@ static void R_DrawLightningBeamsPolygons(void)
  * from the server's //it messages; colors come from the loaded pickup skin. */
 static GLuint itemtimer_program;
 static qboolean itemtimer_shader_failed;
-static GLint itemtimer_fogmode, itemtimer_opacity;
+static GLint itemtimer_fogmode, itemtimer_opacity, itemtimer_held;
 
 typedef struct
 {
@@ -4038,7 +4038,7 @@ static qboolean R_ItemTimerCreateShader (void)
 		"}\n";
 	const GLchar *fs =
 		"#version 110\n"
-		"uniform int FogMode; uniform float Opacity;\n"
+		"uniform int FogMode; uniform float Opacity; uniform float Held;\n"
 		"varying vec2 tc; varying vec4 color; varying float depth;\n"
 		"void main() {\n"
 		" float dist = length(tc);\n"
@@ -4049,8 +4049,12 @@ static qboolean R_ItemTimerCreateShader (void)
 		" float fill = 1.0 - smoothstep(color.a-arcEdge, color.a+arcEdge, angle);\n"
 		" if (color.a <= 0.0) fill = 0.0;\n"
 		" if (color.a >= 1.0) fill = 1.0;\n"
-		" if (ring <= 0.0) discard;\n"
-		" float alpha = ring * mix(0.225, 0.9, fill) * Opacity;\n"
+		/* Held mega: an inner pie that drains with the holder's rot. */
+		" float disc = Held > 0.0 ? 1.0 - smoothstep(0.55-edge, 0.55+edge, dist) : 0.0;\n"
+		" float held = 1.0 - smoothstep(Held-arcEdge, Held+arcEdge, angle);\n"
+		" if (Held >= 1.0) held = 1.0;\n"
+		" if (ring <= 0.0 && disc <= 0.0) discard;\n"
+		" float alpha = max(ring * mix(0.225, 0.9, fill), disc * mix(0.1, 0.7, held)) * Opacity;\n"
 		" float fog = 1.0;\n"
 		" if (FogMode == 2) fog = (gl_Fog.end - depth) / (gl_Fog.end - gl_Fog.start);\n"
 		" else if (FogMode == 3) fog = exp(-gl_Fog.density * depth);\n"
@@ -4066,7 +4070,8 @@ static qboolean R_ItemTimerCreateShader (void)
 	{
 		itemtimer_fogmode = GL_GetUniformLocationFunc(itemtimer_program, "FogMode");
 		itemtimer_opacity = GL_GetUniformLocationFunc(itemtimer_program, "Opacity");
-		if (itemtimer_fogmode >= 0 && itemtimer_opacity >= 0)
+		itemtimer_held = GL_GetUniformLocationFunc(itemtimer_program, "Held");
+		if (itemtimer_fogmode >= 0 && itemtimer_opacity >= 0 && itemtimer_held >= 0)
 			return true;
 	}
 	GL_DeleteProgramTracked(&itemtimer_program);
@@ -4280,6 +4285,7 @@ static void R_DrawItemTimers (void)
 		opacity = CLAMP(0.0, (cl.time - timer->start) / 0.12, 1.0) *
 			CLAMP(0.0, (timer->end - cl.time) / 0.10, 1.0);
 		GL_Uniform1fFunc(itemtimer_opacity, opacity);
+		GL_Uniform1fFunc(itemtimer_held, timer->held_fraction);
 		glColor4f(color[0], color[1], color[2], percent);
 		glBegin(GL_TRIANGLES);
 		for (v = 0; v < decal->numverts; v++)

@@ -535,6 +535,9 @@ typedef struct
 		struct itemtimer_decal_s *decal;
 		double last_update;
 		qboolean was_paused;
+		int holder;			// mega: scoreboard index + 1 while held, -1 once released
+		float holder_peak;	// mega: holder's highest health seen while held
+		float held_fraction;	// mega: remaining rot (0..1), or 0 when not held
 		struct itemtimer_s* next;
 	} *itemtimers;
 
