@@ -53,6 +53,10 @@ typedef struct entity_s entity_t; // woods #clmrotate
 typedef float vec_t; // woods #clmrotate
 typedef vec_t vec3_t[3]; // woods #clmrotate
 
+#define MAX_ATTACHMENT_DEPTH 10
+
+qboolean R_GetAliasTag (entity_t *ent, int tag, float out[3][4]);
+
 qboolean CL_ApplyModelRotation(entity_t* ent, vec3_t angles, float time); // woods #clmrotate
 
 typedef struct aliaslight_sample_s

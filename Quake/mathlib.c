@@ -473,6 +473,24 @@ void R_ConcatRotations (float in1[3][3], float in2[3][3], float out[3][3])
 R_ConcatTransforms
 ================
 */
+void R_EntityTransformMatrix (const vec3_t origin, const vec3_t angles, qboolean aliaspitch, float scale, float out[3][4])
+{
+	vec3_t adjusted, forward, right, up;
+	int i;
+
+	VectorCopy (angles, adjusted);
+	if (aliaspitch)
+		adjusted[PITCH] = -adjusted[PITCH];
+	AngleVectors (adjusted, forward, right, up);
+	for (i = 0; i < 3; i++)
+	{
+		out[i][0] = forward[i] * scale;
+		out[i][1] = -right[i] * scale;
+		out[i][2] = up[i] * scale;
+		out[i][3] = origin[i];
+	}
+}
+
 void R_ConcatTransforms (float in1[3][4], float in2[3][4], float out[3][4])
 {
 	out[0][0] = in1[0][0] * in2[0][0] + in1[0][1] * in2[1][0] +

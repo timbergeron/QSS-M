@@ -1640,75 +1640,51 @@ static qboolean CL_LerpEntity(entity_t *ent, vec3_t org, vec3_t ang, float frac,
 
 static qboolean CL_AttachEntity(entity_t *ent, float frac)
 {
-	entity_t *parent;
-	vec3_t porg, pang;
-	vec3_t paxis[3];
-	vec3_t tmp, fwd, up;
-	unsigned int tagent = ent->netstate.tagentity;
-	int runaway = 0;
+	unsigned int parentnum = ent->netstate.tagentity;
+	int tag = ent->netstate.tagindex;
+	float local[3][4], parentmatrix[3][4], tagmatrix[3][4], combined[3][4];
+	vec3_t origin, angles, forward, up;
+	int depth, i;
+	qboolean aliaspitch = ent->model && ent->model->type == mod_alias;
 
-	while(1)
+	R_EntityTransformMatrix (ent->origin, ent->angles, aliaspitch, 1, local);
+	for (depth = 0; parentnum; depth++)
 	{
-		if (!tagent)
-			return true;	//nothing to do.
-		if (runaway++==10 || tagent >= (unsigned int)cl.num_entities)
-			return false;	//parent isn't valid
-		parent = &cl.entities[tagent];
-
-		if (tagent == cl.viewentity)
-			ent->eflags |= EFLAGS_EXTERIORMODEL;
-
-		if (!parent->model)
+		entity_t *parent;
+		if (depth == MAX_ATTACHMENT_DEPTH || parentnum >= (unsigned int)cl.num_entities)
 			return false;
-		if (0)//tagent < ent-cl_entities)
+		parent = &cl.entities[parentnum];
+		if (!parent->model || parent->msgtime != cl.mtime[0])
+			return false;
+
+		// Read local snapshots even if this parent has already been attached.
+		CL_LerpEntity (parent, origin, angles, frac, NULL);
+		R_EntityTransformMatrix (origin, angles, parent->model->type == mod_alias, 1, parentmatrix);
+		if (R_GetAliasTag (parent, tag, tagmatrix))
 		{
-			tagent = parent->netstate.tagentity;
-			VectorCopy(parent->origin, porg);
-			VectorCopy(parent->angles, pang);
+			R_ConcatTransforms (tagmatrix, local, combined);
+			memcpy (local, combined, sizeof(local));
 		}
-		else
-		{
-			tagent = parent->netstate.tagentity;
-			CL_LerpEntity(parent, porg, pang, frac, NULL);
-		}
+		R_ConcatTransforms (parentmatrix, local, combined);
+		memcpy (local, combined, sizeof(local));
 
-		//FIXME: this code needs to know the exact lerp info of the underlaying model.
-		//however for some idiotic reason, someone decided to figure out what should be displayed somewhere far removed from the code that deals with timing
-		//so we have absolutely no way to get a reliable origin
-		//in the meantime, r_lerpmove 0; r_lerpmodels 0
-		//you might be able to work around it by setting the attached entity to movetype_step to match the attachee, and to avoid EF_MUZZLEFLASH.
-		//personally I'm just going to call it a quakespasm bug that I cba to fix.
-
-		//FIXME: update porg+pang according to the tag index (we don't support md3s/iqms, so we don't need to do anything here yet)
-
-		if (parent->model && parent->model->type == mod_alias)
-			pang[0] *= -1;
-		AngleVectors(pang, paxis[0], paxis[1], paxis[2]);
-
-		if (ent->model && ent->model->type == mod_alias)
-			ent->angles[0] *= -1;
-		AngleVectors(ent->angles, fwd, tmp, up);
-
-		//transform the origin
-		VectorMA(parent->origin, ent->origin[0], paxis[0], tmp);
-		VectorMA(tmp, -ent->origin[1], paxis[1], tmp);
-		VectorMA(tmp, ent->origin[2], paxis[2], ent->origin);
-
-		//transform the forward vector
-		VectorMA(vec3_origin, fwd[0], paxis[0], tmp);
-		VectorMA(tmp, -fwd[1], paxis[1], tmp);
-		VectorMA(tmp, fwd[2], paxis[2], fwd);
-		//transform the up vector
-		VectorMA(vec3_origin, up[0], paxis[0], tmp);
-		VectorMA(tmp, -up[1], paxis[1], tmp);
-		VectorMA(tmp, up[2], paxis[2], up);
-		//regenerate the new angles.
-		VectorAngles(fwd, up, ent->angles);
-		if (ent->model && ent->model->type == mod_alias)
-			ent->angles[0] *= -1;
-
-		ent->eflags |= parent->netstate.eflags & (EFLAGS_VIEWMODEL|EFLAGS_EXTERIORMODEL);
+		if (parentnum == cl.viewentity)
+			ent->eflags |= EFLAGS_EXTERIORMODEL;
+		ent->eflags |= parent->netstate.eflags & (EFLAGS_VIEWMODEL | EFLAGS_EXTERIORMODEL);
+		parentnum = parent->netstate.tagentity;
+		tag = parent->netstate.tagindex;
 	}
+
+	for (i = 0; i < 3; i++)
+	{
+		ent->origin[i] = local[i][3];
+		forward[i] = local[i][0];
+		up[i] = local[i][2];
+	}
+	VectorAngles (forward, up, ent->angles);
+	if (aliaspitch)
+		ent->angles[PITCH] = -ent->angles[PITCH];
+	return true;
 }
 
 /*

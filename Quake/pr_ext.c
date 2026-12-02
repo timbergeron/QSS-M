@@ -6166,24 +6166,144 @@ static void PF_strdecolorize(void)
 
 	G_INT(OFS_RETURN) = PR_SetEngineString(r);
 }
+enum
+{
+	RF_VIEWMODEL		= 1u<<0,	//uses a different view matrix, hidden from mirrors.
+	RF_EXTERNALMODEL	= 1u<<1,	//hidden except in mirrors.
+	RF_DEPTHHACK		= 1u<<2,	//uses a different projection matrix (with depth squished by a third, optionally also using separate viewmodel fov)
+	RF_ADDITIVE			= 1u<<3,	//additive blend mode, because .effects was meant to be handled by the csqc.
+	RF_USEAXIS			= 1u<<4,	//explicit matrix defined in v_forward/v_right/v_up/.origin instead of calculating from angles (yay skew+scale)
+	RF_NOSHADOW			= 1u<<5,	//disable shadows, because .effects was meant to be handled by the csqc.
+	RF_WEIRDFRAMETIMES	= 1u<<6,	//change frame*time fields to need to be translated as realframeNtime='time-frameNtime' to determine which pose to use.
+	RF_FIRSTPERSON		= 1u<<10,
+						//CONSULT OTHER ENGINES BEFORE ADDING NEW FLAGS.
+};
+static qmodel_t *PR_TagModel(const edict_t *ed)
+{
+	float index = ed->v.modelindex;
+	return index > -MAX_MODELS && index < MAX_MODELS ? PR_GetVMModel((int)index) : NULL;
+}
+
+static int PR_TagIndex(float value)
+{
+	return value >= 1 && (double)value <= INT_MAX ? (int)value : 0;
+}
+
+static unsigned int PR_EntityRenderFlags(edict_t *ed)
+{
+	eval_t *field = GetEdictFieldValue(ed, qcvm->extfields.renderflags);
+	return field && field->_float > 0 && (double)field->_float <= UINT_MAX ?
+		(unsigned int)field->_float : 0;
+}
+
+static void PR_TagLocalMatrix(edict_t *ed, int tag, float out[3][4])
+{
+	qmodel_t *model = PR_TagModel(ed);
+	float tagmatrix[3][4], combined[3][4];
+
+	// Like FTE's bonemat_fromentity, tag transforms ignore .scale.
+	R_EntityTransformMatrix (ed->v.origin, ed->v.angles, !model || model->type == mod_alias, 1, out);
+	if (tag > 0 && model && model->type == mod_alias)
+	{
+		const aliashdr_t *hdr = Mod_Extradata (model);
+		// FTE's SSQC frame state is .frame only; CSQC also blends .frame2 by .lerpfrac.
+		qboolean csqc = qcvm == &cl.qcvm;
+		eval_t *second = csqc ? GetEdictFieldValue(ed, qcvm->extfields.frame2) : NULL;
+		eval_t *blend = csqc ? GetEdictFieldValue(ed, qcvm->extfields.lerpfrac) : NULL;
+		float frame = ed->v.frame;
+		float frame2 = second ? second->_float : frame;
+
+		if (isfinite(frame) && isfinite(frame2) && fabs(frame) < INT_MAX && fabs(frame2) < INT_MAX &&
+			Mod_MD3TagTransform(hdr, tag, (int)frame, (int)frame2, blend ? blend->_float : 0, tagmatrix))
+		{
+			R_ConcatTransforms(out, tagmatrix, combined);
+			memcpy(out, combined, sizeof(combined));
+		}
+	}
+}
+
+static qboolean PR_ApplyTagParents(edict_t *ed, float out[3][4], unsigned int *inherited)
+{
+	unsigned int offset;
+	int depth = 0;
+
+	if (qcvm->extfields.tag_entity < 0)
+		return true;
+	while ((offset = GetEdictFieldValue(ed, qcvm->extfields.tag_entity)->edict))
+	{
+		eval_t *index = GetEdictFieldValue(ed, qcvm->extfields.tag_index);
+		float parent[3][4], combined[3][4];
+
+		ed = ED_LiveEdictFromOffset(offset);
+		if (!ed || depth++ == MAX_ATTACHMENT_DEPTH)
+			return false;
+		PR_TagLocalMatrix(ed, index ? PR_TagIndex(index->_float) : 0, parent);
+		R_ConcatTransforms(parent, out, combined);
+		memcpy(out, combined, sizeof(combined));
+		if (inherited)
+			*inherited |= PR_EntityRenderFlags(ed) & (RF_VIEWMODEL | RF_EXTERNALMODEL | RF_DEPTHHACK | RF_FIRSTPERSON);
+	}
+	return true;
+}
+
+static void PF_gettagindex(void)
+{
+	edict_t *ed = ED_LiveEdictFromOffset(G_INT(OFS_PARM0));
+	G_FLOAT(OFS_RETURN) = ed ? Mod_MD3TagIndex(PR_TagModel(ed), G_STRING(OFS_PARM1)) : 0;
+}
+
+static void PF_gettaginfo(void)
+{
+	edict_t *ed = ED_LiveEdictFromOffset(G_INT(OFS_PARM0));
+	float transform[3][4];
+	int i, tag = PR_TagIndex(G_FLOAT(OFS_PARM1));
+
+	if (ed)
+	{
+		PR_TagLocalMatrix(ed, tag, transform);
+		if (!PR_ApplyTagParents(ed, transform, NULL))
+			PR_TagLocalMatrix(ed, tag, transform);
+	}
+	else
+		R_EntityTransformMatrix(vec3_origin, vec3_origin, false, 1, transform);
+
+	for (i = 0; i < 3; i++)
+	{
+		G_FLOAT(OFS_RETURN+i) = transform[i][3];
+		pr_global_struct->v_forward[i] = transform[i][0];
+		pr_global_struct->v_right[i] = -transform[i][1];
+		pr_global_struct->v_up[i] = transform[i][2];
+	}
+	VectorNormalize(pr_global_struct->v_forward);
+	VectorNormalize(pr_global_struct->v_right);
+	VectorNormalize(pr_global_struct->v_up);
+}
+
 static void PF_setattachment(void)
 {
-	edict_t *ent = G_EDICT(OFS_PARM0);
-	edict_t *tagent = G_EDICT(OFS_PARM1);
+	edict_t *ed = ED_LiveEdictFromOffset(G_INT(OFS_PARM0));
+	edict_t *parent = ED_LiveEdictFromOffset(G_INT(OFS_PARM1));
+	eval_t *field;
+	int tag = 0;
+
 	const char *tagname = G_STRING(OFS_PARM2);
-	eval_t *val;
 
-	if (*tagname)
+	if (!ed || ed == qcvm->edicts)
+		return;
+	if (parent && parent != qcvm->edicts && *tagname)
 	{
-		//The model loaders can render MD3/IQM/MD5 geometry, but QSS-M does not yet
-		//retain/query their tags or bones for entity attachments.
-		Con_DWarning("PF_setattachment: model tags are unsupported (requested %s)\n", tagname);
+		qmodel_t *model = PR_TagModel(parent);
+		if (!model)
+			Con_DPrintf("setattachment(edict %i, edict %i, string \"%s\"): Couldn't load model\n",
+				NUM_FOR_EDICT(ed), NUM_FOR_EDICT(parent), tagname);
+		else if (!(tag = Mod_MD3TagIndex(model, tagname)))
+			Con_DPrintf("setattachment(edict %i, edict %i, string \"%s\"): tried to find tag named \"%s\" on entity %i (model \"%s\") but could not find it\n",
+				NUM_FOR_EDICT(ed), NUM_FOR_EDICT(parent), tagname, tagname, NUM_FOR_EDICT(parent), model->name);
 	}
-
-	if ((val = GetEdictFieldValue(ent, qcvm->extfields.tag_entity)))
-		val->edict = EDICT_TO_PROG(tagent);
-	if ((val = GetEdictFieldValue(ent, qcvm->extfields.tag_index)))
-		val->_float = 0;
+	if ((field = GetEdictFieldValue(ed, qcvm->extfields.tag_entity)))
+		field->edict = parent ? EDICT_TO_PROG(parent) : 0;
+	if ((field = GetEdictFieldValue(ed, qcvm->extfields.tag_index)))
+		field->_float = tag;
 }
 static void PF_void_stub(void)
 {
@@ -9991,18 +10111,6 @@ static void PF_m_precache_model(void)
 }
 entity_t *CL_NewTempEntity (void);
 extern int num_temp_entities;
-enum
-{
-	RF_VIEWMODEL		= 1u<<0,	//uses a different view matrix, hidden from mirrors.
-	RF_EXTERNALMODEL	= 1u<<1,	//hidden except in mirrors.
-	RF_DEPTHHACK		= 1u<<2,	//uses a different projection matrix (with depth squished by a third, optionally also using separate viewmodel fov)
-	RF_ADDITIVE			= 1u<<3,	//additive blend mode, because .effects was meant to be handled by the csqc.
-	RF_USEAXIS			= 1u<<4,	//explicit matrix defined in v_forward/v_right/v_up/.origin instead of calculating from angles (yay skew+scale)
-	RF_NOSHADOW			= 1u<<5,	//disable shadows, because .effects was meant to be handled by the csqc.
-	RF_WEIRDFRAMETIMES	= 1u<<6,	//change frame*time fields to need to be translated as realframeNtime='time-frameNtime' to determine which pose to use.
-	RF_FIRSTPERSON		= 1u<<10,
-						//CONSULT OTHER ENGINES BEFORE ADDING NEW FLAGS.
-};
 static byte PR_CSQCApplyColormod(byte base, float scale)
 {
 	float value = base * scale;
@@ -10011,13 +10119,58 @@ static byte PR_CSQCApplyColormod(byte base, float scale)
 		return 0;
 	return (byte)CLAMP(0.0f, value, 255.0f);
 }
+static void PR_CSQC_ApplyAttachment(entity_t *e, float parent[3][4])
+{
+	float local[3][4], world[3][4];
+	vec3_t forward, up;
+	qboolean alias = e->model->type == mod_alias;
+	int i, j;
+
+	R_EntityTransformMatrix(e->origin, e->angles, alias, ENTSCALE_DECODE(e->netstate.scale), local);
+	if (e->csqc_renderflags & CSQC_RENDER_AXIS)
+		for (i = 0; i < 3; i++)
+			for (j = 0; j < 3; j++)
+				local[i][j] = e->csqc_axis[j][i];
+
+	R_ConcatTransforms(parent, local, world);
+	for (i = 0; i < 3; i++)
+	{
+		e->origin[i] = world[i][3];
+		forward[i] = world[i][0];
+		up[i] = world[i][2];
+	}
+	VectorAngles(forward, up, e->angles);
+	if (alias)
+	{
+		// Keep the tag's basis (and scale) for the alias renderer.
+		e->angles[PITCH] = -e->angles[PITCH];
+		e->csqc_renderflags |= CSQC_RENDER_AXIS;
+		for (i = 0; i < 3; i++)
+			for (j = 0; j < 3; j++)
+				e->csqc_axis[i][j] = world[j][i];
+		e->netstate.scale = ENTSCALE_DEFAULT;
+	}
+}
+
 static void PR_addentity_internal(edict_t *ed)	//adds a csqc entity into the scene.
 {
 	qmodel_t *model = PR_GetVMModel(ed->v.modelindex);
 
 	if (model)
 	{
-		entity_t *e = CL_NewTempEntity();
+		eval_t *parent = GetEdictFieldValue(ed, qcvm->extfields.tag_entity);
+		qboolean attached = parent && parent->edict;
+		float transform[3][4];
+		unsigned int inherited = 0;
+		entity_t *e;
+
+		if (attached)
+		{
+			R_EntityTransformMatrix(vec3_origin, vec3_origin, false, 1, transform);
+			if (!PR_ApplyTagParents(ed, transform, &inherited))
+				return;
+		}
+		e = CL_NewTempEntity();
 		if (e)
 		{
 			eval_t *frame2 = GetEdictFieldValue(ed, qcvm->extfields.frame2);
@@ -10030,9 +10183,7 @@ static void PR_addentity_internal(edict_t *ed)	//adds a csqc entity into the sce
 			eval_t *abslight = GetEdictFieldValue(ed, qcvm->extfields.abslight);
 			eval_t *alpha = GetEdictFieldValue(ed, qcvm->extfields.alpha);
 			eval_t *scale = GetEdictFieldValue(ed, qcvm->extfields.scale);
-			eval_t *renderflags = GetEdictFieldValue(ed, qcvm->extfields.renderflags);
-			unsigned int rf = renderflags && isfinite(renderflags->_float) && renderflags->_float > 0.0f &&
-				(double)renderflags->_float <= UINT_MAX ? (unsigned int)renderflags->_float : 0;
+			unsigned int rf = PR_EntityRenderFlags(ed) | inherited;
 			eval_t *netnum = GetEdictFieldValue(ed, qcvm->extfields.entnum);
 			e->csqc_scene_key = netnum && netnum->_float >= 1 && netnum->_float < MAX_EDICTS ?
 				(int)netnum->_float : -NUM_FOR_EDICT(ed);
@@ -10110,6 +10261,8 @@ static void PR_addentity_internal(edict_t *ed)	//adds a csqc entity into the sce
 					e->netstate.scale = ENTSCALE_DEFAULT;
 				}
 			}
+			if (attached)
+				PR_CSQC_ApplyAttachment(e, transform);
 		}
 	}
 }
@@ -12760,7 +12913,7 @@ static struct
 	{"tokenize",		PF_Tokenize,		PF_Tokenize,		441,	PF_Tokenize,58, "float(string s)"},// (KRIMZON_SV_PARSECLIENTCOMMAND)
 	{"argv",			PF_ArgV,			PF_ArgV,			442,	PF_ArgV,59, "string(float n)"},// (KRIMZON_SV_PARSECLIENTCOMMAND
 	{"argc",			PF_ArgC,			PF_ArgC,			0,		PF_ArgC,0, "float()"},
-	{"setattachment",	PF_setattachment,	PF_setattachment,	443,	PF_NoMenu, "void(entity e, entity tagentity, string tagname)", ""},// (DP_GFX_QUAKE3MODELTAGS)
+	{"setattachment",	PF_setattachment,	PF_setattachment,	443,	PF_NoMenu, D("void(entity e, entity tagentity, string tagname)", "Attach a rendered entity to a named MD3 tag. Empty or unknown tags use the parent's origin. Pass world as the parent to detach.")},// (DP_GFX_QUAKE3MODELTAGS)
 	{"search_begin",	PF_search_begin,	PF_search_begin,	444,	PF_search_begin,74, "searchhandle(string pattern, float flags, float quiet, optional string filterpackage)", "initiate a filesystem scan based upon filenames. Be sure to call search_end on the returned handle."},
 	{"search_end",		PF_search_end,		PF_search_end,		445,	PF_search_end,75, "void(searchhandle handle)", ""},
 	{"search_getsize",	PF_search_getsize,	PF_search_getsize,	446,	PF_search_getsize,76, "float(searchhandle handle)", " Retrieves the number of files that were found."},
@@ -12772,6 +12925,8 @@ static struct
 	{"cvar_string",		PF_cvar_string,		PF_cvar_string,		448,	PF_cvar_string,71, "string(string cvarname)"},//DP_QC_CVAR_STRING
 	{"findflags",		PF_findflags,		PF_findflags,		449,	PF_findflags,87, "entity(entity start, .float fld, float match)"},//DP_QC_FINDFLAGS
 	{"findchainflags",	PF_findchainflags,	PF_findchainflags,	450,	PF_findchainflags,88, "entity(.float fld, float match, optional .entity chainfield)"},//DP_QC_FINDCHAINFLAGS
+	{"gettagindex", PF_gettagindex, PF_gettagindex, 451, PF_NoMenu, D("float(entity e, string tagname)", "Returns the one-based index of the named MD3 tag, or zero if it was not found.")},
+	{"gettaginfo", PF_gettaginfo, PF_gettaginfo, 452, PF_NoMenu, D("vector(entity e, float tagindex)", "Returns the world-space position of an MD3 tag, following attachments. Sets v_forward, v_right and v_up. Index zero uses the entity's transform.")},
 	{"dropclient",		PF_dropclient,		PF_NoCSQC,			453,	PF_NoMenu, "void(entity player)"},//DP_SV_BOTCLIENT
 	{"spawnclient",		PF_spawnclient,		PF_NoCSQC,			454,	PF_NoMenu, "entity()", "Spawns a dummy player entity.\nNote that such dummy players will be carried from one map to the next.\nWarning: DP_SV_CLIENTCOLORS DP_SV_CLIENTNAME are not implemented in quakespasm, so use KRIMZON_SV_PARSECLIENTCOMMAND's clientcommand builtin to change the bot's name/colours/skin/team/etc, in the same way that clients would ask."},//DP_SV_BOTCLIENT
 	{"clienttype",		PF_clienttype,		PF_NoCSQC,			455,	PF_NoMenu, "float(entity client)"},//botclient
@@ -12965,6 +13120,11 @@ qboolean PR_NotQEX(unsigned int prot, unsigned int pext1, unsigned int pext2)
 		return false;
 	return true;
 }
+static qboolean PR_Can_MD3Attachments(unsigned int prot, unsigned int pext1, unsigned int pext2)
+{
+	return qcvm == &cl.qcvm || (pext2 & PEXT2_REPLACEMENTDELTAS);
+}
+
 enum
 {
 	QCEVM_SS = 1u<<0,
@@ -12993,7 +13153,8 @@ static const qcextension_t qcextensions[] =
 	{"DP_ENT_SCALE",			PR_Can_Ent_Scale},
 	{"DP_ENT_TRAILEFFECTNUM",	PR_Can_Particles},
 	{"DP_ENT_VIEWMODEL"},	//viewmodelforclient
-	//{"DP_GFX_QUAKE3MODELTAGS"}, //we support attachments but no md3/iqm/tags, so we can't really advertise this (although the builtin is complete if you ignore the lack of md3/iqms/tags)
+	{"DP_GFX_QUAKE3MODELTAGS",	PR_Can_MD3Attachments, NULL, QCEVM_SS|QCEVM_CS},
+	{"DP_QC_GETTAGINFO",		NULL,	NULL,	QCEVM_SS|QCEVM_CS},
 	{"DP_INPUTBUTTONS"},
 	{"DP_QC_AUTOCVARS"},	//they won't update on changes
 	{"DP_QC_ASINACOSATANATAN2TAN"},

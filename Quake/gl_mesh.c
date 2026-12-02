@@ -766,6 +766,62 @@ qboolean Mod_GetShaderNameForSurface(const char *skinfile, const char *surfacena
 	return false;
 }
 
+int Mod_MD3TagIndex (qmodel_t *model, const char *name)
+{
+	const aliashdr_t *hdr;
+	const md3Tag_t *tags;
+	int i;
+
+	if (!*name || !model || model->type != mod_alias)
+		return 0;
+	hdr = Mod_Extradata (model);
+	if (!hdr->nummd3tags)
+		return 0;
+
+	tags = (const md3Tag_t *)((const byte *)hdr + hdr->md3tags);
+	for (i = 0; i < hdr->nummd3tags; i++)
+		if (!strcmp(tags[i].name, name))
+			return i + 1;
+	return 0;
+}
+
+qboolean Mod_MD3TagTransform (const aliashdr_t *hdr, int tag, int frame, int frame2, float blend, float out[3][4])
+{
+	const md3Tag_t *tags, *first, *second;
+	int i, j;
+
+	// Match FTE's Mod_GetTag frame handling.
+	if (tag <= 0 || tag > hdr->nummd3tags || frame < 0)
+		return false;
+	if (frame >= hdr->numframes)
+		frame = hdr->numframes - 1;
+	if (frame2 < 0 || frame2 >= hdr->numframes)
+		frame2 = frame;
+	blend = isfinite(blend) ? CLAMP(0.0f, blend, 1.0f) : 0;
+
+	tags = (const md3Tag_t *)((const byte *)hdr + hdr->md3tags);
+	first = tags + (size_t)frame * hdr->nummd3tags + tag - 1;
+	second = tags + (size_t)frame2 * hdr->nummd3tags + tag - 1;
+	if (blend == 0)
+		second = first;
+	else if (blend == 1)
+		first = second;
+
+	for (i = 0; i < 3; i++)
+	{
+		for (j = 0; j < 3; j++)
+			out[i][j] = first->axis[i][j] * (1 - blend) + second->axis[i][j] * blend;	// FTE's row layout
+		out[i][3] = first->origin[i] * (1 - blend) + second->origin[i] * blend;
+
+		// FTE normalizes the rows of the blended rotation matrix.
+		if (!isfinite(out[i][3]) || !isfinite(out[i][0]) ||
+			!isfinite(out[i][1]) || !isfinite(out[i][2]) ||
+			VectorNormalize(out[i]) == 0)
+			return false;
+	}
+	return true;
+}
+
 qboolean Mod_LoadMD3Model (qmodel_t *mod, void *buffer, size_t file_size)
 {
 	md3Header_t			*pinheader;
@@ -816,6 +872,28 @@ qboolean Mod_LoadMD3Model (qmodel_t *mod, void *buffer, size_t file_size)
 	if ((size_t)numsurfs > (size_t)INT_MAX / (size_t)size)
 		Sys_Error ("%s header too large", diskname);
 	outhdr = (aliashdr_t *) Hunk_AllocName (size * numsurfs, loadname);
+
+	outhdr->nummd3tags = LittleLong (pinheader->numTags);
+	if (outhdr->nummd3tags)
+	{
+		const byte *source = (const byte *)buffer + LittleLong(pinheader->ofsTags);
+		size_t count = (size_t)numframes * outhdr->nummd3tags;
+		int bytes = GLMesh_CheckedHunkSize (count, sizeof(md3Tag_t), "Mod_LoadMD3Model");
+		md3Tag_t *tags = Hunk_Alloc (bytes);
+
+		outhdr->md3tags = (byte *)tags - (byte *)outhdr;
+		memcpy (tags, source, bytes);
+		for (size_t i = 0; i < count; i++)
+		{
+			tags[i].name[sizeof(tags[i].name) - 1] = 0;
+			for (int axis = 0; axis < 3; axis++)
+			{
+				tags[i].origin[axis] = LittleFloat(tags[i].origin[axis]);
+				for (int component = 0; component < 3; component++)
+					tags[i].axis[axis][component] = LittleFloat(tags[i].axis[axis][component]);
+			}
+		}
+	}
 
 	for (numskinfiles = 0; numskinfiles < countof(skinfile); numskinfiles++)
 	{	//q3 doesn't really support multiple skins any other way. plus this lets us fix up some texture paths...

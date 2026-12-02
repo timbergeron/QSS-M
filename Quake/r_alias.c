@@ -229,20 +229,20 @@ Returns the offset of the first vertex's meshxyz_t.xyz in the vbo for the given
 model and pose.
 =============
 */
-static const void *GLARB_GetXYZOffset_MDL (aliashdr_t *hdr, int pose)
+static const void *GLARB_GetXYZOffset_MDL (const qmodel_t *model, aliashdr_t *hdr, int pose)
 {
 	const size_t xyzoffs = offsetof (meshxyz_mdl_t, xyz);
-	return GL_AliasVertexOffset (currententity->model, hdr->vbovertofs + (hdr->numverts_vbo * pose * sizeof (meshxyz_mdl_t)) + xyzoffs);
+	return GL_AliasVertexOffset (model, hdr->vbovertofs + ((size_t)hdr->numverts_vbo * pose * sizeof (meshxyz_mdl_t)) + xyzoffs);
 }
-static const void *GLARB_GetXYZOffset_MDLQF (aliashdr_t *hdr, int pose)
+static const void *GLARB_GetXYZOffset_MDLQF (const qmodel_t *model, aliashdr_t *hdr, int pose)
 {
 	const size_t xyzoffs = offsetof (meshxyz_mdl16_t, xyz);
-	return GL_AliasVertexOffset (currententity->model, hdr->vbovertofs + (hdr->numverts_vbo * pose * sizeof (meshxyz_mdl16_t)) + xyzoffs);
+	return GL_AliasVertexOffset (model, hdr->vbovertofs + ((size_t)hdr->numverts_vbo * pose * sizeof (meshxyz_mdl16_t)) + xyzoffs);
 }
-static const void *GLARB_GetXYZOffset_MD3 (aliashdr_t *hdr, int pose)
+static const void *GLARB_GetXYZOffset_MD3 (const qmodel_t *model, aliashdr_t *hdr, int pose)
 {
 	const size_t xyzoffs = offsetof (meshxyz_md3_t, xyz);
-	return GL_AliasVertexOffset (currententity->model, hdr->vbovertofs + (hdr->numverts_vbo * pose * sizeof (meshxyz_md3_t)) + xyzoffs);
+	return GL_AliasVertexOffset (model, hdr->vbovertofs + ((size_t)hdr->numverts_vbo * pose * sizeof (meshxyz_md3_t)) + xyzoffs);
 }
 
 /*
@@ -253,20 +253,20 @@ Returns the offset of the first vertex's meshxyz_t.normal in the vbo for the
 given model and pose.
 =============
 */
-static const void *GLARB_GetNormalOffset_MDL (aliashdr_t *hdr, int pose)
+static const void *GLARB_GetNormalOffset_MDL (const qmodel_t *model, aliashdr_t *hdr, int pose)
 {
 	const size_t normaloffs = offsetof (meshxyz_mdl_t, normal);
-	return GL_AliasVertexOffset (currententity->model, hdr->vbovertofs + (hdr->numverts_vbo * pose * sizeof (meshxyz_mdl_t)) + normaloffs);
+	return GL_AliasVertexOffset (model, hdr->vbovertofs + ((size_t)hdr->numverts_vbo * pose * sizeof (meshxyz_mdl_t)) + normaloffs);
 }
-static const void *GLARB_GetNormalOffset_MDLQF (aliashdr_t *hdr, int pose)
+static const void *GLARB_GetNormalOffset_MDLQF (const qmodel_t *model, aliashdr_t *hdr, int pose)
 {
 	const size_t normaloffs = offsetof (meshxyz_mdl16_t, normal);
-	return GL_AliasVertexOffset (currententity->model, hdr->vbovertofs + (hdr->numverts_vbo * pose * sizeof (meshxyz_mdl16_t)) + normaloffs);
+	return GL_AliasVertexOffset (model, hdr->vbovertofs + ((size_t)hdr->numverts_vbo * pose * sizeof (meshxyz_mdl16_t)) + normaloffs);
 }
-static const void *GLARB_GetNormalOffset_MD3 (aliashdr_t *hdr, int pose)
+static const void *GLARB_GetNormalOffset_MD3 (const qmodel_t *model, aliashdr_t *hdr, int pose)
 {
 	const size_t normaloffs = offsetof (meshxyz_md3_t, normal);
-	return GL_AliasVertexOffset (currententity->model, hdr->vbovertofs + (hdr->numverts_vbo * pose * sizeof (meshxyz_md3_t)) + normaloffs);
+	return GL_AliasVertexOffset (model, hdr->vbovertofs + ((size_t)hdr->numverts_vbo * pose * sizeof (meshxyz_md3_t)) + normaloffs);
 }
 
 /*
@@ -2313,29 +2313,29 @@ static void GL_BindAliasPose (aliashdr_t *paliashdr, const lerpdata_t *lerpdata)
 	case PV_QUAKE1:
 		GL_VertexAttribPointerFunc (texCoordsAttrIndex, 2, GL_FLOAT, GL_FALSE, 0, GL_AliasVertexOffset (currententity->model, paliashdr->vbostofs));
 
-		GL_VertexAttribPointerFunc (pose1VertexAttrIndex, 4, GL_UNSIGNED_BYTE, GL_FALSE, sizeof (meshxyz_mdl_t), GLARB_GetXYZOffset_MDL (paliashdr, lerpdata->pose1));
-		GL_VertexAttribPointerFunc (pose2VertexAttrIndex, 4, GL_UNSIGNED_BYTE, GL_FALSE, sizeof (meshxyz_mdl_t), GLARB_GetXYZOffset_MDL (paliashdr, lerpdata->pose2));
+		GL_VertexAttribPointerFunc (pose1VertexAttrIndex, 4, GL_UNSIGNED_BYTE, GL_FALSE, sizeof (meshxyz_mdl_t), GLARB_GetXYZOffset_MDL (currententity->model, paliashdr, lerpdata->pose1));
+		GL_VertexAttribPointerFunc (pose2VertexAttrIndex, 4, GL_UNSIGNED_BYTE, GL_FALSE, sizeof (meshxyz_mdl_t), GLARB_GetXYZOffset_MDL (currententity->model, paliashdr, lerpdata->pose2));
 		// GL_TRUE to normalize the signed bytes to [-1 .. 1]
-		GL_VertexAttribPointerFunc (pose1NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_mdl_t), GLARB_GetNormalOffset_MDL (paliashdr, lerpdata->pose1));
-		GL_VertexAttribPointerFunc (pose2NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_mdl_t), GLARB_GetNormalOffset_MDL (paliashdr, lerpdata->pose2));
+		GL_VertexAttribPointerFunc (pose1NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_mdl_t), GLARB_GetNormalOffset_MDL (currententity->model, paliashdr, lerpdata->pose1));
+		GL_VertexAttribPointerFunc (pose2NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_mdl_t), GLARB_GetNormalOffset_MDL (currententity->model, paliashdr, lerpdata->pose2));
 		break;
 	case PV_QUAKEFORGE:
 		GL_VertexAttribPointerFunc (texCoordsAttrIndex, 2, GL_FLOAT, GL_FALSE, 0, GL_AliasVertexOffset (currententity->model, paliashdr->vbostofs));
 
-		GL_VertexAttribPointerFunc (pose1VertexAttrIndex, 4, GL_UNSIGNED_SHORT, GL_FALSE, sizeof (meshxyz_mdl16_t), GLARB_GetXYZOffset_MDLQF (paliashdr, lerpdata->pose1));
-		GL_VertexAttribPointerFunc (pose2VertexAttrIndex, 4, GL_UNSIGNED_SHORT, GL_FALSE, sizeof (meshxyz_mdl16_t), GLARB_GetXYZOffset_MDLQF (paliashdr, lerpdata->pose2));
+		GL_VertexAttribPointerFunc (pose1VertexAttrIndex, 4, GL_UNSIGNED_SHORT, GL_FALSE, sizeof (meshxyz_mdl16_t), GLARB_GetXYZOffset_MDLQF (currententity->model, paliashdr, lerpdata->pose1));
+		GL_VertexAttribPointerFunc (pose2VertexAttrIndex, 4, GL_UNSIGNED_SHORT, GL_FALSE, sizeof (meshxyz_mdl16_t), GLARB_GetXYZOffset_MDLQF (currententity->model, paliashdr, lerpdata->pose2));
 		// GL_TRUE to normalize the signed bytes to [-1 .. 1]
-		GL_VertexAttribPointerFunc (pose1NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_mdl16_t), GLARB_GetNormalOffset_MDLQF (paliashdr, lerpdata->pose1));
-		GL_VertexAttribPointerFunc (pose2NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_mdl16_t), GLARB_GetNormalOffset_MDLQF (paliashdr, lerpdata->pose2));
+		GL_VertexAttribPointerFunc (pose1NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_mdl16_t), GLARB_GetNormalOffset_MDLQF (currententity->model, paliashdr, lerpdata->pose1));
+		GL_VertexAttribPointerFunc (pose2NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_mdl16_t), GLARB_GetNormalOffset_MDLQF (currententity->model, paliashdr, lerpdata->pose2));
 		break;
 	case PV_QUAKE3:
 		GL_VertexAttribPointerFunc (texCoordsAttrIndex, 2, GL_FLOAT, GL_FALSE, 0, GL_AliasVertexOffset (currententity->model, paliashdr->vbostofs));
 
-		GL_VertexAttribPointerFunc (pose1VertexAttrIndex, 4, GL_SHORT, GL_FALSE, sizeof (meshxyz_md3_t), GLARB_GetXYZOffset_MD3 (paliashdr, lerpdata->pose1));
-		GL_VertexAttribPointerFunc (pose2VertexAttrIndex, 4, GL_SHORT, GL_FALSE, sizeof (meshxyz_md3_t), GLARB_GetXYZOffset_MD3 (paliashdr, lerpdata->pose2));
+		GL_VertexAttribPointerFunc (pose1VertexAttrIndex, 4, GL_SHORT, GL_FALSE, sizeof (meshxyz_md3_t), GLARB_GetXYZOffset_MD3 (currententity->model, paliashdr, lerpdata->pose1));
+		GL_VertexAttribPointerFunc (pose2VertexAttrIndex, 4, GL_SHORT, GL_FALSE, sizeof (meshxyz_md3_t), GLARB_GetXYZOffset_MD3 (currententity->model, paliashdr, lerpdata->pose2));
 		// GL_TRUE to normalize the signed bytes to [-1 .. 1]
-		GL_VertexAttribPointerFunc (pose1NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_md3_t), GLARB_GetNormalOffset_MD3 (paliashdr, lerpdata->pose1));
-		GL_VertexAttribPointerFunc (pose2NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_md3_t), GLARB_GetNormalOffset_MD3 (paliashdr, lerpdata->pose2));
+		GL_VertexAttribPointerFunc (pose1NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_md3_t), GLARB_GetNormalOffset_MD3 (currententity->model, paliashdr, lerpdata->pose1));
+		GL_VertexAttribPointerFunc (pose2NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_md3_t), GLARB_GetNormalOffset_MD3 (currententity->model, paliashdr, lerpdata->pose2));
 		break;
 	case PV_IQM:
 		{
@@ -3023,7 +3023,7 @@ void GL_DrawAliasFrame (aliashdr_t *paliashdr, lerpdata_t lerpdata)
 					glColorPointer(4, GL_FLOAT, 0, vc);
 				}
 				GL_BindBuffer (GL_ARRAY_BUFFER, currententity->model->meshvbo);
-				glVertexPointer(3, GL_SHORT, sizeof (meshxyz_md3_t), GLARB_GetXYZOffset_MD3 (paliashdr, lerpdata.pose2));
+				glVertexPointer(3, GL_SHORT, sizeof (meshxyz_md3_t), GLARB_GetXYZOffset_MD3 (currententity->model, paliashdr, lerpdata.pose2));
 			}
 		}
 		break;
@@ -3359,6 +3359,21 @@ void R_SetupAliasFrame (aliashdr_t *paliashdr, entity_t *e, lerpdata_t *lerpdata
 	}
 	else
 		lerpdata->bonestate = NULL;
+}
+
+qboolean R_GetAliasTag (entity_t *ent, int tag, float out[3][4])
+{
+	aliashdr_t *hdr;
+	lerpdata_t pose;
+
+	if (tag <= 0 || !ent->model || ent->model->type != mod_alias)
+		return false;
+	hdr = Mod_Extradata (ent->model);
+	if (tag > hdr->nummd3tags)
+		return false;
+
+	R_SetupAliasFrame (hdr, ent, &pose);
+	return Mod_MD3TagTransform (hdr, tag, pose.pose1, pose.pose2, pose.blend, out);
 }
 
 /*
@@ -4148,16 +4163,16 @@ static void R_AliasInst_BindAttribs (qmodel_t *model, aliashdr_t *hdr,
 		if (!same_mesh || r_alias_inst_bind.pose1 != lerp->pose1)
 		{
 			GL_VertexAttribPointerFunc (pose1VertexAttrIndex, 4, GL_UNSIGNED_BYTE, GL_FALSE,
-				sizeof(meshxyz_mdl_t), GLARB_GetXYZOffset_MDL(hdr, lerp->pose1));
+				sizeof(meshxyz_mdl_t), GLARB_GetXYZOffset_MDL(model, hdr, lerp->pose1));
 			GL_VertexAttribPointerFunc (pose1NormalAttrIndex, 4, GL_BYTE, GL_TRUE,
-				sizeof(meshxyz_mdl_t), GLARB_GetNormalOffset_MDL(hdr, lerp->pose1));
+				sizeof(meshxyz_mdl_t), GLARB_GetNormalOffset_MDL(model, hdr, lerp->pose1));
 		}
 		if (!same_mesh || r_alias_inst_bind.pose2 != lerp->pose2)
 		{
 			GL_VertexAttribPointerFunc (pose2VertexAttrIndex, 4, GL_UNSIGNED_BYTE, GL_FALSE,
-				sizeof(meshxyz_mdl_t), GLARB_GetXYZOffset_MDL(hdr, lerp->pose2));
+				sizeof(meshxyz_mdl_t), GLARB_GetXYZOffset_MDL(model, hdr, lerp->pose2));
 			GL_VertexAttribPointerFunc (pose2NormalAttrIndex, 4, GL_BYTE, GL_TRUE,
-				sizeof(meshxyz_mdl_t), GLARB_GetNormalOffset_MDL(hdr, lerp->pose2));
+				sizeof(meshxyz_mdl_t), GLARB_GetNormalOffset_MDL(model, hdr, lerp->pose2));
 		}
 		r_alias_inst_bind.model = model;
 		r_alias_inst_bind.hdr = hdr;
@@ -5666,27 +5681,27 @@ static void GL_DrawAliasShadow_GLSL (aliasglsl_t *glsl, aliashdr_t *paliashdr, l
 	case PV_QUAKE1:
 		GL_VertexAttribPointerFunc (texCoordsAttrIndex, 2, GL_FLOAT, GL_FALSE, 0, GL_AliasVertexOffset (e->model, paliashdr->vbostofs));
 
-		GL_VertexAttribPointerFunc (pose1VertexAttrIndex, 4, GL_UNSIGNED_BYTE, GL_FALSE, sizeof (meshxyz_mdl_t), GLARB_GetXYZOffset_MDL (paliashdr, lerpdata.pose1));
-		GL_VertexAttribPointerFunc (pose2VertexAttrIndex, 4, GL_UNSIGNED_BYTE, GL_FALSE, sizeof (meshxyz_mdl_t), GLARB_GetXYZOffset_MDL (paliashdr, lerpdata.pose2));
+		GL_VertexAttribPointerFunc (pose1VertexAttrIndex, 4, GL_UNSIGNED_BYTE, GL_FALSE, sizeof (meshxyz_mdl_t), GLARB_GetXYZOffset_MDL (e->model, paliashdr, lerpdata.pose1));
+		GL_VertexAttribPointerFunc (pose2VertexAttrIndex, 4, GL_UNSIGNED_BYTE, GL_FALSE, sizeof (meshxyz_mdl_t), GLARB_GetXYZOffset_MDL (e->model, paliashdr, lerpdata.pose2));
 		// GL_TRUE to normalize the signed bytes to [-1 .. 1]
-		GL_VertexAttribPointerFunc (pose1NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_mdl_t), GLARB_GetNormalOffset_MDL (paliashdr, lerpdata.pose1));
-		GL_VertexAttribPointerFunc (pose2NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_mdl_t), GLARB_GetNormalOffset_MDL (paliashdr, lerpdata.pose2));
+		GL_VertexAttribPointerFunc (pose1NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_mdl_t), GLARB_GetNormalOffset_MDL (e->model, paliashdr, lerpdata.pose1));
+		GL_VertexAttribPointerFunc (pose2NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_mdl_t), GLARB_GetNormalOffset_MDL (e->model, paliashdr, lerpdata.pose2));
 		break;
 	case PV_QUAKEFORGE:
 		GL_VertexAttribPointerFunc (texCoordsAttrIndex, 2, GL_FLOAT, GL_FALSE, 0, GL_AliasVertexOffset (e->model, paliashdr->vbostofs));
 
-		GL_VertexAttribPointerFunc (pose1VertexAttrIndex, 4, GL_UNSIGNED_SHORT, GL_FALSE, sizeof (meshxyz_mdl16_t), GLARB_GetXYZOffset_MDLQF (paliashdr, lerpdata.pose1));
-		GL_VertexAttribPointerFunc (pose2VertexAttrIndex, 4, GL_UNSIGNED_SHORT, GL_FALSE, sizeof (meshxyz_mdl16_t), GLARB_GetXYZOffset_MDLQF (paliashdr, lerpdata.pose2));
-		GL_VertexAttribPointerFunc (pose1NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_mdl16_t), GLARB_GetNormalOffset_MDLQF (paliashdr, lerpdata.pose1));
-		GL_VertexAttribPointerFunc (pose2NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_mdl16_t), GLARB_GetNormalOffset_MDLQF (paliashdr, lerpdata.pose2));
+		GL_VertexAttribPointerFunc (pose1VertexAttrIndex, 4, GL_UNSIGNED_SHORT, GL_FALSE, sizeof (meshxyz_mdl16_t), GLARB_GetXYZOffset_MDLQF (e->model, paliashdr, lerpdata.pose1));
+		GL_VertexAttribPointerFunc (pose2VertexAttrIndex, 4, GL_UNSIGNED_SHORT, GL_FALSE, sizeof (meshxyz_mdl16_t), GLARB_GetXYZOffset_MDLQF (e->model, paliashdr, lerpdata.pose2));
+		GL_VertexAttribPointerFunc (pose1NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_mdl16_t), GLARB_GetNormalOffset_MDLQF (e->model, paliashdr, lerpdata.pose1));
+		GL_VertexAttribPointerFunc (pose2NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_mdl16_t), GLARB_GetNormalOffset_MDLQF (e->model, paliashdr, lerpdata.pose2));
 		break;
 	case PV_QUAKE3:
 		GL_VertexAttribPointerFunc (texCoordsAttrIndex, 2, GL_FLOAT, GL_FALSE, 0, GL_AliasVertexOffset (e->model, paliashdr->vbostofs));
 
-		GL_VertexAttribPointerFunc (pose1VertexAttrIndex, 4, GL_SHORT, GL_FALSE, sizeof (meshxyz_md3_t), GLARB_GetXYZOffset_MD3 (paliashdr, lerpdata.pose1));
-		GL_VertexAttribPointerFunc (pose2VertexAttrIndex, 4, GL_SHORT, GL_FALSE, sizeof (meshxyz_md3_t), GLARB_GetXYZOffset_MD3 (paliashdr, lerpdata.pose2));
-		GL_VertexAttribPointerFunc (pose1NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_md3_t), GLARB_GetNormalOffset_MD3 (paliashdr, lerpdata.pose1));
-		GL_VertexAttribPointerFunc (pose2NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_md3_t), GLARB_GetNormalOffset_MD3 (paliashdr, lerpdata.pose2));
+		GL_VertexAttribPointerFunc (pose1VertexAttrIndex, 4, GL_SHORT, GL_FALSE, sizeof (meshxyz_md3_t), GLARB_GetXYZOffset_MD3 (e->model, paliashdr, lerpdata.pose1));
+		GL_VertexAttribPointerFunc (pose2VertexAttrIndex, 4, GL_SHORT, GL_FALSE, sizeof (meshxyz_md3_t), GLARB_GetXYZOffset_MD3 (e->model, paliashdr, lerpdata.pose2));
+		GL_VertexAttribPointerFunc (pose1NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_md3_t), GLARB_GetNormalOffset_MD3 (e->model, paliashdr, lerpdata.pose1));
+		GL_VertexAttribPointerFunc (pose2NormalAttrIndex, 4, GL_BYTE, GL_TRUE, sizeof (meshxyz_md3_t), GLARB_GetNormalOffset_MD3 (e->model, paliashdr, lerpdata.pose2));
 		break;
 	case PV_IQM:
 		{
@@ -5832,7 +5847,7 @@ static qboolean GL_PrepareAliasShadow (entity_t *e, alias_shadow_rec_t *rec)
 
 	R_LightPointCachedAlias (e, e->origin, 0); // woods #shadowglsl -- reuse the static-entity light cache instead of re-tracing
 	shade = (((lightcolor[0] + lightcolor[1] + lightcolor[2]) / 3) / 128); // woods (R00k) : fade light based on ambientlight
-	rec->lheight = currententity->origin[2] - lightspot[2];
+	rec->lheight = e->origin[2] - lightspot[2];
 	rec->alpha = CLAMP (0.0f, entalpha * shade * r_shadows.value, 1.0f); // woods (R00k) : fade light based on ambientlight
 	return true;
 }

@@ -1490,14 +1490,12 @@ void SV_BuildEntityState(client_t *client, edict_t *ent, entity_state_t *state)
 		state->abslight = (byte)(CLAMP(0.0f, val->_float, 1.0f) * 255.0f);
 	state->traileffectnum = qcvm->extfields.traileffectnum>=0?GetEdictFieldValue(ent, qcvm->extfields.traileffectnum)->_float:0;
 	state->emiteffectnum = qcvm->extfields.emiteffectnum>=0?GetEdictFieldValue(ent, qcvm->extfields.emiteffectnum)->_float:0;
-	if ((val = GetEdictFieldValue(ent, qcvm->extfields.tag_entity)) && val->edict)
-		state->tagentity = NUM_FOR_EDICT(PROG_TO_EDICT(val->edict));
-	else
-		state->tagentity = 0;
-	if ((val = GetEdictFieldValue(ent, qcvm->extfields.tag_index)))
-		state->tagindex = val->_float;
-	else
-		state->tagindex = 0;
+	val = GetEdictFieldValue(ent, qcvm->extfields.tag_entity);
+	state->tagentity = val && val->edict && ED_LiveEdictFromOffset(val->edict) ?
+		NUM_FOR_EDICT(PROG_TO_EDICT(val->edict)) : 0;
+	val = GetEdictFieldValue(ent, qcvm->extfields.tag_index);
+	state->tagindex = state->tagentity && val && val->_float > 0 && val->_float < 256 ?
+		(byte)val->_float : 0;
 	state->effects = SV_TranslateQEXEffects ((unsigned int)ent->v.effects);
 	if ((val = GetEdictFieldValue(ent, qcvm->extfields.modelflags)))
 		state->effects |= ((unsigned int)val->_float)<<24;
@@ -1650,8 +1648,14 @@ invisible:
 				parent = ent;
 				if (fld_tag_entity >= 0)
 				{
-					while (((eval_t *)((float *)&parent->v + fld_tag_entity))->edict)
-						parent = PROG_TO_EDICT(((eval_t *)((float *)&parent->v + fld_tag_entity))->edict);
+					unsigned int offset;
+					int depth = 0;
+					while ((offset = GetEdictFieldValue(parent, fld_tag_entity)->edict))
+					{
+						parent = ED_LiveEdictFromOffset(offset);
+						if (!parent || depth++ == MAX_ATTACHMENT_DEPTH)
+							goto invisible;
+					}
 				}
 				{
 					// ignore if not touching a PV leaf

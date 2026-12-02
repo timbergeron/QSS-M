@@ -399,6 +399,8 @@ typedef struct {
 	int					numboneposes;		//spike -- for iqm
 	int					numbones;			//spike -- for iqm
 	intptr_t			boneinfo;			//spike -- for iqm, boneinfo_t[numbones]
+	int				nummd3tags;		// names and poses are stored with the alias cache
+	intptr_t			md3tags;
 	intptr_t			boneposedata;		//spike -- for iqm, bonepose_t[numboneposes*numbones]
 	enum
 	{
@@ -418,6 +420,10 @@ typedef struct {
 	intptr_t			texels[MAX_SKINS];	// only for player skins
 	maliasframedesc_t	frames[1];	// variable sized
 } aliashdr_t;
+
+struct qmodel_s;
+int Mod_MD3TagIndex (struct qmodel_s *model, const char *name);
+qboolean Mod_MD3TagTransform (const aliashdr_t *hdr, int tag, int frame, int frame2, float blend, float out[3][4]);
 
 typedef struct {
 	short		xyz[3];

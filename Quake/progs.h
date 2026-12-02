@@ -240,6 +240,7 @@ void PR_RunWarning (const char *error, ...) FUNC_PRINTF(1,2);
 void ED_PrintEdicts (void);
 void ED_PrintNum (int ent);
 
+edict_t *ED_LiveEdictFromOffset(unsigned int offset);
 eval_t *GetEdictFieldValue(edict_t *ed, int fldofs);	//handles invalid offsets with a null
 int ED_FindFieldOffset (const char *name);
 

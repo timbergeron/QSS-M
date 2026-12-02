@@ -267,6 +267,15 @@ const char *PR_GetFunctionName (func_t fnum)
 GetEdictFieldValue
 ============
 */
+edict_t *ED_LiveEdictFromOffset(unsigned int offset)
+{
+	edict_t *ed;
+	if (offset % qcvm->edict_size || offset / qcvm->edict_size >= (unsigned int)qcvm->num_edicts)
+		return NULL;
+	ed = PROG_TO_EDICT(offset);
+	return ed->free ? NULL : ed;
+}
+
 eval_t *GetEdictFieldValue(edict_t *ed, int fldofs)
 {
 	if (fldofs < 0)
