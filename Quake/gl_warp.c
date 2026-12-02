@@ -1395,7 +1395,8 @@ void R_TeleportPrepare (void)
 					if (!savedents[j]->is_static)
 						cl_visedicts[cl_numvisedicts++] = savedents[j];
 				/* CL_RelinkEntities hides our body in the first-person view. */
-				if (pass && cl.viewentity > 0 && cl.viewentity < cl.num_entities && cl_numvisedicts < cl_maxvisedicts)
+				/* Eyecam observers have no model; don't queue a modelless reflection. */
+				if (pass && cl.viewentity > 0 && cl.viewentity < cl.num_entities && cl.entities[cl.viewentity].model && cl_numvisedicts < cl_maxvisedicts)
 				{
 					for (j = 0; j < cl_numvisedicts; j++)
 						if (cl_visedicts[j] == &cl.entities[cl.viewentity])
