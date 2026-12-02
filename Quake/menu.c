@@ -9044,6 +9044,15 @@ void M_Menu_Setup_f (void)
 	IN_UpdateGrabs();
 }
 
+/* back from the color picker: keep pending name/hostname/color edits */
+static void M_Menu_Setup_Resume_f (void)
+{
+	key_dest = key_menu;
+	m_state = m_setup;
+	m_entersound = true;
+	IN_UpdateGrabs();
+}
+
 qboolean chasewasnotactive; // woods #3rdperson
 qboolean flyme; // woods #3rdperson
 
@@ -9446,7 +9455,7 @@ forward:
 		if (setup_cursor == SETUP_CURSOR_COLORPICKER)
 		{
 			m_entersound = true;
-			colorpicker_return_fn = M_Menu_Setup_f;
+			colorpicker_return_fn = M_Menu_Setup_Resume_f;
 			M_Menu_ColorPicker_f();
 			break;
 		}
@@ -26093,19 +26102,31 @@ typedef struct
 
 static tools_circle_shader_t tools_circle_shader;
 
-static void ColorPicker_ReturnToParent(void)
+static qboolean ColorPicker_CanApply(void)
+{
+	return colorpicker_return_fn == M_Menu_Crosshair_f;
+}
+
+/* apply = commit the picked color to the caller (Enter/A); otherwise the
+   picker was cancelled and the caller's color is left untouched */
+static void ColorPicker_ReturnToParent(qboolean apply)
 {
 	void (*return_fn)(void) = colorpicker_return_fn;
 	colorpicker_return_fn = NULL;
 
-	/* If we came from the crosshair menu, commit the current picker color to the crosshair color cvar */
 	if (return_fn == M_Menu_Crosshair_f)
 	{
-		byte rgb[3];
-		hsvtorgb(toolsmenu.hue, toolsmenu.saturation, toolsmenu.value, rgb);
-		plcolour_t c = Tools_ColorFromRGB(rgb[0], rgb[1], rgb[2]);
-		Cvar_Set("scr_crosshaircolor", CL_PLColours_ToString(c));
-		q_strlcpy(last_crosshair_color, CL_PLColours_ToString(c), sizeof(last_crosshair_color));
+		if (apply)
+		{
+			byte rgb[3];
+			hsvtorgb(toolsmenu.hue, toolsmenu.saturation, toolsmenu.value, rgb);
+			plcolour_t c = Tools_ColorFromRGB(rgb[0], rgb[1], rgb[2]);
+			Cvar_Set("scr_crosshaircolor", CL_PLColours_ToString(c));
+			q_strlcpy(last_crosshair_color, CL_PLColours_ToString(c), sizeof(last_crosshair_color));
+		}
+		M_Menu_Crosshair_f();
+		crosshair_cursor = CROSSHAIR_COLOR_PICKER;
+		return;
 	}
 
 	if (return_fn)
@@ -26677,7 +26698,9 @@ static void Tools_DrawInfo(const byte rgb[3])
 	else
 		M_Print(rgb_box_x + 8, info_y + 8, rgb_line);
 
-	const char* hint = "Click boxes above to copy";
+	const char* hint = ColorPicker_CanApply()
+		? "Enter apply, Esc cancel, click to copy"
+		: "Click boxes above to copy";
 	int hint_x = (320 - (int)strlen(hint) * 8) / 2;
 	M_Print(hint_x, Tools_GetHintY(), hint);
 }
@@ -26751,7 +26774,7 @@ void M_ColorPicker_Key(int k)
 	case K_BBUTTON:
 	case K_MOUSE4:
 	case K_MOUSE2:
-		ColorPicker_ReturnToParent();
+		ColorPicker_ReturnToParent(false);
 		break;
 
 	case K_LEFTARROW:
@@ -26819,6 +26842,11 @@ void M_ColorPicker_Key(int k)
 	case K_ENTER:
 	case K_KP_ENTER:
 	case K_ABUTTON:
+		if (ColorPicker_CanApply())
+		{
+			ColorPicker_ReturnToParent(true);
+			break;
+		}
 		Tools_CopyHexToClipboard();
 		S_LocalSound("misc/menu1.wav");
 		break;
