@@ -1289,7 +1289,12 @@ static qboolean R_IsAliasOutlineXray(entity_t *e, vec3_t color, float *alpha, fl
 	if (local_playernum >= 0 && cl.scores[local_playernum].name[0])
 	{
 		can_classify_team = true;
-		is_same_team = (cl.scores[playernum].pants.basic == cl.scores[local_playernum].pants.basic);
+		/* FFA (no team scores): everyone is an enemy, matching the
+		 * gl_enemycolor model tint, even if their pants match ours. */
+		if (!cls.demoplayback && !cl.teamcolor[0])
+			is_same_team = false;
+		else
+			is_same_team = (cl.scores[playernum].pants.basic == cl.scores[local_playernum].pants.basic);
 	}
 
 	if (target_mode == XRAY_TARGET_ENEMY || target_mode == XRAY_TARGET_TEAM)
