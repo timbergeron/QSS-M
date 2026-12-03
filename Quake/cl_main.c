@@ -366,6 +366,7 @@ static qboolean cl_ctfpug_any_swapped = false;
 
 void CL_ClearState (void)
 {
+	memset (&cl_csqcstatus, 0, sizeof (cl_csqcstatus));	// cl_status mustn't show the last server's csqc during signon
 	cl_ctfpug_any_swapped = false;
 	CL_Translate_MapChanged();
 	SCR_ResetTitle ();
@@ -6546,6 +6547,13 @@ void CL_ResetCSProgsDownload(void)
 	cl_csprogs_badkey_reported = false;
 }
 
+/* Records the download stage's outcome for cl_status; always "don't wait". */
+static qboolean CL_CSProgsDownloadStatus(const char *text)
+{
+	q_strlcpy(cl_csqcstatus.download, text, sizeof(cl_csqcstatus.download));
+	return false;
+}
+
 static qboolean CL_CheckCSProgsDownload(void)
 {
 	extern cvar_t cl_nocsqc, cl_download_csprogs;
@@ -6553,10 +6561,10 @@ static qboolean CL_CheckCSProgsDownload(void)
 	const char *val;
 	unsigned int hash, size;
 
-	if (!pr_checkextension.value || cl_nocsqc.value || !cl_download_csprogs.value)
-		return false;
-	if (sv.active || cls.demoplayback)
-		return false;	// a local server's csprogs.dat is already on disk; demos can't download
+	if (!pr_checkextension.value || cl_nocsqc.value)
+		return CL_CSProgsDownloadStatus("not needed (csqc disabled)");
+	if (sv.active || cls.demoplayback)	// a local server's csprogs.dat is already on disk; demos can't download
+		return CL_CSProgsDownloadStatus(sv.active ? "not needed (local server)" : "not needed (demo)");
 	if (cls.download.active && CL_DownloadIsCSProgs(cls.download.current))
 	{	/* Optional content: a server that never answers must not hold the
 		 * signon forever. Abort after a stretch with no bytes arriving. */
@@ -6579,7 +6587,7 @@ static qboolean CL_CheckCSProgsDownload(void)
 
 	val = Info_GetKey(cl.serverinfo, "*csprogs", hashbuf, sizeof(hashbuf));
 	if (!*val)
-		return false;	// server has no csqc
+		return CL_CSProgsDownloadStatus("server has no csqc");
 	{	// both keys must be whole numbers (an absent size is allowed)
 		const char *sizeval = Info_GetKey(cl.serverinfo, "*csprogssize", sizebuf, sizeof(sizebuf));
 		char *hashend, *sizeend;
@@ -6593,7 +6601,7 @@ static qboolean CL_CheckCSProgsDownload(void)
 				Con_Warning("corrupt *csprogs key in serverinfo\n");
 				cl_csprogs_badkey_reported = true;
 			}
-			return false;
+			return CL_CSProgsDownloadStatus("skipped (corrupt *csprogs key)");
 		}
 		hash = (unsigned int)h;
 		size = (unsigned int)sz;
@@ -6601,8 +6609,13 @@ static qboolean CL_CheckCSProgsDownload(void)
 	if ((size_t)q_snprintf(versioned, sizeof(versioned), "csprogsvers/%x.dat", hash) >= sizeof(versioned))
 		return false;
 
-	if (CL_CSProgsFileMatches(versioned, hash, size) || CL_CSProgsFileMatches(CL_CSPROGS_DOWNLOAD_NAME, hash, size))
-		return false;
+	if (CL_CSProgsFileMatches(versioned, hash, size))
+		return CL_CSProgsDownloadStatus(cl_csprogs_attempted && cl_csprogs_attempted_hash == hash ?
+			va("downloaded (%s)", versioned) : va("cached (%s)", versioned));
+	if (CL_CSProgsFileMatches(CL_CSPROGS_DOWNLOAD_NAME, hash, size))
+		return CL_CSProgsDownloadStatus("not needed (local csprogs.dat matches)");
+	if (!cl_download_csprogs.value)
+		return CL_CSProgsDownloadStatus("skipped (cl_download_csprogs 0)");
 	if (cl_csprogs_attempted && cl_csprogs_attempted_hash == hash)
 	{	// tried this build on this connection and still have no good copy
 		if (!cl_csprogs_failure_reported)
@@ -6610,19 +6623,21 @@ static qboolean CL_CheckCSProgsDownload(void)
 			Con_Printf("CSQC download failed. Continuing without server CSQC.\n");
 			cl_csprogs_failure_reported = true;
 		}
-		return false;
+		return CL_CSProgsDownloadStatus("failed");
 	}
-	if (cl.wronggamedir && allow_download.value != 3)
-		return false;	// same rule as every other download
+	if (cl.wronggamedir && allow_download.value != 3)	// same rule as every other download
+		return CL_CSProgsDownloadStatus("skipped (gamedir differs from the server's)");
 	if (size > CL_CSPROGS_MAX_SIZE)
 	{
 		Con_Printf("Not downloading %s: too large\n", CL_CSPROGS_DOWNLOAD_NAME);
-		return false;
+		return CL_CSProgsDownloadStatus("skipped (too large)");
 	}
-	if (!allow_download.value || !CL_ServerDownloadAvailable())
+	if (!allow_download.value)
+		return CL_CSProgsDownloadStatus("skipped (allow_download 0)");
+	if (!CL_ServerDownloadAvailable())
 	{
 		Con_DPrintf("Not downloading %s: server downloads unavailable\n", CL_CSPROGS_DOWNLOAD_NAME);
-		return false;
+		return CL_CSProgsDownloadStatus("skipped (server downloads unavailable)");
 	}
 
 	cl_csprogs_attempted = true;
@@ -6633,6 +6648,7 @@ static qboolean CL_CheckCSProgsDownload(void)
 	cl_csprogs_expected_hash = hash;
 	cl_csprogs_expected_size = size;
 
+	CL_CSProgsDownloadStatus("in progress");
 	CL_DownloadProgress_Begin(CL_CSPROGS_DOWNLOAD_NAME);
 	q_strlcpy(cls.download.savename, versioned, sizeof(cls.download.savename));
 	cls.download.chunked = !!(cl.protocol_pext1 & PEXT1_CHUNKEDDOWNLOADS);
@@ -8595,6 +8611,153 @@ static void CL_Name_Completion_f (cvar_t *cvar, const char *partial)
 		Con_AddNameToTabList (item->name, partial, match_partial);
 }
 
+/* cl_status: our gamedir, plus the server's when it differs (that skips downloads, csprogs.dat included) */
+static void CL_StatusGamedir (void)
+{
+	Con_Printf ("gamedir          : %s\n", COM_GetGameNames (true));
+	if (cl.wronggamedir && *cl.server_gamedir)
+		Con_Printf ("server gamedir   : %s (differs)\n", cl.server_gamedir);
+}
+
+/*
+==============
+CL_Status_f
+
+FTE-named connection status (FTE: engine/client/cl_main.c CL_Status_f).
+Only the parts QSS-M tracks; the csqc section explains what happened to
+the server's module, separating the download result from the load state.
+==============
+*/
+static void CL_Status_f (void)
+{
+	char		buf[64];
+	const char	*addr;
+	const char	*hash, *size;
+	const char	*proto;
+
+	if (cls.state != ca_connected)
+	{
+		Con_Printf ("not connected\n");
+		return;
+	}
+
+	addr = cls.demoplayback ? "demo playback" : (cls.netcon ? NET_QSocketGetTrueAddressString (cls.netcon) : NULL);
+	Con_Printf ("server address   : %s\n", (addr && *addr) ? addr : (sv.active ? "local" : "unknown"));
+	switch (cl.protocol)
+	{
+	case PROTOCOL_NETQUAKE:
+		proto = (cls.netcon && NET_QSocketGetProQuakeAngleHack (cls.netcon)) ? "ProQuake" : "NetQuake";
+		break;
+	case PROTOCOL_FITZQUAKE:		proto = "FitzQuake";	break;
+	case PROTOCOL_RMQ:				proto = "RMQ";			break;
+	case PROTOCOL_VERSION_BJP3:		proto = "BJP3";			break;
+	case PROTOCOL_VERSION_DP7:		proto = "DPP7";			break;
+	default:						proto = "Unknown";		break;
+	}
+	Con_Printf ("network protocol : %s (%i)%s\n", proto, cl.protocol, (cl.protocol_pext1 || cl.protocol_pext2) ? " + FTE extensions" : "");
+	// just the more interesting extensions, as FTE does
+	if (cl.protocol_pext1 & PEXT1_CSQC)
+		Con_Printf ("\tcsqc info\n");
+	if (cl.protocol_pext1 & PEXT1_CHUNKEDDOWNLOADS)
+		Con_Printf ("\tchunked downloads\n");
+	if (cl.protocol_pext2 & PEXT2_VOICECHAT)
+		Con_Printf ("\tvoice chat\n");
+	if (cl.protocol_pext2 & PEXT2_REPLACEMENTDELTAS)
+		Con_Printf ("\treplacement deltas\n");
+	if (cl.protocol_pext2 & PEXT2_PREDINFO)
+		Con_Printf ("\tinput acks\n");
+	if (cl.protocol_pext2 & PEXT2_INFOBLOBS)
+		Con_Printf ("\tinfoblobs\n");
+	// FTE only says "extended coords"; name the encoding, since 999 alone doesn't say which one the server chose
+	if (cl.protocolflags & PRFL_FLOATCOORD)
+		Con_Printf ("coordinates      : 32-bit float\n");
+	else if (cl.protocolflags & PRFL_INT32COORD)
+		Con_Printf ("coordinates      : 32-bit fixed\n");
+	else if (cl.protocolflags & PRFL_24BITCOORD)
+		Con_Printf ("coordinates      : 24-bit fixed\n");
+	else
+		Con_Printf ("coordinates      : 16-bit fixed\n");
+
+	if (cl.worldmodel)
+	{
+		char	mapname[MAX_QPATH];
+		int		secs = (int)q_max (cl.time, 0.0);
+		if (secs >= 3600)
+			Con_Printf ("map uptime       : %i:%02i:%02i\n", secs / 3600, (secs / 60) % 60, secs % 60);
+		else
+			Con_Printf ("map uptime       : %i:%02i\n", secs / 60, secs % 60);
+		COM_FileBase (cl.worldmodel->name, mapname, sizeof (mapname));
+		Con_Printf ("current map      : %s (%s)\n", mapname, cl.levelname);
+	}
+
+	if (cl_csqcstatus.loaded && cl.qcvm.progs)
+		Con_Printf ("csqc             : loaded, %s\n", cl_csqcstatus.state);
+	else
+		Con_Printf ("csqc             : %s\n", *cl_csqcstatus.state ? cl_csqcstatus.state : "not loaded yet");
+
+	hash = Info_GetKey (cl.serverinfo, "*csprogs", buf, sizeof (buf));
+	if (*hash)
+	{
+		char sizebuf[32];
+		q_strlcpy (sizebuf, hash, sizeof (sizebuf));	// Info_GetKey reuses buf
+		size = Info_GetKey (cl.serverinfo, "*csprogssize", buf, sizeof (buf));
+		if (*size)
+			Con_Printf ("csqc server      : %08x, %lu bytes\n", (unsigned int)strtoul (sizebuf, NULL, 0), strtoul (size, NULL, 0));
+		else
+			Con_Printf ("csqc server      : %08x\n", (unsigned int)strtoul (sizebuf, NULL, 0));
+	}
+	if (*cl_csqcstatus.download)
+		Con_Printf ("csqc download    : %s\n", cl_csqcstatus.download);
+
+	if (!cl_csqcstatus.loaded || !cl.qcvm.progs)
+	{
+		CL_StatusGamedir ();
+		return;
+	}
+
+	Con_Printf ("csqc file        : %s (%u KB, %08x)\n", cl_csqcstatus.file, (cl_csqcstatus.size + 1023) / 1024, cl_csqcstatus.hash);
+	Con_Printf ("csqc entry points:%s%s%s%s\n",
+		cl.qcvm.extfuncs.CSQC_UpdateView ? " CSQC_UpdateView" : "",
+		cl.qcvm.extfuncs.CSQC_DrawHud ? " CSQC_DrawHud" : "",
+		cl.qcvm.extfuncs.CSQC_DrawScores ? " CSQC_DrawScores" : "",
+		(cl.qcvm.extfuncs.CSQC_UpdateView || cl.qcvm.extfuncs.CSQC_DrawHud || cl.qcvm.extfuncs.CSQC_DrawScores) ? "" : " none");
+	if (!cl.qcvm.extfuncs.CSQC_UpdateView)
+		Con_Printf ("engine hud       : %s\n", cl.qcvm.extfuncs.CSQC_DrawHud ? "partial (sbar drawn by CSQC_DrawHud)" : "on");
+	else
+		Con_Printf ("engine hud       : %s\n", PR_CSQC_EngineHudRequested () ? "on (requested by csqc)" : "off (owned by csqc)");
+
+	if (cl.qcvm.edicts)
+	{
+		int i, active = 0;
+		for (i = 0; i < cl.qcvm.num_edicts; i++)
+		{
+			edict_t *ed = (edict_t *)((byte *)cl.qcvm.edicts + i * cl.qcvm.edict_size);
+			// same rule as ED_Alloc: a recently freed entity can't be reused yet
+			if (ed->free && (ed->freetime < 2 || cl.qcvm.time - ed->freetime > 0.5))
+				continue;
+			active++;
+		}
+		Con_Printf ("csqc entities    : %i/%i/%i (strings: %i)\n", active, cl.qcvm.num_edicts, cl.qcvm.max_edicts,
+			cl.qcvm.numknownstrings);	// the string table grows, so there's no max to show
+	}
+	{
+		int count;
+		for (count = 1; count < MAX_MODELS; count++)
+			if (!*cl.model_name_csqc[count])
+				break;
+		Con_Printf ("csqc models      : %i/%i\n", count, MAX_MODELS);
+		Con_Printf ("client sounds    : %i\n", S_NumKnownSfx ());
+#ifdef PSET_SCRIPT
+		for (count = 1; count < MAX_PARTICLETYPES; count++)
+			if (!cl.local_particle_precache[count].name)
+				break;
+		if (count != 1)
+			Con_Printf ("csqc particles   : %i/%i\n", count, MAX_PARTICLETYPES);
+#endif
+	}
+	CL_StatusGamedir ();
+}
+
 /*
 =================
 CL_Init
@@ -8714,6 +8877,7 @@ void CL_Init (void)
 	Cmd_AddCommand ("jumpdemo", CL_JumpDemo_f);
 
 	Cmd_AddCommand ("tracepos", CL_Tracepos_f); //johnfitz
+	Cmd_AddCommand ("cl_status", CL_Status_f);
 	Cmd_AddCommand ("viewpos", CL_Viewpos_f); //johnfitz
 
 	Cmd_AddCommand("entdump", &CL_Entdump_f); // woods #entcopy

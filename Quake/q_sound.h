@@ -144,6 +144,7 @@ void S_ApplySettings (void);
 void S_DeferMixRate (void);
 void S_ExtraUpdate (void);
 int S_GetMasterVolumeScale (void);
+int S_NumKnownSfx (void);
 void S_SetMasterVolumeScale (float scale);
 void S_ClearPrecache (void);
 qboolean S_SoundPreview_Play (const char *name, float gain, qboolean loop);

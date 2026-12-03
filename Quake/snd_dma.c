@@ -459,6 +459,11 @@ extern char mute[2]; // woods #usermute #mute
 
 static SDL_AtomicInt snd_mastervolume_scale = {256};
 
+int S_NumKnownSfx (void)	// cl_status
+{
+	return num_sfx;
+}
+
 int S_GetMasterVolumeScale (void)
 {
 	return SDL_GetAtomicInt (&snd_mastervolume_scale);

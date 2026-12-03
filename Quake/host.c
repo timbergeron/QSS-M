@@ -3300,12 +3300,22 @@ static qboolean CL_QueueClientStringCommand(const char *command)
 	return true;
 }
 
+csqc_status_t cl_csqcstatus;
+
 static qboolean CL_LoadCSProgs(void)
 {
 	qboolean fullcsqc = false;
 	int i;
 	PR_ClearProgs(&cl.qcvm);
 	PR_SwitchQCVM(&cl.qcvm);
+	cl_csqcstatus.loaded = false;
+	cl_csqcstatus.announce = false;
+	cl_csqcstatus.file[0] = '\0';
+	cl_csqcstatus.size = cl_csqcstatus.hash = 0;
+	if (!pr_checkextension.value)
+		q_strlcpy(cl_csqcstatus.state, "disabled (pr_checkextension 0)", sizeof(cl_csqcstatus.state));
+	else if (cl_nocsqc.value)
+		q_strlcpy(cl_csqcstatus.state, "disabled (cl_nocsqc 1)", sizeof(cl_csqcstatus.state));
 	if (pr_checkextension.value && !cl_nocsqc.value)
 	{	//only try to use csqc if qc extensions are enabled.
 		char versionedname[MAX_QPATH];
@@ -3326,11 +3336,41 @@ static qboolean CL_LoadCSProgs(void)
 
 		//try csprogs.dat first, then fall back on progs.dat in case someone tried merging the two.
 		//we only care about it if it actually contains a CSQC_DrawHud, otherwise its either just a (misnamed) ssqc progs or a full csqc progs that would just crash us on 3d stuff.
-		if ((*versionedname &&	PR_LoadProgs(versionedname, false, PROGHEADER_CRC, pr_csqcbuiltins, pr_csqcnumbuiltins) && (qcvm->extfuncs.CSQC_DrawHud||qcvm->extfuncs.CSQC_DrawScores||cl.qcvm.extfuncs.CSQC_UpdateView))||
-			(*val &&			PR_LoadProgs(val,			false, PROGHEADER_CRC, pr_csqcbuiltins, pr_csqcnumbuiltins) && (qcvm->extfuncs.CSQC_DrawHud||qcvm->extfuncs.CSQC_DrawScores||cl.qcvm.extfuncs.CSQC_UpdateView))||
-			(					PR_LoadProgs("csprogs.dat", false, PROGHEADER_CRC, pr_csqcbuiltins, pr_csqcnumbuiltins) && (qcvm->extfuncs.CSQC_DrawHud||qcvm->extfuncs.CSQC_DrawScores||cl.qcvm.extfuncs.CSQC_UpdateView))||
-			(					PR_LoadProgs("progs.dat",   false, PROGHEADER_CRC, pr_csqcbuiltins, pr_csqcnumbuiltins) && (qcvm->extfuncs.CSQC_DrawHud||cl.qcvm.extfuncs.CSQC_UpdateView)))
+		const char *candidates[4];
+		const char *loadedname = NULL, *rejectedname = NULL;
+		int c;
+		candidates[0] = versionedname;
+		candidates[1] = val;
+		candidates[2] = "csprogs.dat";
+		candidates[3] = "progs.dat";	// merged progs: no DrawScores-only modules here
+		for (c = 0; c < 4 && !loadedname; c++)
 		{
+			if (!*candidates[c])
+				continue;
+			if (PR_LoadProgs(candidates[c], false, PROGHEADER_CRC, pr_csqcbuiltins, pr_csqcnumbuiltins))
+			{
+				if (qcvm->extfuncs.CSQC_DrawHud || qcvm->extfuncs.CSQC_UpdateView ||
+					(c < 3 && qcvm->extfuncs.CSQC_DrawScores))
+					loadedname = candidates[c];
+			}
+			else if (c < 3 && !rejectedname && COM_FileExists(candidates[c], NULL))
+				rejectedname = candidates[c];	// PR_LoadProgs printed why (crc/abi)
+		}
+		if (*versionedname && !loadedname)
+		{	// the server has csqc and nothing usable loaded: say so on connect
+			if (rejectedname)
+				q_snprintf(cl_csqcstatus.state, sizeof(cl_csqcstatus.state), "not loaded (%s: unsupported format)", rejectedname);
+			else
+				q_strlcpy(cl_csqcstatus.state, "not loaded (no module available)", sizeof(cl_csqcstatus.state));
+			cl_csqcstatus.announce = true;
+		}
+		else if (!loadedname)
+			q_strlcpy(cl_csqcstatus.state, "not loaded (server has none)", sizeof(cl_csqcstatus.state));
+		if (loadedname)
+		{
+			q_strlcpy(cl_csqcstatus.file, loadedname, sizeof(cl_csqcstatus.file));
+			cl_csqcstatus.size = (unsigned int)qcvm->progssize;
+			cl_csqcstatus.hash = qcvm->progshash;
 			qcvm->max_edicts = CLAMP (MIN_EDICTS,(int)max_edicts.value,MAX_EDICTS);
 			qcvm->edicts = (edict_t *) malloc (qcvm->max_edicts*qcvm->edict_size);
 			qcvm->num_edicts = qcvm->reserved_edicts = 1;
@@ -3345,6 +3385,10 @@ static qboolean CL_LoadCSProgs(void)
 			{	//okay, it doesn't match. full csqc is disallowed to prevent cheats, but we still allow simplecsqc...
 				if (!qcvm->extfuncs.CSQC_DrawHud)
 				{	//no simplecsqc entry points... abort entirely!
+					q_snprintf(cl_csqcstatus.state, sizeof(cl_csqcstatus.state),
+						"not loaded (%s doesn't match the server and has no CSQC_DrawHud)", loadedname);
+					cl_csqcstatus.file[0] = '\0';
+					cl_csqcstatus.announce = !!*versionedname;
 					PR_ClearProgs(qcvm);
 					PR_SwitchQCVM(NULL);
 					return true;
@@ -3405,6 +3449,14 @@ static qboolean CL_LoadCSProgs(void)
 			if (qcvm->extfuncs.CSQC_WorldLoaded)
 				PR_ExecuteProgram(qcvm->extfuncs.CSQC_WorldLoaded);
 			qcvm->worldlocked = true;
+
+			if (fullcsqc)
+				q_strlcpy(cl_csqcstatus.state, cls.demoplayback ? "full (demo)" : "full", sizeof(cl_csqcstatus.state));
+			else
+				q_strlcpy(cl_csqcstatus.state, *versionedname ? "limited (doesn't match the server's module)" :
+					"limited (server has no csqc)", sizeof(cl_csqcstatus.state));
+			cl_csqcstatus.loaded = true;
+			cl_csqcstatus.announce = true;
 
 			if (fullcsqc)
 			{
@@ -3719,6 +3771,15 @@ void _Host_Frame (double time)
 				cl.sendprespawn = false;
 				vid.recalc_refdef = true;
 				CL_ConnectTimingMark("prespawn sent (precache done)");
+				if (cl_csqcstatus.announce)	// once per load: a retried signon reloads csqc
+				{
+					if (cl_csqcstatus.loaded)
+						Con_Printf("CSQC loaded: %s (%u KB, %s)\n", cl_csqcstatus.file,
+							(cl_csqcstatus.size + 1023) / 1024, cl_csqcstatus.state);
+					else
+						Con_Printf("CSQC %s\n", cl_csqcstatus.state);
+					cl_csqcstatus.announce = false;
+				}
 			}
 		}
 		else if (!cls.message.cursize)

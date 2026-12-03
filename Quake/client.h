@@ -639,6 +639,19 @@ qboolean CL_ViewingQ3ItemBobbingItem (void);
 
 void CL_EstablishConnection (const char *host);
 void CL_ResetCSProgsDownload (void);
+
+/* What happened to this map's CSQC, filled by the csprogs download stage and
+ * CL_LoadCSProgs; read by the connect line and cl_status. */
+typedef struct
+{
+	char		download[128];	// download stage outcome
+	char		state[128];		// "full", "limited (...)" or why nothing loaded
+	char		file[MAX_QPATH];	// module that loaded
+	unsigned int	size, hash;		// of the loaded module
+	qboolean	loaded;
+	qboolean	announce;		// print the load line once prespawn is queued
+} csqc_status_t;
+extern csqc_status_t cl_csqcstatus;
 qboolean CL_BeginConnect (const char *host);
 void CL_ConnectFrame (void);
 qboolean CL_CancelConnect (void);
