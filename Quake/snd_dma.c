@@ -1496,7 +1496,8 @@ static void S_UpdateAmbientSounds (void)
 	}
 
 	l = Mod_PointInLeaf (listener_origin, cl.worldmodel);
-	S_SetUnderwaterIntensity(l ? S_UnderwaterIntensityForContents(l->contents) : 0.f); // woods #waterfx (ironwail)
+	S_SetUnderwaterIntensity(cl.forceunderwater ? 1.f :
+		(l ? S_UnderwaterIntensityForContents(l->contents) : 0.f));
 	if (!l || !ambient_level.value)
 	{
 		for (ambient_channel = 0; ambient_channel < NUM_AMBIENTS; ambient_channel++)

@@ -296,6 +296,8 @@ typedef struct client_s
 	double lastmovetime;
 	qboolean usingpmove;	//using the SV_RunClientCommand entrypoint, or getting pmove thrust upon them serverside (disables sv_user.c+movetype stuff, enables provides pmove hints to the client)
 	qboolean nq_onground;	//previous legacy NQ physics ground state; must remain per-client
+	qboolean forceunderwater;	// QuakeC raised waterlevel to fully submerged.
+	qboolean sent_forceunderwater;	// Last override queued for this client.
 
 	char userinfo[1024];	//spike -- for csqc to (ab)use.
 	unsigned char chat_ignore[(MAX_SCOREBOARD + 7) / 8];
@@ -488,6 +490,7 @@ void SV_BroadcastPrintf (const char *fmt, ...) FUNC_PRINTF(1,2);
 
 qboolean SV_PushDisplacement(edict_t *pusher, vec3_t move, vec3_t amove);
 void SV_Physics (double frametime);
+void SV_RunPlayerPostThink (client_t *client);
 
 qboolean SV_CheckBottom (edict_t *ent);
 qboolean SV_CheckWater (edict_t *ent);

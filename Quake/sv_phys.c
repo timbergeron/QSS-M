@@ -1236,13 +1236,16 @@ static qboolean SV_PushMoveLinear (edict_t *pusher, vec3_t move, float movetime)
 		else
 			riding = true;
 
-	// remove the onground flag for non-players
-		if (check->v.movetype != MOVETYPE_WALK)
-			if (!pr_checkextension.value || check->v.groundentity != pusher_prog) //unless they're already riding us (prevents grenade sound spam)
-			{
-				check->v.flags = (int)check->v.flags & ~FL_ONGROUND;
-				SV_PushCache_RefreshEdict (check);
-			}
+		// Let items fall when a pusher disappears (e.g. the shotgun in Gibtropolis).
+		// Keep settled grenades grounded so the pusher doesn't retrigger their bounce sound.
+		if (check->v.movetype != MOVETYPE_WALK &&
+			!(riding && pr_checkextension.value &&
+			  (check->v.movetype == MOVETYPE_BOUNCE ||
+			   (check->v.movetype == MOVETYPE_EXT_BOUNCEMISSILE && qcvm->brokenbouncemissile))))
+		{
+			check->v.flags = (int)check->v.flags & ~FL_ONGROUND;
+			SV_PushCache_RefreshEdict (check);
+		}
 
 		VectorCopy (check->v.origin, entorig);
 		VectorCopy (check->v.origin, moved_from[num_moved]);
@@ -1704,9 +1707,9 @@ void SV_WalkMove (edict_t *ent)
 	ent->v. velocity[2] = 0;
 	clip = SV_FlyMove (ent, qcvm->frametime, &steptrace);
 
-// check for stuckness, possibly due to the limited precision of floats
-// in the clipping hulls
-	if (clip)
+// Keep the vanilla unstick nudge in classic mode. In extended physics it can
+// push the player into a narrow gap at the E3M2 pillar.
+	if (clip && !pr_checkextension.value)
 	{
 		if ( fabs(oldorg[1] - ent->v.origin[1]) < 0.03125
 		&& fabs(oldorg[0] - ent->v.origin[0]) < 0.03125 )
@@ -1741,6 +1744,18 @@ void SV_WalkMove (edict_t *ent)
 	}
 }
 
+
+void SV_RunPlayerPostThink (client_t *client)
+{
+	edict_t *ent = client->edict;
+	qboolean wasunderwater = ent->v.waterlevel >= 3;
+
+	pr_global_struct->self = EDICT_TO_PROG(ent);
+	PR_ExecuteProgram (pr_global_struct->PlayerPostThink);
+
+	// Alkaline's liquid brushes can set waterlevel in PlayerPostThink.
+	client->forceunderwater = !wasunderwater && ent->v.waterlevel >= 3;
+}
 
 /*
 ================
@@ -1837,8 +1852,7 @@ void SV_Physics_Client (edict_t	*ent, int num)
 	SV_LinkEdict (ent, true);
 
 	pr_global_struct->time = qcvm->time;
-	pr_global_struct->self = EDICT_TO_PROG(ent);
-	PR_ExecuteProgram (pr_global_struct->PlayerPostThink);
+	SV_RunPlayerPostThink (&svs.clients[num-1]);
 
 	Host_GiveInfiniteAmmoRefill (&svs.clients[num-1], ent);
 }

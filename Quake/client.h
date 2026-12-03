@@ -112,6 +112,9 @@ typedef struct
 	vec3_t	channelfade;		// scripted particle light RGB fade per second
 	vec3_t	color;				//johnfitz -- lit support via lordhavoc
 	qboolean csqc_owned;	// QC-created lights remain queryable by restricted HUDs
+	float	map_intensity;		// positive for rerelease dynamiclight entities
+	vec3_t	cone_dir;
+	float	cone_cos;			// <= -1 for an omnidirectional map light
 } dlight_t;
 
 
@@ -334,6 +337,7 @@ typedef struct
 	qboolean	paused;			// send over by server
 	qboolean	onground;
 	qboolean	inwater;
+	qboolean	forceunderwater;	// QuakeC liquid brushes can submerge the player in an empty leaf.
 
 	int			intermission;	// don't change view angle, full screen, etc
 	int			completed_time;	// latched at intermission start

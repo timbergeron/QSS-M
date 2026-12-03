@@ -3492,7 +3492,8 @@ static void R_GrassBuildDlightList (const msurface_t *s, const entity_t *ent, gr
 			continue;
 
 		light = &cl_dlights[lnum];
-		if (light->die < cl.time || (light->spawn > cl.mtime[0] && cls.demoplayback) || !light->radius)
+		if (light->die < cl.time || (light->spawn > cl.mtime[0] && cls.demoplayback) || !light->radius ||
+			light->map_intensity > 0)
 			continue;
 		stylescale = R_DlightStyleScale(light);
 		if (stylescale <= 0.0f)
@@ -8603,6 +8604,9 @@ static qboolean RSceneCache_DlightsMatchLastJob (const struct rscenecache_s *cac
 		if (DotProduct (delta, delta) > eps * eps ||
 			fabs (cur->radius - old->radius) > eps ||
 			cur->minlight != old->minlight ||
+			cur->map_intensity != old->map_intensity ||
+			cur->cone_cos != old->cone_cos ||
+			!VectorCompare (cur->cone_dir, old->cone_dir) ||
 			!VectorCompare (cur->color, old->color))
 			return false;
 	}
@@ -8842,7 +8846,8 @@ start:
 			t = l;if (t < 0) t = 0;else if (t > surf->extents[1]) t = surf->extents[1];
 			t = l - t;
 			// compare to minimum light
-			if ((s*s+t*t+facedist*facedist) < maxdist)
+			if (light->map_intensity > 0 ? R_MapDlightTouchesSurface(light, lightorg, surf) :
+				(s*s+t*t+facedist*facedist) < maxdist)
 			{
 				if (surf->dlightframe != framecount) // not dynamic until now
 				{

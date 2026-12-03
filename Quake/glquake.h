@@ -545,6 +545,10 @@ extern int lightmap_count;	//allocated lightmaps
 // must call this AFTER R_BuildLightMap writes the staging bytes, never before.
 void R_LightmapMarkDirtyRect (struct lightmap_s *lm, int light_s, int light_t, int smax, int tmax);
 float R_DlightStyleScale (const dlight_t *light);
+void R_ParseMapDlights (void);
+void R_UpdateMapDlights (void);
+qboolean R_MapDlightTouchesSurface (const dlight_t *light, const vec3_t origin, const msurface_t *surf);
+float R_MapDlightFalloff (const dlight_t *light, const vec3_t delta, float distance);
 
 extern qboolean r_drawflat_cheatsafe, r_fullbright_cheatsafe, r_lightmap_cheatsafe, r_drawworld_cheatsafe; //johnfitz
 

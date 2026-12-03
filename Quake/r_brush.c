@@ -3122,7 +3122,91 @@ void GL_BuildBModelVertexBuffer (void)
 R_AddDynamicLights
 ===============
 */
-static void R_AddDynamicLights (msurface_t *surf, unsigned *blocklights, entity_t *currentent, dlight_t *lights, const int *lightstyles)
+static void R_MapLightTransform (vec3_t axis[3], vec3_t vector)
+{
+	vec3_t result;
+	VectorScale (axis[0], vector[0], result);
+	VectorMA (result, vector[1], axis[1], result);
+	VectorMA (result, vector[2], axis[2], result);
+	VectorCopy (result, vector);
+}
+
+static void R_AddMapDlight (const qmodel_t *world, const msurface_t *surf, unsigned *blocklights,
+	const entity_t *ent, const dlight_t *light, float stylescale)
+{
+	vec3_t step_s, step_t, step_n, axis[3], first, normal;
+	float invdet;
+	int width = surf->extents[0] + 1, height = surf->extents[1] + 1;
+
+	// Invert the luxel basis and face plane together. This also handles
+	// scaled, skewed and decoupled lightmap coordinates.
+	CrossProduct (surf->lmvecs[1], surf->plane->normal, step_s);
+	CrossProduct (surf->plane->normal, surf->lmvecs[0], step_t);
+	CrossProduct (surf->lmvecs[0], surf->lmvecs[1], step_n);
+	invdet = DotProduct (surf->lmvecs[0], step_s);
+	if (!isfinite(invdet) || fabsf(invdet) < 1e-12f)
+		return;
+	invdet = 1.f / invdet;
+	VectorScale (step_s, invdet, step_s);
+	VectorScale (step_t, invdet, step_t);
+	VectorScale (step_n, surf->plane->dist * invdet, first);
+	VectorMA (first, -surf->lmvecs[0][3], step_s, first);
+	VectorMA (first, -surf->lmvecs[1][3], step_t, first);
+	VectorScale (surf->plane->normal, (surf->flags & SURF_PLANEBACK) ? -1.f : 1.f, normal);
+
+	if (ent->csqc_renderflags & CSQC_RENDER_AXIS)
+		memcpy (axis, ent->csqc_axis, sizeof(axis));
+	else
+	{
+		vec3_t angles;
+		VectorCopy (ent->angles, angles);
+		AngleVectors (angles, axis[0], axis[1], axis[2]);
+		VectorScale (axis[1], -1, axis[1]);
+	}
+	R_MapLightTransform (axis, first);
+	R_MapLightTransform (axis, step_s);
+	R_MapLightTransform (axis, step_t);
+	R_MapLightTransform (axis, normal);
+	CrossProduct (step_s, step_t, step_n);
+	if (DotProduct(step_n, normal) < 0)
+		VectorScale (step_n, -1, step_n);
+	if (!VectorNormalize(step_n))
+		return;
+	VectorCopy (step_n, normal);
+	VectorAdd (first, ent->origin, first);
+
+	for (int t = 0; t < height; t++)
+	{
+		vec3_t row;
+		VectorMA (first, t, step_t, row);
+		for (int s = 0; s < width; s++, blocklights += 3)
+		{
+			vec3_t point, delta;
+			float distance, incidence, brightness;
+
+			VectorMA (row, s, step_s, point);
+			VectorSubtract (point, light->origin, delta);
+			incidence = -DotProduct (normal, delta);
+			if (incidence <= 0)
+				continue;
+			distance = VectorLength (delta);
+			brightness = R_MapDlightFalloff (light, delta, distance);
+			if (brightness <= 0)
+				continue;
+			VectorMA (point, 0.25f, normal, point);
+			if (!SV_HullLineClear (&world->hulls[0], light->origin, point))
+				continue;
+
+			// The normal lightmap path applies 2x overbright on draw.
+			brightness *= (32768.f * stylescale) * q_min(1.f, incidence / distance);
+			for (int channel = 0; channel < 3; channel++)
+				blocklights[channel] += (unsigned)q_min (16777215.f, brightness * light->color[channel]);
+		}
+	}
+}
+
+static void R_AddDynamicLights (const qmodel_t *model, msurface_t *surf, unsigned *blocklights,
+	entity_t *currentent, dlight_t *lights, const int *lightstyles)
 {
 	int			lnum, word;
 	int			sd, td;
@@ -3161,6 +3245,12 @@ static void R_AddDynamicLights (msurface_t *surf, unsigned *blocklights, entity_
 				stylescale = lightstyles[lights[lnum].style] * (1.0f / 256.0f);
 			if (stylescale <= 0.0f)
 				continue;
+			if (lights[lnum].map_intensity > 0)
+			{
+				R_AddMapDlight (model->submodelof ? model->submodelof : model,
+					surf, blocklights, currentent, &lights[lnum], stylescale);
+				continue;
+			}
 			if (currentent->currentangles[0] || currentent->currentangles[1] || currentent->currentangles[2])
 			{
 				vec3_t temp, axis[3];
@@ -3393,7 +3483,7 @@ static void R_BuildLightMapImpl (qmodel_t *model, msurface_t *surf, byte *dest, 
 
 	// add all the dynamic lights
 		if (add_dlights)
-			R_AddDynamicLights (surf, blocklights, currentent, lights, lightstyles);
+			R_AddDynamicLights (model, surf, blocklights, currentent, lights, lightstyles);
 	}
 	else
 	{

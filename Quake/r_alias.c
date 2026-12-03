@@ -3577,7 +3577,14 @@ static void R_AddEntityDlights (const vec3_t origin, vec3_t color)
 		if (scale <= 0.0f)
 			continue;
 		VectorSubtract(origin, light->origin, delta);
-		add = (light->radius - VectorLength(delta)) * scale;
+		if (light->map_intensity > 0)
+		{
+			add = R_MapDlightFalloff(light, delta, VectorLength(delta)) * (256.f * 0.5f) * scale;
+			if (add > 0 && (!cl.worldmodel || !SV_HullLineClear(&cl.worldmodel->hulls[0], light->origin, origin)))
+				continue;
+		}
+		else
+			add = (light->radius - VectorLength(delta)) * scale;
 		if (add > 0.0f)
 			VectorMA(color, add, light->color, color);
 	}

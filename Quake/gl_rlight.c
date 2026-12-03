@@ -130,6 +130,239 @@ float R_DlightStyleScale (const dlight_t *light)
 	return d_lightstylevalue[light->style] * (1.0f / 256.0f);
 }
 
+// The rerelease's dynamiclight spawn function leaves rendering to the engine.
+// Only that classname adds light. The _shadowlight keys on baked lights do not.
+typedef struct
+{
+	dlight_t light;
+	float fade_start, fade_end;
+	float angle, cone_angle;
+	qboolean dynamiclight, has_angle, has_origin, no_coop;
+	char target[64], targetname[64];
+} map_dlight_t;
+
+static map_dlight_t map_dlights[MAX_DLIGHTS];
+static int num_map_dlights;
+
+static const char *R_ReadMapDlightEntity (const char *data, map_dlight_t *ent)
+{
+	char key[64];
+	size_t len;
+
+	memset (ent, 0, sizeof(*ent));
+	ent->light.radius = 300;
+	ent->light.map_intensity = 10;
+	ent->light.style = 0;
+	ent->light.cone_cos = -1;
+	ent->light.color[0] = ent->light.color[1] = ent->light.color[2] = 1;
+
+	data = COM_Parse (data);
+	if (!data || strcmp(com_token, "{"))
+		return NULL;
+	while ((data = COM_Parse(data)) != NULL)
+	{
+		float value;
+		if (!strcmp(com_token, "}"))
+			return data;
+		len = q_strlcpy (key, com_token, sizeof(key));
+		if (len >= sizeof(key))
+			key[0] = '\0';
+		else
+			while (len && key[len-1] == ' ')
+				key[--len] = '\0';
+
+		data = COM_ParseEx (data, CPE_ALLOWTRUNC);
+		if (!data)
+			break;
+
+		if (!strcmp(key, "classname"))
+			ent->dynamiclight = !strcmp(com_token, "dynamiclight");
+		else if (!strcmp(key, "origin") || !strcmp(key, "_color"))
+		{
+			vec3_t v;
+			if (sscanf(com_token, "%f %f %f", &v[0], &v[1], &v[2]) != 3 ||
+				!isfinite(v[0]) || !isfinite(v[1]) || !isfinite(v[2]))
+				continue;
+			if (key[0] == 'o')
+			{
+				VectorCopy (v, ent->light.origin);
+				ent->has_origin = true;
+			}
+			else
+				for (int i = 0; i < 3; i++)
+					ent->light.color[i] = CLAMP(0.f, v[i], 16.f);
+		}
+		else if (!strcmp(key, "target"))
+		{
+			if (q_strlcpy(ent->target, com_token, sizeof(ent->target)) >= sizeof(ent->target))
+				ent->target[0] = '\0';
+		}
+		else if (!strcmp(key, "targetname"))
+		{
+			if (q_strlcpy(ent->targetname, com_token, sizeof(ent->targetname)) >= sizeof(ent->targetname))
+				ent->targetname[0] = '\0';
+		}
+		else if (!strcmp(key, "spawnflags"))
+			ent->no_coop = (strtoul(com_token, NULL, 10) & 1) != 0;
+		else if (!strncmp(key, "_shadowlight", 12) || !strcmp(key, "angle"))
+		{
+			value = strtof (com_token, NULL);
+			if (!isfinite(value))
+				continue;
+			if (!strcmp(key, "_shadowlightradius"))
+				ent->light.radius = CLAMP(0.f, value, 32768.f);
+			else if (!strcmp(key, "_shadowlightintensity"))
+				ent->light.map_intensity = CLAMP(0.f, value, 64.f);
+			else if (!strcmp(key, "_shadowlightstyle"))
+				ent->light.style = (int)CLAMP(0.f, value, (float)(MAX_LIGHTSTYLES - 1));
+			else if (!strcmp(key, "_shadowlightconeangle"))
+				ent->cone_angle = CLAMP(0.f, value, 180.f);
+			else if (!strcmp(key, "_shadowlightstartfadedistance"))
+				ent->fade_start = q_max(0.f, value);
+			else if (!strcmp(key, "_shadowlightendfadedistance"))
+				ent->fade_end = q_max(0.f, value);
+			else if (!strcmp(key, "angle"))
+			{
+				ent->angle = value;
+				ent->has_angle = true;
+			}
+		}
+	}
+	return NULL;
+}
+
+void R_ParseMapDlights (void)
+{
+	const char *data = cl.worldmodel->entities;
+	const qboolean coop = cl.gametype == GAME_COOP && cl.maxclients > 1;
+	qboolean any_targets = false;
+	map_dlight_t ent;
+
+	num_map_dlights = 0;
+	if (!data || !strstr(data, "dynamiclight"))
+		return;
+	while (data && (data = R_ReadMapDlightEntity(data, &ent)) != NULL)
+	{
+		if (!ent.dynamiclight || (ent.no_coop && coop) ||
+			ent.light.radius <= 0 || ent.light.map_intensity <= 0)
+			continue;
+		if (num_map_dlights == MAX_DLIGHTS)
+		{
+			Con_DWarning ("Map exceeds the limit of %d dynamiclight entities\n", MAX_DLIGHTS);
+			break;
+		}
+
+		if (ent.cone_angle > 0)
+		{
+			any_targets |= ent.target[0] != '\0';
+			if (ent.has_angle)
+			{
+				if (ent.angle == -1 || ent.angle == -2)
+					ent.light.cone_dir[2] = ent.angle == -1 ? 1 : -1;
+				else
+				{
+					float yaw = DEG2RAD(fmodf(ent.angle, 360.f));
+					ent.light.cone_dir[0] = cosf(yaw);
+					ent.light.cone_dir[1] = sinf(yaw);
+				}
+				ent.light.cone_cos = cosf(DEG2RAD(ent.cone_angle));
+			}
+		}
+		map_dlights[num_map_dlights++] = ent;
+	}
+	data = any_targets ? cl.worldmodel->entities : NULL;
+	while (data && (data = R_ReadMapDlightEntity(data, &ent)) != NULL)
+	{
+		if (!ent.targetname[0] || !ent.has_origin)
+			continue;
+		for (int i = 0; i < num_map_dlights; i++)
+		{
+			map_dlight_t *map = &map_dlights[i];
+			vec3_t direction;
+			if (map->cone_angle <= 0 || strcmp(map->target, ent.targetname))
+				continue;
+			VectorSubtract (ent.light.origin, map->light.origin, direction);
+			float distance = VectorNormalize (direction);
+			if (distance > 0 && isfinite(distance))
+			{
+				VectorCopy (direction, map->light.cone_dir);
+				map->light.cone_cos = cosf(DEG2RAD(map->cone_angle));
+				map->target[0] = '\0'; // first matching target, ahead of the angle fallback
+			}
+		}
+	}
+	if (num_map_dlights)
+		Con_DPrintf ("Loaded %d rerelease dynamiclight entities\n", num_map_dlights);
+}
+
+void R_UpdateMapDlights (void)
+{
+	int slot = MAX_DLIGHTS - 1;
+
+	if (!num_map_dlights)
+		return;
+	for (int i = 0; i < MAX_DLIGHTS; i++)
+		if (cl_dlights[i].map_intensity > 0)
+			memset (&cl_dlights[i], 0, sizeof(cl_dlights[i]));
+
+	if (!r_refdef.drawworld || !r_dynamic.value || gl_flashblend.value)
+		return;
+	for (int i = 0; i < num_map_dlights; i++)
+	{
+		const map_dlight_t *map = &map_dlights[i];
+		float fade = 1;
+		if (map->fade_end > 0)
+		{
+			vec3_t delta;
+			VectorSubtract (map->light.origin, r_refdef.vieworg, delta);
+			float distance = VectorLength(delta);
+			if (distance >= map->fade_end)
+				continue;
+			if (map->fade_start < map->fade_end && distance > map->fade_start)
+				fade = (map->fade_end - distance) / (map->fade_end - map->fade_start);
+		}
+		if (R_DlightStyleScale(&map->light) <= 0)
+			continue;
+		while (slot >= 0 && cl_dlights[slot].radius && cl_dlights[slot].die >= cl.time)
+			slot--;
+		if (slot < 0)
+			break;
+		cl_dlights[slot] = map->light;
+		cl_dlights[slot].map_intensity *= fade;
+		cl_dlights[slot].die = cl.time;
+		cl_dlights[slot].spawn = cl.mtime[0];
+		slot--;
+	}
+}
+
+qboolean R_MapDlightTouchesSurface (const dlight_t *light, const vec3_t origin, const msurface_t *surf)
+{
+	vec3_t delta;
+	float side = DotProduct(origin, surf->plane->normal) - surf->plane->dist;
+
+	if ((surf->flags & SURF_PLANEBACK) ? side >= 0 : side <= 0)
+		return false;
+	for (int i = 0; i < 3; i++)
+		delta[i] = origin[i] - CLAMP(surf->mins[i], origin[i], surf->maxs[i]);
+	return DotProduct(delta, delta) < light->radius * light->radius;
+}
+
+// Rerelease falloff. The cone angle is measured from its axis to the edge.
+float R_MapDlightFalloff (const dlight_t *light, const vec3_t delta, float distance)
+{
+	float cone = 1;
+	if (distance >= light->radius)
+		return 0;
+	if (light->cone_cos > -1 && distance > 0)
+	{
+		float dot = DotProduct(delta, light->cone_dir) / distance;
+		if (dot <= light->cone_cos)
+			return 0;
+		cone = q_min(1.f, (dot - light->cone_cos) / q_max(1e-6f, 1.f - light->cone_cos));
+	}
+	return (1.f - distance / light->radius) * cone * light->map_intensity;
+}
+
 void R_RenderDlight (dlight_t *light) // woods colored flashblend #colorblends
 {
 	float stylescale = R_DlightStyleScale(light);
@@ -427,7 +660,8 @@ start:
 			t = l;if (t < 0) t = 0;else if (t > surf->extents[1]) t = surf->extents[1];
 			t = l - t;
 			// compare to minimum light
-			if ((s*s+t*t+facedist*facedist) < maxdist)
+			if (light->map_intensity > 0 ? R_MapDlightTouchesSurface(light, lightorg, surf) :
+				(s*s+t*t+facedist*facedist) < maxdist)
 			{
 				if (surf->dlightframe != framecount) // not dynamic until now
 				{

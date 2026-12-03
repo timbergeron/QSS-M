@@ -1979,6 +1979,7 @@ void R_SetupView (void)
 
 	// Need to do those early because we now update dynamic light maps during R_MarkSurfaces
 	R_AnimateLight ();
+	R_UpdateMapDlights ();
 	if (dynamic_was_enabled && !r_dynamic.value)
 		R_ClearCachedDynamicLights ();
 	dynamic_was_enabled = r_dynamic.value != 0;
@@ -2049,7 +2050,8 @@ void R_SetupView (void)
 	water_warp = false;
 	if ((int)r_waterwarp.value > 0)
 	{
-		if (viewcontents == CONTENTS_WATER || viewcontents == CONTENTS_SLIME || viewcontents == CONTENTS_LAVA)
+		if (viewcontents == CONTENTS_WATER || viewcontents == CONTENTS_SLIME || viewcontents == CONTENTS_LAVA ||
+			(r_refdef.drawworld && cl.forceunderwater))
 		{
 			if ((int)r_waterwarp.value == 1 && R_WarpScaleView_EnsureShader ())
 			{

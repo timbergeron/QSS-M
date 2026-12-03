@@ -826,8 +826,7 @@ void SV_ReadClientMove (usercmd_t *move)
 			PF_sv_pmove();
 		}
 
-		pr_global_struct->self = EDICT_TO_PROG(host_client->edict);
-		PR_ExecuteProgram(pr_global_struct->PlayerPostThink);
+		SV_RunPlayerPostThink (host_client);
 	}
 }
 

@@ -1582,7 +1582,7 @@ static qboolean CL_NextDemoFrame(void)
 			memset(&newframe, 0, sizeof(newframe));
 			newframe.fileofs = FS_ftell(&cls.demo_read);
 			newframe.intermission = cl.intermission;
-			//	newframe.forceunderwater = cl.forceunderwater;
+			newframe.forceunderwater = cl.forceunderwater;
 			VEC_PUSH(demo_rewind.frames, newframe);
 
 			// Take a snapshot of the tracked data at the beginning of this frame
@@ -1910,7 +1910,7 @@ void CL_FinishDemoFrame(void)
 		if (cl.intermission != lastframe->intermission && !lastframe->intermission)
 			cl.completed_time = 0;
 		cl.intermission = lastframe->intermission;
-		//cl.forceunderwater = lastframe->forceunderwater;
+		cl.forceunderwater = lastframe->forceunderwater;
 
 		cl.faceanimtime = 0; // woods
 		memset(cl_dlights, 0, sizeof(cl_dlights)); // woods
@@ -2401,6 +2401,7 @@ void CL_StopPlayback (void)
 	cls.demofilesize = 0; // woods (iw) #democontrols
 	cls.demofilestart = 0; // woods (iw) #democontrols
 	cls.state = ca_disconnected;
+	cl.forceunderwater = false;
 
 	VEC_CLEAR(demo_rewind.frames); // woods (iw) #democontrols
 	VEC_CLEAR(demo_rewind.frame_events); // woods (iw) #democontrols
@@ -4301,6 +4302,12 @@ void CL_Record_Spawn(void)
 	{
 		MSG_WriteByte (&net_message, svc_stufftext);
 		MSG_WriteString (&net_message, cmd);
+	}
+
+	if (cl.forceunderwater)
+	{
+		MSG_WriteByte (&net_message, svc_stufftext);
+		MSG_WriteString (&net_message, "//v_water 1\n");
 	}
 
 	//stats
