@@ -10667,11 +10667,20 @@ static struct
 } viewprops;
 
 static qboolean csqc_mainview;
+static qboolean csqc_enginehud; // renderscene asked for the engine sbar this frame
 
 void PR_CSQC_BeginRenderFrame(void)
 {
 	csqc_mainview = true;
+	csqc_enginehud = false;
 	PR_CSQC_ClearScenePolygons();
+}
+
+/* True when this frame's CSQC_UpdateView drew the engine sbar (VF_DRAWENGINESBAR):
+   the mod wants the engine HUD, so QSS-M's match HUD widgets draw too. */
+qboolean PR_CSQC_EngineHudRequested(void)
+{
+	return csqc_enginehud;
 }
 
 void PR_CSQC_SyncGlobals(void)
@@ -11362,6 +11371,8 @@ static void PF_cl_renderscene(void)
 
 	if (!cl.intermission && viewprops.drawsbar)
 		Sbar_Draw ();
+	if (qcvm == &cl.qcvm && viewprops.drawsbar)
+		csqc_enginehud = true; // latched: clearscene zeroes viewprops before SCR_UpdateScreen reads it
 	if (!cl.intermission && viewprops.drawcrosshair)
 		SCR_DrawCrosshair ();
 

@@ -8974,13 +8974,13 @@ void SCR_UpdateScreen (void)
 	}
 	else if (cl.intermission == 1 && key_dest == key_game) //end of level
 	{
-		if (!csqc_updateview)
+		if (!csqc_updateview || PR_CSQC_EngineHudRequested ())
 			Sbar_IntermissionOverlay ();
 		SCR_DrawDemoControls(); // woods (iw) #democontrols
 	}
 	else if (cl.intermission == 2 && key_dest == key_game) //end of episode
 	{
-		if (!csqc_updateview)
+		if (!csqc_updateview || PR_CSQC_EngineHudRequested ())
 			Sbar_FinaleOverlay ();
 		SCR_CheckDrawCenterString ();
 		SCR_DrawDemoControls(); // woods (iw) #democontrols
@@ -8989,8 +8989,11 @@ void SCR_UpdateScreen (void)
 	{
 		/* Like FTE: once CSQC_UpdateView owns the view it owns the gameplay
 		   HUD too. Keep system/diagnostic overlays (centerprint, FPS,
-		   netgraph, devstats, demo controls, debug tools, console, menus). */
-		qboolean engine_hud = !csqc_updateview;
+		   netgraph, devstats, demo controls, debug tools, console, menus).
+		   A mod that asks renderscene for the engine sbar (VF_DRAWENGINESBAR)
+		   wants the engine HUD, so it gets the match HUD with it, the way
+		   FTE's plug_sbar lets a HUD plugin draw in the sbar's place. */
+		qboolean engine_hud = !csqc_updateview || PR_CSQC_EngineHudRequested ();
 
 		if (engine_hud)
 		{

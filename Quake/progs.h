@@ -655,6 +655,7 @@ static FUNC_ALWAYSINLINE void PR_InvalidateFindField (qcvm_t *vm, int field_ofs)
 
 void PR_GetSetInputs(usercmd_t *cmd, qboolean set);
 void PR_CSQC_BeginRenderFrame(void);
+qboolean PR_CSQC_EngineHudRequested(void);
 void PR_CSQC_SyncGlobals(void);
 qboolean PR_CSQC_Parse_SetAngles(const vec3_t angles, qboolean isdelta);
 void PR_CSQC_PlayerInfoChanged(int player);
