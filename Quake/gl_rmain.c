@@ -2346,6 +2346,44 @@ typedef struct
 	float dist;
 } sortable_entity_t;
 
+// Which translucent entities the sorted alpha pass draws, relative to world
+// water (after vkQuake): ones across the surface from the camera go before the
+// water so it blends over them; the rest go after it. -- woods #alphasort
+enum { ALPHA_WATERSIDE_ALL, ALPHA_WATERSIDE_ACROSS, ALPHA_WATERSIDE_SAME };
+static int r_alpha_waterside = ALPHA_WATERSIDE_ALL;
+
+static qboolean R_ContentsIsLiquid (int contents)
+{
+	return contents == CONTENTS_WATER || contents == CONTENTS_SLIME || contents == CONTENTS_LAVA;
+}
+
+/*
+=============
+R_EntityAcrossWater
+
+True when the centre of the entity's bounds is on the other side of a liquid
+surface from the camera. One point decides it, so a model straddling the
+waterline switches side all at once as its centre crosses.
+=============
+*/
+static qboolean R_EntityAcrossWater (entity_t *ent)
+{
+	vec3_t mins, maxs, center;
+
+	if (!cl.worldmodel || !r_viewleaf)
+		return false;
+	if (ent->model->type == mod_sprite)
+		VectorCopy (ent->origin, center);
+	else
+	{
+		R_GetEntityBounds (ent, mins, maxs);
+		VectorAdd (mins, maxs, center);
+		VectorScale (center, 0.5f, center);
+	}
+	return R_ContentsIsLiquid (Mod_PointInLeaf (center, cl.worldmodel)->contents) !=
+		R_ContentsIsLiquid (r_viewleaf->contents);
+}
+
 /*
 =============
 R_DrawEntitiesOnList -- woods #alphasort
@@ -2405,6 +2443,9 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 				continue;
 			if (currententity->eflags & EFLAGS_VIEWMODEL)
 				continue; // Composite faded weapons after translucent world effects.
+			if (r_alpha_waterside != ALPHA_WATERSIDE_ALL &&
+				R_EntityAcrossWater (currententity) != (r_alpha_waterside == ALPHA_WATERSIDE_ACROSS))
+				continue;
 
 			// Store entity and distance for sorting
 			sorted_ents[num_sorted].ent = currententity;
@@ -4349,42 +4390,38 @@ void R_RenderScene (void)
 #ifdef PSET_SCRIPT
 	if (r_refdef.drawworld && !(r_teleport_view && r_telestyle_detail.value < 2))
 		R_DrawItemTimers ();
+	// Decals on opaque surfaces go before water and translucent entities, so
+	// those blend over the decals instead of the decals showing through them.
+	if (r_refdef.drawworld && !(r_teleport_view && r_telestyle_detail.value < 1))
+		PScript_DrawDecals ();
 #endif
+
+	// Translucent entities across the water surface from the camera go first, so
+	// translucent water blends over them instead of them drawing over it. -- woods #alphasort
+	if (r_alphasort.value && r_drawworld_cheatsafe)
+	{
+		r_alpha_waterside = ALPHA_WATERSIDE_ACROSS;
+		R_DrawEntitiesOnList (true);
+		r_alpha_waterside = ALPHA_WATERSIDE_SAME;
+	}
 
 	R_DrawWorld_Water (); //johnfitz -- drawn here since they might have transparency
 
-	if (r_alphasort.value) // woods #alphasort
+	// r_alphasort only changes how R_DrawEntitiesOnList orders this pass -- woods #alphasort
+	R_DrawEntitiesOnList (true); //johnfitz -- true means this is the pass for alpha entities
+	r_alpha_waterside = ALPHA_WATERSIDE_ALL;
+	R_DrawLightningBeamsPolygons();
+	R_DrawCSQCPolygons();
+
+	R_RenderDlights (); //triangle fan dlights -- johnfitz -- moved after water
+
+	// Particles go after alpha entities -- woods #alphasort
+	if (r_refdef.drawworld && !(r_teleport_view && r_telestyle_detail.value < 1))
 	{
-		R_DrawEntitiesOnList (true); //johnfitz -- true means this is the pass for alpha entities
-		R_DrawLightningBeamsPolygons();
-		R_DrawCSQCPolygons();
-
-		R_RenderDlights (); //triangle fan dlights -- johnfitz -- moved after water
-
-		// Render particles after alpha entities for correct depth sorting -- woods #alphasort
-		if (r_refdef.drawworld && !(r_teleport_view && r_telestyle_detail.value < 1))
-		{
-			R_DrawParticles (false);
+		R_DrawParticles (false);
 #ifdef PSET_SCRIPT
-			PScript_DrawParticles();
+		PScript_DrawParticles();
 #endif
-		}
-	}
-	else
-	{
-		R_DrawEntitiesOnList (true); //johnfitz -- true means this is the pass for alpha entities
-		R_DrawLightningBeamsPolygons();
-		R_DrawCSQCPolygons();
-
-		R_RenderDlights (); //triangle fan dlights -- johnfitz -- moved after water
-
-		if (r_refdef.drawworld && !(r_teleport_view && r_telestyle_detail.value < 1))
-		{
-			R_DrawParticles (false);
-#ifdef PSET_SCRIPT
-			PScript_DrawParticles();
-#endif
-		}
 	}
 
 	// Translucent weapons need a depth prepass to hide their internal surfaces.

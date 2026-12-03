@@ -580,6 +580,7 @@ void GLAlias_CreateShaders (void)
 			"#endif\n"
 			"\n"
 			"	vec4 result = texture2D(Tex, gl_TexCoord[0].xy);\n"	//base
+			"	float diffuse_a = result.a;\n"	// the skin's own alpha; shells and fullbrights only change colour
 			"\n"
 			"#ifndef INSTANCED\n"
 			"	if (UseShellTex)\n" // woods #powershell
@@ -628,7 +629,7 @@ void GLAlias_CreateShaders (void)
 			"		result.rgb = mix(gl_Fog.color.rgb, result.rgb, fog);\n"
 			"	}\n"
 			"	result.rgb = clamp(result.rgb + vec3(FogDither()), 0.0, 1.0);\n"
-			"	result.a *= gl_Color.a;\n"
+			"	result.a = diffuse_a * gl_Color.a;\n"	// entity/vertex alpha, applied once
 			"	gl_FragColor = result;\n"
 			"}\n";
 
@@ -2755,7 +2756,18 @@ static void GL_DrawAliasFrame_GLSL (aliasglsl_t *glsl, aliashdr_t *paliashdr, le
 			if (need_pickup_shell)
 				R_DrawPowerupPickupShell(glsl, paliashdr, &lerpdata, e); // woods #powershell
 			if (r_outline.value > 0.0f)
+			{
+				// The outline leaves depth writes on and blending off. With a
+				// stencil buffer the Begin/End bracket restores this surface's
+				// state; without one, save it here so a translucent or additive
+				// model's later surfaces keep blending and skip depth writes.
+				qboolean save_blend = !need_stencil && (entalpha < 1.0f || (e->effects & EF_ADDITIVE));
+				if (save_blend)
+					glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_POLYGON_BIT);
 				R_DrawAliasModelOutline(glsl, paliashdr, &lerpdata, e); // woods #routline
+				if (save_blend)
+					glPopAttrib();
+			}
 		}
 		else if (need_viewmodel_shell)
 			R_DrawViewmodelShell(glsl, paliashdr, &lerpdata, e); // woods #powershell -- self-gating: powerup shells and damage hue
@@ -3518,6 +3530,24 @@ void R_GetEntityLightColor (entity_t *e, vec3_t color)
 		}
 	}
 	VectorScale(color, 1.0f / 255, color);
+}
+
+/*
+=================
+R_AliasRestoreBlend
+
+The fixed-function fallbacks add fullbright and overbright passes with their own
+blending. Put back the entity's blend state afterwards so later surfaces of a
+translucent or additive model still blend.
+=================
+*/
+static void R_AliasRestoreBlend (qboolean blended, const entity_t *e)
+{
+	glBlendFunc (GL_SRC_ALPHA, (e->effects & EF_ADDITIVE) ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+	if (blended)
+		glEnable (GL_BLEND);
+	else
+		glDisable (GL_BLEND);
 }
 
 /*
@@ -4480,6 +4510,8 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 	lerpdata_t	lerpdata;
 	qboolean	alphatest = !!(e->model->flags & MF_HOLEY);
 	qboolean	surfacefade = false, saved_depth = false;
+	GLboolean	depthwrite = GL_TRUE;	// depth mask the multipass fallbacks restore
+	qboolean	blended = false;		// blend state they restore after extra passes
 	int surf;
 	float		fovscale = 1.0f;
 	qmodel_t* clmodel = e->model;   // woods lightning alpha #lightalpha & doubleeyes
@@ -4615,7 +4647,8 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 	if (entalpha < 1)
 	{
 		if (!gl_texture_env_combine) overbright = false; //overbright can't be done in a single pass without combiners
-		glDepthMask(GL_FALSE);
+		depthwrite = GL_FALSE;
+		blended = true;
 		glEnable(GL_BLEND);
 	}
 	else if (alphatest)
@@ -4624,9 +4657,15 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 		glDepthFunc(GL_EQUAL);
 	if (e->effects & EF_ADDITIVE)
 	{
+		// Additive output is see-through at any alpha: writing depth would
+		// hide translucent things drawn after it that sit behind the glow.
+		depthwrite = GL_FALSE;
+		blended = true;
 		glBlendFunc (GL_SRC_ALPHA, GL_ONE);
 		glEnable(GL_BLEND);
 	}
+	if (!depthwrite)
+		glDepthMask(GL_FALSE);
 
 	//
 	// set up lighting
@@ -4645,6 +4684,12 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 	for(surf=0;;surf++)
 	{
 		rs_aliaspolys += paliashdr->numtris;
+
+		// a previous surface's luma pass turns shading off and leaves an opaque
+		// glColor behind; reset so this surface is lit and blended on its own
+		// (drawflat keeps its one random colour per model)
+		if (!r_drawflat_cheatsafe)
+			shading = true;
 
 		//
 		// set up textures
@@ -4774,9 +4819,8 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 				Fog_StartAdditive ();
 				GL_DrawAliasFrame (paliashdr, lerpdata);
 				Fog_StopAdditive ();
-				glDepthMask(GL_TRUE);
-				glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-				glDisable(GL_BLEND);
+				glDepthMask(depthwrite);
+				R_AliasRestoreBlend (blended, e);
 			}
 		}
 		else if (r_lightmap_cheatsafe)
@@ -4811,9 +4855,8 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 				Fog_StartAdditive ();
 				GL_DrawAliasFrame (paliashdr, lerpdata);
 				Fog_StopAdditive ();
-				glDepthMask(GL_TRUE);
-				glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-				glDisable(GL_BLEND);
+				glDepthMask(depthwrite);
+				R_AliasRestoreBlend (blended, e);
 			}
 		}
 		else if (overbright)
@@ -4860,9 +4903,8 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 					Fog_StartAdditive ();
 					GL_DrawAliasFrame (paliashdr, lerpdata);
 					Fog_StopAdditive ();
-					glDepthMask(GL_TRUE);
-					glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-					glDisable(GL_BLEND);
+					glDepthMask(depthwrite);
+					R_AliasRestoreBlend (blended, e);
 					glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
 				}
 			}
@@ -4879,10 +4921,9 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 				Fog_StartAdditive ();
 				GL_DrawAliasFrame (paliashdr, lerpdata);
 				Fog_StopAdditive ();
-				glDepthMask(GL_TRUE);
+				glDepthMask(depthwrite);
 				glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
-				glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-				glDisable(GL_BLEND);
+				R_AliasRestoreBlend (blended, e);
 			// third pass
 				if (tex.luma)
 				{
@@ -4896,9 +4937,8 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 					Fog_StartAdditive ();
 					GL_DrawAliasFrame (paliashdr, lerpdata);
 					Fog_StopAdditive ();
-					glDepthMask(GL_TRUE);
-					glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-					glDisable(GL_BLEND);
+					glDepthMask(depthwrite);
+					R_AliasRestoreBlend (blended, e);
 					glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
 				}
 			}
@@ -4915,7 +4955,7 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 				glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_ADD);
 				glEnable(GL_BLEND);
 				GL_DrawAliasFrame (paliashdr, lerpdata);
-				glDisable(GL_BLEND);
+				R_AliasRestoreBlend (blended, e);
 				GL_DisableMultitexture();
 				glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
 			}
@@ -4937,9 +4977,8 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 					Fog_StartAdditive ();
 					GL_DrawAliasFrame (paliashdr, lerpdata);
 					Fog_StopAdditive ();
-					glDepthMask(GL_TRUE);
-					glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-					glDisable(GL_BLEND);
+					glDepthMask(depthwrite);
+					R_AliasRestoreBlend (blended, e);
 				}
 			}
 		}
@@ -5735,9 +5774,7 @@ static void GL_DrawAliasShadow_GLSL (aliasglsl_t *glsl, aliashdr_t *paliashdr, l
 	if (glsl->md5NormalsLoc != -1)
 		GL_Uniform1iFunc (glsl->md5NormalsLoc, paliashdr->md5);
 	GL_Uniform3fFunc (glsl->shadevectorLoc, shadevector[0], shadevector[1], shadevector[2]);
-	// the fragment shader applies gl_Color.a twice (result *= gl_Color, then
-	// result.a *= gl_Color.a), so pass the square root to land on shadowalpha
-	GL_Uniform4fFunc (glsl->lightColorLoc, 0, 0, 0, sqrt(shadowalpha));
+	GL_Uniform4fFunc (glsl->lightColorLoc, 0, 0, 0, shadowalpha);
 	GL_Uniform1iFunc (glsl->useFullbrightTexLoc, 0);
 	GL_Uniform1fFunc (glsl->useOverbrightLoc, 0);
 	GL_Uniform1iFunc (glsl->useAlphaTestLoc, (e->model->flags & MF_HOLEY) ? 1 : 0);
@@ -7030,9 +7067,8 @@ static int R_PackShadowQueueRuns (int n, int maxlevel, int *ndata_out)
 
 						r_shadowq_batched[r_shadowq_sorted[k]] = true;
 						GL_AliasShadowInstanceMatrix (rec, data->matrix);
-						// the fragment shader applies the colour alpha twice; see GL_DrawAliasShadow_GLSL
 						data->light[0] = data->light[1] = data->light[2] = 0.0f;
-						data->light[3] = sqrt (rec->alpha);
+						data->light[3] = rec->alpha;
 						data->shade_blend[0] = data->shade_blend[1] = data->shade_blend[2] = 0.0f;
 						data->shade_blend[3] = rec->lerp.pose1 == rec->lerp.pose2 ? 0.0f : rec->lerp.blend;
 					}

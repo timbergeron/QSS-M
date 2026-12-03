@@ -477,6 +477,13 @@ static qboolean pscript_loaded_mapcfg;	// current state includes a per-map confi
 static qboolean pscript_extra_configs;	// configs were added outside the desc parse (e.g. dp effectinfo), so state is map/server specific
 static qboolean pscript_in_desc_parse;	// inside R_ParticleDesc_Callback's parse
 static cvar_t r_part_rain_quantity = {"r_part_rain_quantity", "1"};
+// One R_RenderScene runs PScript_DrawDecals then PScript_DrawParticles. The
+// early pass computes the particle frame time and latches it for the late pass,
+// so the clock moves once per scene; later scenes in the same frame (stereo
+// eyes, teleporter views) then see 0, as before the split.
+static qboolean pscript_time_pending;		// set by PScript_DrawDecals, consumed by PScript_DrawParticles
+static float pscript_pending_pframetime;
+static qboolean pscript_decals_early_done;	// this scene's early pass handled the opaque-surface decals
 static cvar_t r_part_rain_prewarm = {"r_part_rain_prewarm", "1"};	//replay missed sky emission when a sky leaf comes into view
 static cvar_t r_particle_tracelimit = {"r_particle_tracelimit", "0x7fffffff"};
 static cvar_t r_part_sparks = {"r_part_sparks", "1"};
@@ -4154,6 +4161,8 @@ void PScript_ClearParticles (void)
 	qboolean old_clearing = pscript_clearing_particles;
 
 	pscript_clearing_particles = true;
+	pscript_time_pending = false;
+	pscript_decals_early_done = false;
 	PScript_Startup();
 
 //	if (fallback)
@@ -8808,6 +8817,128 @@ static scenetris_t *PScript_EnsureSceneTri(scenetris_t *scenetri, gltexture_t *t
 	return scenetri;
 }
 
+static void PScript_FlushSceneTris (void);
+enum { PSDECALS_ALL, PSDECALS_EARLY, PSDECALS_LATE };
+
+/*
+===============
+PScript_DecalDrawsEarly
+
+Decals on the world and on opaque brush entities sit on depth-writing
+surfaces, so they can be drawn before water and translucent entities.
+Anything else keeps its old place in the late particle pass.
+===============
+*/
+static qboolean PScript_DecalDrawsEarly (const clippeddecal_t *d)
+{
+	const entity_t *le;
+
+	if (d->entity == 0)
+		return true;
+	if (d->entity < 0 || d->entity >= cl.num_entities)
+		return false;	// csqc or unknown receivers keep the late pass
+	le = &cl.entities[d->entity];
+	return le->model && le->model->type == mod_brush &&
+		ENTALPHA_DECODE(le->alpha) == 1.0f && !(le->effects & EF_ADDITIVE);
+}
+
+/*
+===============
+PScript_RunTypeDecals
+
+Age, cull and batch one type's clipped decals. filter picks which receivers
+this call handles (see PScript_DecalDrawsEarly), so every decal is updated by
+exactly one of the early and late passes.
+===============
+*/
+static void PScript_RunTypeDecals (part_type_t *type, float pframetime, int filter)
+{
+	scenetris_t *scenetri = NULL;
+	clippeddecal_t *d, *dkill;
+	ramp_t *ramp;
+	int rampind;
+
+	for ( ;; )
+	{
+		dkill = type->clippeddecals;
+		if (dkill && PScript_IsDecalDead(dkill))
+		{
+			type->clippeddecals = dkill->next;
+			dkill->next = free_decals;
+			free_decals = dkill;
+			continue;
+		}
+		break;
+	}
+	for (d=type->clippeddecals ; d ; d=d->next)
+	{
+		for ( ;; )
+		{
+			dkill = d->next;
+			if (dkill && PScript_IsDecalDead(dkill))
+			{
+				d->next = dkill->next;
+				dkill->next = free_decals;
+				free_decals = dkill;
+				continue;
+			}
+			break;
+		}
+
+		// Early pass: decals on opaque receivers. Late pass: everything else.
+		if (filter && PScript_DecalDrawsEarly(d) != (filter == PSDECALS_EARLY))
+			continue;
+
+		if (d->die - particletime <= type->die)
+		{
+			switch (type->rampmode)
+			{
+			case RAMP_NEAREST:
+				rampind = (int)(type->rampindexes * (type->die - (d->die - particletime)) / type->die);
+				if (rampind >= type->rampindexes)
+					rampind = type->rampindexes - 1;
+				ramp = type->ramp + rampind;
+				VectorCopy(ramp->rgb, d->rgba);
+				d->rgba[3] = ramp->alpha;
+				break;
+			case RAMP_LERP:
+				{
+					float frac = (type->rampindexes * (type->die - (d->die - particletime)) / type->die);
+					int s1, s2;
+					s1 = frac;
+					s2 = s1+1;
+					if (s1 > type->rampindexes-1)
+						s1 = type->rampindexes-1;
+					if (s2 > type->rampindexes-1)
+						s2 = type->rampindexes-1;
+					frac -= s1;
+					VectorInterpolate(type->ramp[s1].rgb, frac, type->ramp[s2].rgb, d->rgba);
+					FloatInterpolate(type->ramp[s1].alpha, frac, type->ramp[s2].alpha, d->rgba[3]);
+				}
+				break;
+			case RAMP_DELTA:	//particle ramps
+				ramp = type->ramp + (int)(type->rampindexes * (type->die - (d->die - particletime)) / type->die);
+				VectorMA(d->rgba, pframetime, ramp->rgb, d->rgba);
+				d->rgba[3] -= pframetime*ramp->alpha;
+				break;
+			case RAMP_NONE:	//particle changes acording to it's preset properties.
+				if (particletime < (d->die-type->die+type->rgbchangetime))
+				{
+					d->rgba[0] += pframetime*type->rgbchange[0];
+					d->rgba[1] += pframetime*type->rgbchange[1];
+					d->rgba[2] += pframetime*type->rgbchange[2];
+				}
+				d->rgba[3] += pframetime*type->alphachange;
+			}
+		}
+
+		if (PScript_CullDecalFrustum(d))
+			continue;
+		scenetri = PScript_EnsureSceneTri(scenetri, type->looks.texture, type->looks.blendmode, 0);
+		R_AddClippedDecal(scenetri, d, type->slooks);
+	}
+}
+
 static void PScript_DrawParticleTypes (float pframetime)
 {
 #if UNSUPPORTED
@@ -8822,7 +8953,6 @@ static void PScript_DrawParticleTypes (float pframetime)
 	vec3_t stop, normal;
 	part_type_t *type, *lastvalidtype;
 	particle_t		*p, *kill;
-	clippeddecal_t *d, *dkill;
 	ramp_t *ramp;
 	float grav;
 	vec3_t friction;
@@ -8838,7 +8968,7 @@ static void PScript_DrawParticleTypes (float pframetime)
 	static float flurrytime;
 	qboolean doflurry;
 	int batchflags;
-	unsigned int i, o;
+	unsigned int i;
 	extern cvar_t r_stereo;
 	const qboolean cull_behind = (r_part_cullbehind.value != 0.0f);
 	const qboolean cull_frustum = cull_behind && !r_stereo.value;
@@ -8916,86 +9046,7 @@ static void PScript_DrawParticleTypes (float pframetime)
 	for (type = part_run_list, lastvalidtype = NULL; type != NULL; type = type->nexttorun)
 	{
 		if (type->clippeddecals)
-		{
-			scenetri = NULL;
-
-			for ( ;; )
-			{
-				dkill = type->clippeddecals;
-				if (dkill && PScript_IsDecalDead(dkill))
-				{
-					type->clippeddecals = dkill->next;
-					dkill->next = free_decals;
-					free_decals = dkill;
-					continue;
-				}
-				break;
-			}
-			for (d=type->clippeddecals ; d ; d=d->next)
-			{
-				for ( ;; )
-				{
-					dkill = d->next;
-					if (dkill && PScript_IsDecalDead(dkill))
-					{
-						d->next = dkill->next;
-						dkill->next = free_decals;
-						free_decals = dkill;
-						continue;
-					}
-					break;
-				}
-
-
-				if (d->die - particletime <= type->die)
-				{
-					switch (type->rampmode)
-					{
-					case RAMP_NEAREST:
-						rampind = (int)(type->rampindexes * (type->die - (d->die - particletime)) / type->die);
-						if (rampind >= type->rampindexes)
-							rampind = type->rampindexes - 1;
-						ramp = type->ramp + rampind;
-						VectorCopy(ramp->rgb, d->rgba);
-						d->rgba[3] = ramp->alpha;
-						break;
-					case RAMP_LERP:
-						{
-							float frac = (type->rampindexes * (type->die - (d->die - particletime)) / type->die);
-							int s1, s2;
-							s1 = frac;
-							s2 = s1+1;
-							if (s1 > type->rampindexes-1)
-								s1 = type->rampindexes-1;
-							if (s2 > type->rampindexes-1)
-								s2 = type->rampindexes-1;
-							frac -= s1;
-							VectorInterpolate(type->ramp[s1].rgb, frac, type->ramp[s2].rgb, d->rgba);
-							FloatInterpolate(type->ramp[s1].alpha, frac, type->ramp[s2].alpha, d->rgba[3]);
-						}
-						break;
-					case RAMP_DELTA:	//particle ramps
-						ramp = type->ramp + (int)(type->rampindexes * (type->die - (d->die - particletime)) / type->die);
-						VectorMA(d->rgba, pframetime, ramp->rgb, d->rgba);
-						d->rgba[3] -= pframetime*ramp->alpha;
-						break;
-					case RAMP_NONE:	//particle changes acording to it's preset properties.
-						if (particletime < (d->die-type->die+type->rgbchangetime))
-						{
-							d->rgba[0] += pframetime*type->rgbchange[0];
-							d->rgba[1] += pframetime*type->rgbchange[1];
-							d->rgba[2] += pframetime*type->rgbchange[2];
-						}
-						d->rgba[3] += pframetime*type->alphachange;
-					}
-				}
-
-				if (PScript_CullDecalFrustum(d))
-					continue;
-				scenetri = PScript_EnsureSceneTri(scenetri, type->looks.texture, type->looks.blendmode, 0);
-				R_AddClippedDecal(scenetri, d, type->slooks);
-			}
-		}
+			PScript_RunTypeDecals (type, pframetime, pscript_decals_early_done ? PSDECALS_LATE : PSDECALS_ALL);
 
 		bdraw = NULL;
 		tdraw = NULL;
@@ -9696,6 +9747,19 @@ endtype:
 	}
 
 	particletime += pframetime;
+	PScript_FlushSceneTris ();
+}
+
+/*
+===============
+PScript_FlushSceneTris
+
+Draw and reset every batch the particle and decal passes queued.
+===============
+*/
+static void PScript_FlushSceneTris (void)
+{
+	unsigned int i, o;
 
 	if (!cl_numstris)
 		return;
@@ -9976,6 +10040,59 @@ endtype:
 
 /*
 ===============
+PScript_SceneFrameTime
+
+Particle time to advance since the last scene that advanced it.
+===============
+*/
+static float PScript_SceneFrameTime (void)
+{
+	static double oldtime;
+	float pframetime;
+
+	pframetime = cl.time - oldtime;
+	if (pframetime < 0)
+		pframetime = 0;
+	if (pframetime > 1)
+		pframetime = 1;
+	if (r_teleport_view)
+		pframetime = 0;
+	else
+		oldtime = cl.time;
+	return pframetime;
+}
+
+/*
+===============
+PScript_DrawDecals
+
+Draw clipped decals that sit on opaque surfaces, before water and translucent
+entities, so those blend over the decals instead of under them. The rest stay
+in PScript_DrawParticles.
+===============
+*/
+void PScript_DrawDecals (void)
+{
+	part_type_t *type;
+	float pframetime = PScript_SceneFrameTime ();
+
+	pscript_pending_pframetime = pframetime;
+	pscript_time_pending = true;
+	if (!r_particles.value || r_plooksdirty)
+		return;	// the late pass sets up looks and handles every decal
+
+	pscript_decals_early_done = true;
+	for (type = part_run_list; type != NULL; type = type->nexttorun)
+	{
+		if (type->clippeddecals)
+			PScript_RunTypeDecals (type, pframetime, PSDECALS_EARLY);
+	}
+	PScript_FlushSceneTris ();
+	Fog_EnableGFog ();	// the flush turns fog off; water still needs it
+}
+
+/*
+===============
 R_DrawParticles
 ===============
 */
@@ -9987,20 +10104,18 @@ void PScript_DrawParticles (void)
 	byte *scenevis = NULL;
 	float pframetime;
 	qboolean scenevis_resolved = false;
-	static double oldtime;
 	
-	pframetime = cl.time - oldtime;
-	if (pframetime < 0)
-		pframetime = 0;
-	if (pframetime > 1)
-		pframetime = 1;
-	if (r_teleport_view)
-		pframetime = 0;
+	if (pscript_time_pending)
+		pframetime = pscript_pending_pframetime;
 	else
-		oldtime = cl.time;
+		pframetime = PScript_SceneFrameTime ();
+	pscript_time_pending = false;
 
 	if (!r_particles.value) // woodd (vk)
+	{
+		pscript_decals_early_done = false;
 		return;
+	}
 
 	if (r_part_rain.value && !r_teleport_view && r_skytris_models > 0)
 	{
@@ -10045,6 +10160,7 @@ void PScript_DrawParticles (void)
 	}
 
 	PScript_DrawParticleTypes(pframetime);
+	pscript_decals_early_done = false;
 
 //	if (fallback)
 //		fallback->DrawParticles();
