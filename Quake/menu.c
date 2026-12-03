@@ -41823,13 +41823,13 @@ static qboolean M_DownloadMods_BuildItemFromManifestEntry(
 		return false;
 
 	name = M_DownloadMods_ManifestString(entry, "title", "name", NULL);
-	if (!name || !*name)
-		name = out->id;
-	q_strlcpy(out->name, name, sizeof(out->name));
+	/* Menu glyphs and search input use Quake text. */
+	if (!name || !UTF8_ToQuake(out->name, sizeof(out->name), name))
+		UTF8_ToQuake(out->name, sizeof(out->name), out->id);
 
 	version = JSON_FindString(entry, "version");
 	if (version)
-		q_strlcpy(out->version, version, sizeof(out->version));
+		UTF8_ToQuake(out->version, sizeof(out->version), version);
 	description = JSON_FindString(entry, "description");
 	q_strlcpy(out->description,
 		(description && *description) ? description : "Mod download",
