@@ -11229,12 +11229,24 @@ static void PF_cl_setproperty(void)
 		if (qcvm != &cl.qcvm || qcvm->nogameaccess ||
 			!PR_IndexFromFloat(value, MAX_EDICTS, &viewprops.scene.viewentity))
 			goto rejected;
-		viewprops.scene.viewentity_override = true;
+		qboolean had_exterior = false;
 		// Viewmodels belong to the previous camera. addentities can add fresh ones.
 		for (read = 0; read < cl_numvisedicts; read++)
-			if (cl_visedicts[read] != &cl.viewent && !(cl_visedicts[read]->eflags & EFLAGS_VIEWMODEL))
-				cl_visedicts[keep++] = cl_visedicts[read];
+		{
+			entity_t *ent = cl_visedicts[read];
+			if (ent == &cl.viewent || (ent->eflags & EFLAGS_VIEWMODEL))
+				continue;
+			if ((ent->eflags & EFLAGS_EXTERIORMODEL) ||
+				(cl.entities && cl.viewentity > 0 && cl.viewentity < cl.num_entities && ent == &cl.entities[cl.viewentity]))
+				had_exterior = true;
+			cl_visedicts[keep++] = ent;
+		}
 		cl_numvisedicts = keep;
+		/* FTE (V_EditExternalModels) only re-flags what is already in the scene.
+		   So 0 un-hides an own body that addentities already added (third-person
+		   cameras), but set before addentities (CAX right after clearscene) it
+		   changes nothing and the own player stays hidden. */
+		viewprops.scene.viewentity_override = viewprops.scene.viewentity > 0 || had_exterior;
 		break;
 	}
 	case VF_SKYROOM_CAMERA:
