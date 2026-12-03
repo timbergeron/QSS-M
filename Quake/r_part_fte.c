@@ -27,6 +27,7 @@ The engine has a few builtins.
 */
 
 #include "quakedef.h"
+#include <time.h>
 
 #ifdef PSET_SCRIPT
 #define USE_DECALS
@@ -325,6 +326,13 @@ typedef struct part_type_s {
 	float countspacing; //for trails.
 	float countoverflow; //for badly-designed effects, instead of depending on trail state.
 	float rainfrequency;	//surface emitter multiplier
+	float rainrandmin, rainrandmax;	//"rainrandom": per-map-load multiplier range for rainfrequency (0 = off)
+	float rainrandscale;	//the multiplier rolled for the current map
+	int rainrandgen;	//map generation rainrandscale was rolled for
+	float rainvaryperiod, rainvaryswing;	//"rainvary": slow ease/build of the density during a map (0 = off)
+	unsigned int rainvaryseed;	//rolled with rainrandscale, so each load gets its own weather
+	double rainvarytime;	//particletime rainvaryscale was last worked out for
+	float rainvaryscale;
 
 	int assoc;
 	int cliptype;
@@ -2146,6 +2154,28 @@ skipread:
 		else if (!strcmp(var, "rainfrequency"))
 		{	//multiplier to ramp up the effect or whatever (without affecting spawn patterns).
 			ptype->rainfrequency = atof(value);
+		}
+		else if (!strcmp(var, "rainrandom"))
+		{	//rainrandom <min> <max>: each map load rolls one multiplier for rainfrequency,
+			//log-uniform between min and max, so light and heavy loads come up about equally.
+			//the roll is log-uniform, so min is clamped to 0.001: "rainrandom 0 3" would put
+			//over half the loads under x0.06 (almost nothing); use a real floor such as 0.2.
+			//"rainrandom 0" turns it off.
+			float a = atof(value);
+			float b = (Cmd_Argc() > 2) ? atof(Cmd_Argv(2)) : a;
+			ptype->rainrandmin = q_min(a, b);
+			ptype->rainrandmax = q_max(a, b);
+			ptype->rainrandgen = 0;
+		}
+		else if (!strcmp(var, "rainvary"))
+		{	//rainvary <seconds> [swing]: during the map the density eases off and builds up,
+			//turning around about every <seconds>/2, between /swing and xswing (default 2) of
+			//the load's roll. with "rainrandom" it never leaves that range. "rainvary 0" turns it off.
+			ptype->rainvaryperiod = atof(value);
+			ptype->rainvaryswing = (Cmd_Argc() > 2) ? atof(Cmd_Argv(2)) : 2;
+			if (ptype->rainvaryswing < 1)
+				ptype->rainvaryswing = 1;
+			ptype->rainrandgen = 0;
 		}
 
 		else if (!strcmp(var, "alpha"))
@@ -4155,6 +4185,8 @@ void PScript_RecalculateSkyTris (void)
 P_ClearParticles
 ===============
 */
+static int pscript_raingen = 1;	//bumped per map load: types with "rainrandom" re-roll their density
+
 void PScript_ClearParticles (void)
 {
 	int		i;
@@ -4163,6 +4195,7 @@ void PScript_ClearParticles (void)
 	pscript_clearing_particles = true;
 	pscript_time_pending = false;
 	pscript_decals_early_done = false;
+	pscript_raingen++;
 	PScript_Startup();
 
 //	if (fallback)
@@ -5315,6 +5348,89 @@ static void P_RainQueueJob(int leafnum, float missed, double now)
 }
 
 /*
+surface emitter rate for a type: rainfrequency, times the multiplier its "rainrandom"
+rolled for this map. rand() is reseeded from cl.time every frame (beams, stereo), which
+would give nearly the same roll on every load, so this uses its own generator seeded
+from the wall clock.
+*/
+static unsigned int P_RainHash(unsigned int h)
+{	//murmur3 fmix32: full avalanche, so inputs that differ only in low bits still spread
+	h ^= h >> 16; h *= 0x85ebca6bu;
+	h ^= h >> 13; h *= 0xc2b2ae35u;
+	h ^= h >> 16;
+	return h;
+}
+
+//-1..1 for the k'th turning point of a type's rainvary weather
+static float P_RainVaryKey(unsigned int seed, int k)
+{
+	return (P_RainHash(seed + (unsigned int)k * 0x9e3779b9u) >> 8) * (2.0f / 16777216.0f) - 1;
+}
+
+static float P_RainFrequency(part_type_t *type)
+{
+	static unsigned int state;
+	unsigned int h;
+	float lo, hi, r, f, n, m;
+	double t;
+	int k;
+
+	if (type->rainrandmax <= 0 && type->rainvaryperiod <= 0)
+		return type->rainfrequency;
+	if (type->rainrandgen != pscript_raingen)
+	{
+		//the clock inputs differ only in their low bits from one load to the next, so
+		//they go through the hash rather than being used raw
+		state += 0x9e3779b9u;
+		h = P_RainHash(state ^ (unsigned int)time(NULL) ^ ((unsigned int)(Sys_DoubleTime() * 1000000.0) * 0x85ebca6bu));
+		state = h;
+		if (type->rainrandmax > 0)
+		{
+			r = (h >> 8) * (1.0f / 16777216.0f);
+			lo = q_max(type->rainrandmin, 0.001f);
+			hi = q_max(type->rainrandmax, lo);
+			type->rainrandscale = lo * powf(hi / lo, r);
+		}
+		else
+			type->rainrandscale = 1;
+		type->rainvaryseed = P_RainHash(h ^ 0x68e31da4u);
+		type->rainvarytime = -1;
+		type->rainvaryscale = 1;
+		type->rainrandgen = pscript_raingen;
+		if (type->rainvaryperiod > 0)
+		{	//rainvary moves the live value off this base right from the start
+			lo = type->rainrandscale / type->rainvaryswing;
+			hi = type->rainrandscale * type->rainvaryswing;
+			if (type->rainrandmax > 0)
+			{
+				lo = q_max(lo, q_max(type->rainrandmin, 0.001f));
+				hi = q_min(hi, type->rainrandmax);
+			}
+			Con_DPrintf("%s: density base x%.2f this map, varying x%.2f-x%.2f\n", type->name, type->rainrandscale, lo, hi);
+		}
+		else
+			Con_DPrintf("%s: density x%.2f this map\n", type->name, type->rainrandscale);
+	}
+	if (type->rainvaryperiod > 0 && type->rainvarytime != particletime)
+	{
+		//smooth value noise: a random level every half period, eased between with a
+		//cosine, applied in log space so easing off and building up take equal time
+		t = particletime / (type->rainvaryperiod * 0.5);
+		k = (int)floor(t);
+		f = (float)(t - k);
+		f = (1 - cosf(f * (float)M_PI)) * 0.5f;
+		n = P_RainVaryKey(type->rainvaryseed, k);
+		n += (P_RainVaryKey(type->rainvaryseed, k + 1) - n) * f;
+		m = type->rainrandscale * powf(type->rainvaryswing, n);
+		if (type->rainrandmax > 0)	//stay inside the range rainrandom allows
+			m = q_min(q_max(m, q_max(type->rainrandmin, 0.001f)), type->rainrandmax);
+		type->rainvaryscale = m / type->rainrandscale;
+		type->rainvarytime = particletime;
+	}
+	return type->rainfrequency * type->rainrandscale * (type->rainvaryperiod > 0 ? type->rainvaryscale : 1);
+}
+
+/*
 spawns queued jobs as pre-aged particles, within a rough per-frame time budget:
 a big reveal is thousands of flakes, and spreading them over a few frames avoids
 a hitch. a flake that was missed at age a before the reveal is spawned 'late'
@@ -5353,7 +5469,7 @@ static void P_RainRunJobs(double now)
 			if (VectorLength(vdist) - f->radius >= 1024+512)
 				continue;	//the distance cull would reject every point
 			if (job->count < 0)	//same rate as the steady emitter, over the missed span
-				job->count = f->area*r_part_rain_quantity.value*type->rainfrequency*span/10000.0 + frandom();
+				job->count = f->area*r_part_rain_quantity.value*P_RainFrequency(type)*span/10000.0 + frandom();
 
 			for (; job->count >= 1; job->count--)
 			{
@@ -5441,7 +5557,7 @@ static void P_AddRainParticles(qmodel_t *mod, vec3_t axis[3], vec3_t eorg, byte 
 			if (!free_particles)
 				return;
 
-			st->nexttime += 10000.0/(st->area*r_part_rain_quantity.value*type->rainfrequency);
+			st->nexttime += 10000.0/(st->area*r_part_rain_quantity.value*P_RainFrequency(type));
 
 			if (!P_RainTriPoint(st, axis, eorg, worg, wnorm))
 				continue;
@@ -6558,6 +6674,10 @@ int PScript_RunParticleEffectState (vec3_t org, vec3_t dir, float count, int typ
 			decalctx_t ctx;
 			vec3_t bestdir;
 			vec3_t start, end;
+
+			// spawnchance, as for other types: a failed roll ends the chain here
+			if (ptype->spawnchance < frandom())
+				break;
 
 			if (!free_decals)
 			{
