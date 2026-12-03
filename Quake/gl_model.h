@@ -593,6 +593,8 @@ typedef struct qmodel_s
 	char		*entities;
 	unsigned int bsp_checksum; // Com_BlockChecksum of the entire original BSP file
 	unsigned int bsp_checksum_quick; // same checksum over the first 4 KB
+	qboolean haslitwater; // true if any warp surface in this brush model is lightmapped
+	qboolean hasskeletal; // true if any alias surface in this model uses skeletal bones
 	size_t bsp_filesize;
 	char *bsp_source; // loaded file, or the archive containing it
 	char *bsp_source_display; // mount-relative name, independent of basedir/userdir

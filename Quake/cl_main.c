@@ -4358,6 +4358,7 @@ static qboolean CL_FinalizeCSProgsDownload(const char *temp_path)
 		Con_Warning("Failed to finalize download \"%s\" (%s)\n", finalpath, strerror(errno));
 		return false;
 	}
+	COM_MarkLoadCacheStale();
 	return true;
 }
 
@@ -4410,6 +4411,8 @@ static qboolean CL_FinalizeDownloadFile(const char *relative_path, const char *t
 		Con_Warning("Failed to finalize download \"%s\" (%s)\n", finalpath, strerror(rename_errno));
 		return false;
 	}
+
+	COM_MarkLoadCacheStale();
 
 	if (is_package)
 		COM_AddDownloadedPackage(relative_path);
@@ -6764,6 +6767,10 @@ qboolean Sky_PeekSkyKeyFromBSP(const char* bspname,
 		return false;
 	*outbuf = 0;
 
+	/* Local server already loaded the world BSP and resolved any external .ent. */
+	if (sv.active && sv.qcvm.worldmodel && !strcmp(sv.qcvm.worldmodel->name, bspname) && sv.qcvm.worldmodel->entities)
+		return Sky_ScanWorldspawnSkyKeys(sv.qcvm.worldmodel->entities, outbuf, outsz);
+
 	/* ------------------ open BSP ---------------- */
 	filesize = COM_FOpenFile(bspname, &f, &bsp_path_id);
 	if (filesize < (int)sizeof(hdr) || !FS_IsOpen(&f))
@@ -6833,7 +6840,7 @@ extern int Sky_AddMapSkyboxChoices(char choices[][MAX_QPATH], int count, int max
 
 //download+load models and sounds as needed, once complete let the server know we're ready for the next stage.
 //returning false will trigger nops.
-qboolean CL_CheckDownloads(void)
+static qboolean CL_CheckDownloads_Load(void)
 {
 	int i;
 	cl.suppress_precache_miss_warnings = false;
@@ -6869,13 +6876,12 @@ qboolean CL_CheckDownloads(void)
 		if (Sky_AsyncDownload_IsActive())
 			return false;
 
-		if (!Sky_AsyncDownload_Finished())
+		if (!Sky_AsyncDownload_Finished() && !Sky_DownloadsDisabled())
 		{
 			char skylist[1024] = { 0 };
 
 			if (Sky_PeekSkyKeyFromBSP(cl.model_name[1], skylist, sizeof(skylist))
-				&& skylist[0]
-				&& !Sky_DownloadsDisabled())
+				&& skylist[0])
 			{
 				/* The coordinator preserves the old face/mirror/extension order,
 				 * but each individual transfer runs on the existing SDL worker. */
@@ -6891,7 +6897,6 @@ qboolean CL_CheckDownloads(void)
 		}
 
 		cl.skybox_download++;      /* advance after the coordinator drains */
-		return false;
 	}
 
 	if (cl.model_download < cl.model_count || cl.sound_download < cl.sound_count)
@@ -7011,6 +7016,16 @@ qboolean CL_CheckDownloads(void)
 	}
 	CL_SpawnClientLightCandles ();
 	return true;
+}
+
+qboolean CL_CheckDownloads(void)
+{
+	qboolean done;
+
+	COM_BeginLoadCache ();
+	done = CL_CheckDownloads_Load ();
+	COM_EndLoadCache ();
+	return done;
 }
 
 void CL_LocDownload_Frame(void)

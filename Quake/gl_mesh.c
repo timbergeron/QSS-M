@@ -1748,6 +1748,8 @@ void Mod_LoadIQMModel (qmodel_t *mod, const void *buffer)
 			osurf->boneposedata = (intptr_t)outposes - (intptr_t)osurf;
 		}
 		osurf->numbones = numjoints;
+		if (numjoints > 0)
+			mod->hasskeletal = true;
 		osurf->boneinfo = (intptr_t)outbones - (intptr_t)osurf;
 
 		for (j = 0; j < 3; j++)
@@ -2524,6 +2526,8 @@ void Mod_LoadMD5MeshModel (qmodel_t *mod, const void *buffer)
 		}
 
 		surf->numbones = (int)numjoints;
+		if (numjoints > 0)
+			mod->hasskeletal = true;
 		surf->boneinfo = (byte*)outbones-(byte*)surf;
 
 		if (anim.numposes)

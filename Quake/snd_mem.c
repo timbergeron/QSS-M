@@ -119,9 +119,54 @@ static void ResampleSfx (sfx_t *sfx, int inrate, int inwidth, const byte *data)
 
 		if (stepscale == 1 && inwidth == 1 && sc->width == 1)
 		{
-	// fast special case
+	// fast special case: 1x 8-bit
+			signed char *dst = (signed char *)sc->data;
 			for (i = 0; i < outcount; i++)
-				((signed char *)sc->data)[i] = (int)( (unsigned char)(data[i]) - 128);
+				dst[i] = (signed char)(data[i] ^ 0x80u);
+		}
+		else if (stepscale == 0.25 && inwidth == 1 && sc->width == 1 && outcount == inlength * 4)
+		{
+	// fast special case: exact 4x 8-bit upsample (e.g. 11025 Hz -> 44100 Hz)
+			byte *dst = sc->data;
+			for (i = 0; i < inlength; i++)
+			{
+				unsigned int w = (unsigned int)(data[i] ^ 0x80u) * 0x01010101u;
+				memcpy (dst + (size_t)i * 4, &w, 4);
+			}
+		}
+		else if (stepscale == 0.5 && inwidth == 1 && sc->width == 1 && outcount == inlength * 2)
+		{
+	// fast special case: exact 2x 8-bit upsample (e.g. 22050 Hz -> 44100 Hz)
+			byte *dst = sc->data;
+			for (i = 0; i < inlength; i++)
+			{
+				unsigned short w = (unsigned short)((unsigned int)(data[i] ^ 0x80u) * 0x0101u);
+				memcpy (dst + (size_t)i * 2, &w, 2);
+			}
+		}
+		else if (stepscale == 1 && inwidth == 2 && sc->width == 2)
+		{
+	// fast special case: 1x 16-bit
+			const short *src = (const short *)data;
+			short *dst = (short *)sc->data;
+			if (!host_bigendian)
+				memcpy (dst, src, (size_t)outcount * sizeof(short));
+			else
+			{
+				for (i = 0; i < outcount; i++)
+					dst[i] = LittleShort (src[i]);
+			}
+		}
+		else if (inwidth == 1 && sc->width == 1)
+		{
+			signed char *dst = (signed char *)sc->data;
+			for (i = 0; i < safe_outcount; i++)
+				dst[i] = (signed char)(data[(int)(i * stepscale)] ^ 0x80u);
+			if (safe_outcount < outcount)
+			{
+				signed char tail = (signed char)(data[inlength - 1] ^ 0x80u);
+				memset (dst + safe_outcount, (unsigned char)tail, (size_t)(outcount - safe_outcount));
+			}
 		}
 		else
 		{
@@ -251,7 +296,7 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 	{
 		sound_filelen = com_filesize;
 		if (file_from_pak)
-			s->source = COM_FileSearchPath (namebuffer);	// lets S_FindName reuse it on later maps
+			s->source = com_last_searchpath;	// lets S_FindName reuse it on later maps
 	}
 	if (!data)
 	{

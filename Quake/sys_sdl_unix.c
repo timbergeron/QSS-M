@@ -723,6 +723,7 @@ int Sys_FileOpenWrite (const char *path)
 	if (!f)
 		Sys_Error ("Error opening %s: %s", path, strerror(errno));
 
+	COM_MarkLoadCacheStale ();
 	sys_handles[i].file = f;
 	return i;
 }

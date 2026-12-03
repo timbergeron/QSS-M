@@ -879,6 +879,8 @@ static void R_NewMap_Load (void)
 #define RNEWMAP_MARK(name) do { if (profile) { double tnow = Sys_DoubleTime(); Con_DPrintf("R_NewMap %s: %.1fms\n", name, (tnow-tprev)*1000.0); tprev = tnow; } } while (0)
 	t0 = tprev = Sys_DoubleTime();
 	GL_EnsureGameShaders ();
+	GLAlias_WarmMapShaders ();
+	GLWorld_WarmMapShaders ();
 	R_EnsureOtherTextures (); // woods #powershell #caustics (deferred until first map)
 	RNEWMAP_MARK("gameplay shaders");
 
@@ -1044,6 +1046,70 @@ GLint GL_GetUniformLocation (GLuint *programPtr, const char *name)
 
 /*
 ====================
+GL_CompileShaderNoCheck / GL_LinkProgramNoCheck / GL_FinishProgram
+
+Split shader compilation and program linking from status checks so callers can
+submit multiple programs back-to-back for parallel driver compilation and reuse
+compiled shader objects across programs.
+====================
+*/
+GLuint GL_CompileShaderNoCheck (GLenum type, const GLchar *source)
+{
+	GLuint shader;
+
+	if (!gl_glsl_able)
+		return 0;
+
+	shader = GL_CreateShaderFunc (type);
+	GL_ShaderSourceFunc (shader, 1, &source, NULL);
+	GL_CompileShaderFunc (shader);
+	return shader;
+}
+
+GLuint GL_LinkProgramNoCheck (GLuint vertShader, GLuint fragShader, int numbindings, const glsl_attrib_binding_t *bindings)
+{
+	int i;
+	GLuint program;
+
+	if (!gl_glsl_able || !vertShader || !fragShader)
+		return 0;
+
+	program = GL_CreateProgramFunc ();
+	GL_AttachShaderFunc (program, vertShader);
+	GL_AttachShaderFunc (program, fragShader);
+
+	for (i = 0; i < numbindings; i++)
+		GL_BindAttribLocationFunc (program, bindings[i].attrib, bindings[i].name);
+
+	GL_LinkProgramFunc (program);
+	return program;
+}
+
+GLuint GL_FinishProgram (GLuint program, GLuint vertShader, GLuint fragShader)
+{
+	if (!program)
+		return 0;
+
+	if (!GL_CheckProgram (program))
+	{
+		if (vertShader)
+			GL_CheckShader (vertShader);
+		if (fragShader)
+			GL_CheckShader (fragShader);
+		GL_DeleteProgramFunc (program);
+		return 0;
+	}
+
+	if (gl_num_programs == Q_COUNTOF(gl_programs))
+		Host_Error ("gl_programs overflow");
+
+	gl_programs[gl_num_programs] = program;
+	gl_num_programs++;
+	return program;
+}
+
+/*
+====================
 GL_CreateProgram
 
 Compiles and returns GLSL program.
@@ -1051,59 +1117,18 @@ Compiles and returns GLSL program.
 */
 GLuint GL_CreateProgram (const GLchar *vertSource, const GLchar *fragSource, int numbindings, const glsl_attrib_binding_t *bindings)
 {
-	int i;
 	GLuint program, vertShader, fragShader;
 
 	if (!gl_glsl_able)
 		return 0;
 
-	vertShader = GL_CreateShaderFunc (GL_VERTEX_SHADER);
-	GL_ShaderSourceFunc (vertShader, 1, &vertSource, NULL);
-	GL_CompileShaderFunc (vertShader);
-	if (!GL_CheckShader (vertShader))
-	{
-		GL_DeleteShaderFunc (vertShader);
-		return 0;
-	}
-
-	fragShader = GL_CreateShaderFunc (GL_FRAGMENT_SHADER);
-	GL_ShaderSourceFunc (fragShader, 1, &fragSource, NULL);
-	GL_CompileShaderFunc (fragShader);
-	if (!GL_CheckShader (fragShader))
-	{
-		GL_DeleteShaderFunc (vertShader);
-		GL_DeleteShaderFunc (fragShader);
-		return 0;
-	}
-
-	program = GL_CreateProgramFunc ();
-	GL_AttachShaderFunc (program, vertShader);
+	vertShader = GL_CompileShaderNoCheck (GL_VERTEX_SHADER, vertSource);
+	fragShader = GL_CompileShaderNoCheck (GL_FRAGMENT_SHADER, fragSource);
+	program = GL_LinkProgramNoCheck (vertShader, fragShader, numbindings, bindings);
+	program = GL_FinishProgram (program, vertShader, fragShader);
 	GL_DeleteShaderFunc (vertShader);
-	GL_AttachShaderFunc (program, fragShader);
 	GL_DeleteShaderFunc (fragShader);
-
-	for (i = 0; i < numbindings; i++)
-	{
-		GL_BindAttribLocationFunc (program, bindings[i].attrib, bindings[i].name);
-	}
-
-	GL_LinkProgramFunc (program);
-
-	if (!GL_CheckProgram (program))
-	{
-		GL_DeleteProgramFunc (program);
-		return 0;
-	}
-	else
-	{
-		if (gl_num_programs == Q_COUNTOF(gl_programs))
-			Host_Error ("gl_programs overflow");
-
-		gl_programs[gl_num_programs] = program;
-		gl_num_programs++;
-
-		return program;
-	}
+	return program;
 }
 
 /*

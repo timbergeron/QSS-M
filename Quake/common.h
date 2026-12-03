@@ -426,6 +426,7 @@ struct cache_user_s;
 extern	char	com_basedir[MAX_OSPATH];
 extern	char	com_gamedir[MAX_OSPATH];
 extern	int	file_from_pak;	// global indicating that file came from a pak
+extern	const searchpath_t *com_last_searchpath;	// winning mount of the last COM_FindFile hit
 const char *COM_GetMissingPakHint(void);
 
 typedef enum web_download_result_e

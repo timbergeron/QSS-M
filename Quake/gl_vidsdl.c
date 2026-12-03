@@ -2653,8 +2653,10 @@ void GL_EnsureGameShaders (void)
 	if (!game_shaders_pending)
 		return;
 	game_shaders_pending = false;
-	GLAlias_CreateShaders ();
-	GLWorld_CreateShaders ();
+	GLAlias_BeginCreateShaders ();
+	GLWorld_BeginCreateShaders ();
+	GLAlias_FinishCreateShaders ();
+	GLWorld_FinishCreateShaders ();
 }
 
 /* Initialize capabilities now; gameplay shaders wait for their first consumer. */

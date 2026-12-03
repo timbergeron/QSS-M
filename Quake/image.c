@@ -718,6 +718,8 @@ static enum imgkind Image_Locate (const char *name, fshandle_t *out)
 			name = COM_SkipPath(name);
 			if (origname == name)
 				continue;	//no point trying.
+			if (!strncmp (origname, "textures/", 9) && origname + 9 == name)
+				continue;	//identical to i == 0
 		}
 
 		if (strstr(name, "progs/player.mdl_") && !gl_load24bit_skins.value) // woods #loadskins

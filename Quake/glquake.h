@@ -683,14 +683,23 @@ void R_DrawParticles_ShowTris (void);
 void R_DrawCSQCPolygons (void);
 
 GLint GL_GetUniformLocation (GLuint *programPtr, const char *name);
+GLuint GL_CompileShaderNoCheck (GLenum type, const GLchar *source);
+GLuint GL_LinkProgramNoCheck (GLuint vertShader, GLuint fragShader, int numbindings, const glsl_attrib_binding_t *bindings);
+GLuint GL_FinishProgram (GLuint program, GLuint vertShader, GLuint fragShader);
 GLuint GL_CreateProgram (const GLchar *vertSource, const GLchar *fragSource, int numbindings, const glsl_attrib_binding_t *bindings);
 void GL_DeleteProgramTracked (GLuint *program);
 void R_DeleteShaders (void);
 void PolyBlend_DeleteVignetteTexture (void); // woods #polylblend2
 
+void GLWorld_BeginCreateShaders (void);
+void GLWorld_FinishCreateShaders (void);
 void GLWorld_CreateShaders (void);
+void GLWorld_WarmMapShaders (void);
 void GL_EnsureGameShaders (void);
+void GLAlias_BeginCreateShaders (void);
+void GLAlias_FinishCreateShaders (void);
 void GLAlias_CreateShaders (void);
+void GLAlias_WarmMapShaders (void);
 void GLAlias_DeleteShaders (void);
 void GLWorld_DeleteShaders (void);
 extern qboolean gl_alias_shaders_compiled_disconnected;

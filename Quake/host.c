@@ -3304,6 +3304,99 @@ static qboolean CL_QueueClientStringCommand(const char *command)
 
 csqc_status_t cl_csqcstatus;
 
+/* Check whether needle appears as any NUL-terminated string or string suffix
+ * in the progs string lump (QCC compilers may tail-merge identical suffixes).
+ * Returns true conservatively if the lump is not NUL-terminated. */
+static qboolean PR_StringTableMayContain (const char *strings, int len, const char *needle)
+{
+	size_t nlen = strlen (needle);
+	int i = 0;
+
+	while (i < len)
+	{
+		const char *nul = (const char *)memchr (strings + i, '\0', (size_t)(len - i));
+		size_t slen;
+		if (!nul)
+			return true;	// unterminated lump: let PR_LoadProgs validate it
+		slen = (size_t)(nul - (strings + i));
+		if (slen >= nlen && !memcmp (strings + i + (slen - nlen), needle, nlen))
+			return true;
+		i += (int)slen + 1;
+	}
+	return false;
+}
+
+/* Fast pre-check for merged SSQC+CSQC progs.dat so normal maps/demos don't
+ * parse, CRC, hash, and patch a 400KB+ progs.dat just to discard it. */
+static qboolean CL_ProgsMayHaveMergedCSQC (const char *filename)
+{
+	fshandle_t f;
+	dprograms_t hdr;
+	int filesize, i;
+	char *strings;
+	qboolean found = false;
+
+	if (sv.active && sv.qcvm.progs)
+	{
+		qcvm_t *saved = qcvm;
+		PR_SwitchQCVM (NULL);
+		PR_SwitchQCVM (&sv.qcvm);
+		found = ED_FindFunction ("CSQC_DrawHud") != NULL ||
+			ED_FindFunction ("CSQC_UpdateView") != NULL;
+		PR_SwitchQCVM (NULL);
+		PR_SwitchQCVM (saved);
+		return found;
+	}
+
+	filesize = COM_FOpenFile (filename, &f, NULL);
+	if (!FS_IsOpen (&f))
+		return false;
+	if (filesize < (int)sizeof(hdr))
+	{
+		FS_fclose (&f);
+		return true;	// let PR_LoadProgs emit its normal diagnostic
+	}
+	if (FS_fread (&hdr, sizeof(hdr), 1, &f) != 1)
+	{
+		FS_fclose (&f);
+		return true;
+	}
+	for (i = 0; i < (int)(sizeof(hdr) / 4); i++)
+		((int *)&hdr)[i] = LittleLong (((int *)&hdr)[i]);
+	if (hdr.version != PROG_VERSION || hdr.crc != PROGHEADER_CRC)
+	{
+		FS_fclose (&f);
+		return true;	// let PR_LoadProgs emit its normal diagnostic
+	}
+	if (hdr.ofs_strings < 0 || hdr.numstrings <= 0 ||
+		hdr.ofs_strings >= filesize || hdr.numstrings > filesize - hdr.ofs_strings)
+	{
+		FS_fclose (&f);
+		return true;
+	}
+	if (FS_fseek (&f, hdr.ofs_strings, SEEK_SET) != 0)
+	{
+		FS_fclose (&f);
+		return true;
+	}
+	strings = (char *) malloc ((size_t)hdr.numstrings);
+	if (!strings)
+	{
+		FS_fclose (&f);
+		return true;
+	}
+	if (FS_fread (strings, 1, (size_t)hdr.numstrings, &f) == (size_t)hdr.numstrings)
+	{
+		found = PR_StringTableMayContain (strings, hdr.numstrings, "CSQC_DrawHud") ||
+			PR_StringTableMayContain (strings, hdr.numstrings, "CSQC_UpdateView");
+	}
+	else
+		found = true;
+	free (strings);
+	FS_fclose (&f);
+	return found;
+}
+
 static qboolean CL_LoadCSProgs(void)
 {
 	qboolean fullcsqc = false;
@@ -3348,6 +3441,8 @@ static qboolean CL_LoadCSProgs(void)
 		for (c = 0; c < 4 && !loadedname; c++)
 		{
 			if (!*candidates[c])
+				continue;
+			if (c == 3 && !CL_ProgsMayHaveMergedCSQC (candidates[c]))
 				continue;
 			if (PR_LoadProgs(candidates[c], false, PROGHEADER_CRC, pr_csqcbuiltins, pr_csqcnumbuiltins))
 			{

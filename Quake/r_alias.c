@@ -274,47 +274,38 @@ static const void *GLARB_GetNormalOffset_MD3 (const qmodel_t *model, aliashdr_t 
 GLAlias_CreateShaders
 =============
 */
-void GLAlias_DeleteShaders (void)
+static qboolean r_alias_skeletal_attempted;
+
+static struct
 {
-	int i;
+	GLuint basic_vs, basic_fs, basic_prog;
+	GLuint inst_vs, inst_fs, inst_prog;
+} r_alias_pending;
 
-	for (i = 0; i < ALIAS_GLSL_MODES; i++)
-	{
-		GL_DeleteProgramTracked (&r_alias_glsl[i].program);
-		memset (&r_alias_glsl[i], 0, sizeof(r_alias_glsl[i]));
-	}
-	GL_DeleteProgramTracked (&r_alias_inst_glsl.program);
-	memset (&r_alias_inst_glsl, 0, sizeof(r_alias_inst_glsl));
-}
+static const glsl_attrib_binding_t r_alias_bindings[] = {
+	{ "TexCoords", texCoordsAttrIndex },
+	{ "Pose1Vert", pose1VertexAttrIndex },
+	{ "Pose1Normal", pose1NormalAttrIndex },
+	{ "Pose2Vert", pose2VertexAttrIndex },
+	{ "Pose2Normal", pose2NormalAttrIndex },
+	{ "VertColours", vertColoursAttrIndex }
+};
 
-void GLAlias_CreateShaders (void)
-{
-	int i;
-	aliasglsl_t *glsl;
-	char processedVertSource[8192], processedFragSource[8192], *defines;
-	const glsl_attrib_binding_t bindings[] = {
-		{ "TexCoords", texCoordsAttrIndex },
-		{ "Pose1Vert", pose1VertexAttrIndex },
-		{ "Pose1Normal", pose1NormalAttrIndex },
-		{ "Pose2Vert", pose2VertexAttrIndex },
-		{ "Pose2Normal", pose2NormalAttrIndex },
-		{ "VertColours", vertColoursAttrIndex }
-	};
-	const glsl_attrib_binding_t instancedBindings[] = {
-		{ "TexCoords", texCoordsAttrIndex },
-		{ "Pose1Vert", pose1VertexAttrIndex },
-		{ "Pose1Normal", pose1NormalAttrIndex },
-		{ "Pose2Vert", pose2VertexAttrIndex },
-		{ "Pose2Normal", pose2NormalAttrIndex },
-		{ "InstMat0", aliasInstMat0AttrIndex },
-		{ "InstMat1", aliasInstMat1AttrIndex },
-		{ "InstMat2", aliasInstMat2AttrIndex },
-		{ "InstMat3", aliasInstMat3AttrIndex },
-		{ "InstLight", aliasInstLightAttrIndex },
-		{ "InstShadeBlend", aliasInstShadeBlendAttrIndex }
-	};
+static const glsl_attrib_binding_t r_alias_instanced_bindings[] = {
+	{ "TexCoords", texCoordsAttrIndex },
+	{ "Pose1Vert", pose1VertexAttrIndex },
+	{ "Pose1Normal", pose1NormalAttrIndex },
+	{ "Pose2Vert", pose2VertexAttrIndex },
+	{ "Pose2Normal", pose2NormalAttrIndex },
+	{ "InstMat0", aliasInstMat0AttrIndex },
+	{ "InstMat1", aliasInstMat1AttrIndex },
+	{ "InstMat2", aliasInstMat2AttrIndex },
+	{ "InstMat3", aliasInstMat3AttrIndex },
+	{ "InstLight", aliasInstLightAttrIndex },
+	{ "InstShadeBlend", aliasInstShadeBlendAttrIndex }
+};
 
-	const GLchar *vertSource = \
+static const GLchar r_alias_vert_source[] =
 		"#version 110\n"
 		"%s"
 		"\n"
@@ -501,7 +492,7 @@ void GLAlias_CreateShaders (void)
 		"#endif\n"
 		"}\n";
 
-		const GLchar *fragSource = \
+	static const GLchar r_alias_frag_source[] =
 			"#version 110\n"
 			"%s"
 			"\n"
@@ -633,99 +624,177 @@ void GLAlias_CreateShaders (void)
 			"	gl_FragColor = result;\n"
 			"}\n";
 
+static void GLAlias_InitStandardUniforms (aliasglsl_t *glsl, int mode)
+{
+	if (glsl->program == 0)
+		return;
+
+	if (mode == ALIAS_GLSL_SKELETAL)
+	{
+		glsl->bonesLoc = GL_GetUniformLocation (&glsl->program, "BoneTable");
+		glsl->md5NormalsLoc = GL_GetUniformLocation (&glsl->program, "md5Normals");
+		glsl->blendLoc = -1;
+	}
+	else
+	{
+		glsl->bonesLoc = -1;
+		glsl->md5NormalsLoc = -1;
+		glsl->blendLoc = GL_GetUniformLocation (&glsl->program, "Blend");
+	}
+	glsl->shadevectorLoc = GL_GetUniformLocation (&glsl->program, "ShadeVector");
+	glsl->lightColorLoc = GL_GetUniformLocation (&glsl->program, "LightColor");
+	glsl->texLoc = GL_GetUniformLocation (&glsl->program, "Tex");
+	glsl->lowerTexLoc = GL_GetUniformLocation (&glsl->program, "LowerTex");
+	glsl->upperTexLoc = GL_GetUniformLocation (&glsl->program, "UpperTex");
+	glsl->fullbrightTexLoc = GL_GetUniformLocation (&glsl->program, "FullbrightTex");
+	glsl->useFullbrightTexLoc = GL_GetUniformLocation (&glsl->program, "UseFullbrightTex");
+	glsl->useOverbrightLoc = GL_GetUniformLocation (&glsl->program, "UseOverbright");
+	glsl->useAlphaTestLoc = GL_GetUniformLocation (&glsl->program, "UseAlphaTest");
+	glsl->colorTintLoc = GL_GetUniformLocation (&glsl->program, "ColourTint");
+
+	glsl->outlineWidthLoc = GL_GetUniformLocation (&glsl->program, "outlineWidth"); // woods #routline
+	glsl->isOutlinePassLoc = GL_GetUniformLocation (&glsl->program, "isOutlinePass"); // woods #routline
+	glsl->xrayPullLoc = GL_GetUniformLocation (&glsl->program, "xrayPull"); // woods #routline
+	glsl->outlineColorLoc = GL_GetUniformLocation (&glsl->program, "outlineColor"); // woods #routline
+
+	// woods #powershell
+	glsl->clTimeLoc = GL_GetUniformLocation (&glsl->program, "ClTime");
+	glsl->shellTexLoc = GL_GetUniformLocation (&glsl->program, "ShellTex");
+	glsl->useShellTexLoc = GL_GetUniformLocation (&glsl->program, "UseShellTex");
+	glsl->shellColorLoc = GL_GetUniformLocation (&glsl->program, "ShellColor");
+	glsl->shellAlphaLoc = GL_GetUniformLocation (&glsl->program, "ShellAlpha");
+	glsl->shellModeLoc = GL_GetUniformLocation(&glsl->program, "shellMode");
+	glsl->shellTimeLoc = GL_GetUniformLocation(&glsl->program, "shellTime");
+	glsl->shellWaveParamsLoc = GL_GetUniformLocation(&glsl->program, "shellWaveParams");
+	glsl->fogModeLoc = GL_GetUniformLocation(&glsl->program, "FogMode");
+	glsl->grenadeGlowLoc = GL_GetUniformLocation (&glsl->program, "GrenadeGlow");
+
+	//we can do this here, its not going to change.
+	GL_UseProgramFunc (glsl->program);
+	GL_Uniform1iFunc (glsl->texLoc, 0);
+	GL_Uniform1iFunc (glsl->fullbrightTexLoc, 1);
+	GL_Uniform1iFunc (glsl->lowerTexLoc, 2);
+	GL_Uniform1iFunc (glsl->upperTexLoc, ALIAS_UPPER_TEXTURE_UNIT_INDEX);
+	GL_Uniform1fFunc (glsl->outlineWidthLoc, 0.0f); // woods #routline
+	GL_Uniform1iFunc (glsl->isOutlinePassLoc, 0); // woods #routline
+	GL_Uniform1fFunc (glsl->xrayPullLoc, 0.0f); // woods #routline
+	GL_Uniform1iFunc (glsl->shellTexLoc, ALIAS_UPPER_TEXTURE_UNIT_INDEX);  // woods #powershell
+	GL_Uniform1iFunc(glsl->shellModeLoc, 0);  // woods #powershell
+	GL_Uniform1fFunc(glsl->shellTimeLoc, 0.0f);  // woods #powershell
+	GL_Uniform4fFunc(glsl->shellWaveParamsLoc, 0.1f, 4.0f, 0.0f, 0.0f);  // woods #powershell
+	GL_UseProgramFunc (0);
+}
+
+static void GLAlias_EnsureSkeletalShader (void)
+{
+	aliasglsl_t *glsl = &r_alias_glsl[ALIAS_GLSL_SKELETAL];
+	char processedVertSource[8192], processedFragSource[8192];
+
+	if (glsl->program || r_alias_skeletal_attempted || !gl_glsl_alias_able)
+		return;
+	r_alias_skeletal_attempted = true;
+
+	glsl->maxbones = 64;
+	q_snprintf (processedVertSource, sizeof(processedVertSource), r_alias_vert_source,
+		"#define SKELETAL\n#define MAXBONES 64\n");
+	q_snprintf (processedFragSource, sizeof(processedFragSource), r_alias_frag_source, "");
+	glsl->program = GL_CreateProgram (processedVertSource, processedFragSource,
+		countof(r_alias_bindings), r_alias_bindings);
+	GLAlias_InitStandardUniforms (glsl, ALIAS_GLSL_SKELETAL);
+}
+
+static aliasglsl_t *GLAlias_SelectShader (qboolean skeletal)
+{
+	if (skeletal)
+	{
+		if (!r_alias_glsl[ALIAS_GLSL_SKELETAL].program && !r_alias_skeletal_attempted)
+			GLAlias_EnsureSkeletalShader ();
+		return &r_alias_glsl[ALIAS_GLSL_SKELETAL];
+	}
+	return &r_alias_glsl[ALIAS_GLSL_BASIC];
+}
+
+void GLAlias_DeleteShaders (void)
+{
+	int i;
+
+	if (gl_glsl_able)
+	{
+		if (r_alias_pending.basic_prog) GL_DeleteProgramFunc (r_alias_pending.basic_prog);
+		if (r_alias_pending.basic_vs) GL_DeleteShaderFunc (r_alias_pending.basic_vs);
+		if (r_alias_pending.basic_fs) GL_DeleteShaderFunc (r_alias_pending.basic_fs);
+		if (r_alias_pending.inst_prog) GL_DeleteProgramFunc (r_alias_pending.inst_prog);
+		if (r_alias_pending.inst_vs) GL_DeleteShaderFunc (r_alias_pending.inst_vs);
+		if (r_alias_pending.inst_fs) GL_DeleteShaderFunc (r_alias_pending.inst_fs);
+	}
+	memset (&r_alias_pending, 0, sizeof(r_alias_pending));
+
+	for (i = 0; i < ALIAS_GLSL_MODES; i++)
+	{
+		GL_DeleteProgramTracked (&r_alias_glsl[i].program);
+		memset (&r_alias_glsl[i], 0, sizeof(r_alias_glsl[i]));
+	}
+	GL_DeleteProgramTracked (&r_alias_inst_glsl.program);
+	memset (&r_alias_inst_glsl, 0, sizeof(r_alias_inst_glsl));
+	r_alias_skeletal_attempted = false;
+}
+
+void GLAlias_BeginCreateShaders (void)
+{
+	char processedVertSource[8192], processedFragSource[8192];
+
 	GLAlias_DeleteShaders ();
 
 	if (!gl_glsl_alias_able)
 		return;
 
-	q_snprintf(processedFragSource, sizeof(processedFragSource), fragSource, "");
-	for (i = 0; i < ALIAS_GLSL_MODES; i++)
-	{
-		glsl = &r_alias_glsl[i];
-
-		if (i == ALIAS_GLSL_SKELETAL)
-		{
-			defines = "#define SKELETAL\n#define MAXBONES 64\n";
-			glsl->maxbones = 64;
-		}
-		else
-		{
-			defines = "";
-			glsl->maxbones = 0;
-		}
-		q_snprintf(processedVertSource, sizeof(processedVertSource), vertSource, defines);
-
-		glsl->program = GL_CreateProgram (processedVertSource, processedFragSource, sizeof(bindings)/sizeof(bindings[0]), bindings);
-
-		if (glsl->program != 0)
-		{
-		// get uniform locations
-			if (i == ALIAS_GLSL_SKELETAL)
-			{
-				glsl->bonesLoc = GL_GetUniformLocation (&glsl->program, "BoneTable");
-				glsl->md5NormalsLoc = GL_GetUniformLocation (&glsl->program, "md5Normals");
-				glsl->blendLoc = -1;
-			}
-			else
-			{
-				glsl->bonesLoc = -1;
-				glsl->md5NormalsLoc = -1;
-				glsl->blendLoc = GL_GetUniformLocation (&glsl->program, "Blend");
-			}
-			glsl->shadevectorLoc = GL_GetUniformLocation (&glsl->program, "ShadeVector");
-			glsl->lightColorLoc = GL_GetUniformLocation (&glsl->program, "LightColor");
-			glsl->texLoc = GL_GetUniformLocation (&glsl->program, "Tex");
-			glsl->lowerTexLoc = GL_GetUniformLocation (&glsl->program, "LowerTex");
-			glsl->upperTexLoc = GL_GetUniformLocation (&glsl->program, "UpperTex");
-			glsl->fullbrightTexLoc = GL_GetUniformLocation (&glsl->program, "FullbrightTex");
-			glsl->useFullbrightTexLoc = GL_GetUniformLocation (&glsl->program, "UseFullbrightTex");
-			glsl->useOverbrightLoc = GL_GetUniformLocation (&glsl->program, "UseOverbright");
-			glsl->useAlphaTestLoc = GL_GetUniformLocation (&glsl->program, "UseAlphaTest");
-			glsl->colorTintLoc = GL_GetUniformLocation (&glsl->program, "ColourTint");
-
-			glsl->outlineWidthLoc = GL_GetUniformLocation (&glsl->program, "outlineWidth"); // woods #routline
-			glsl->isOutlinePassLoc = GL_GetUniformLocation (&glsl->program, "isOutlinePass"); // woods #routline
-			glsl->xrayPullLoc = GL_GetUniformLocation (&glsl->program, "xrayPull"); // woods #routline
-			glsl->outlineColorLoc = GL_GetUniformLocation (&glsl->program, "outlineColor"); // woods #routline
-
-			// woods #powershell
-			glsl->clTimeLoc = GL_GetUniformLocation (&glsl->program, "ClTime");
-			glsl->shellTexLoc = GL_GetUniformLocation (&glsl->program, "ShellTex");
-			glsl->useShellTexLoc = GL_GetUniformLocation (&glsl->program, "UseShellTex");
-			glsl->shellColorLoc = GL_GetUniformLocation (&glsl->program, "ShellColor");
-			glsl->shellAlphaLoc = GL_GetUniformLocation (&glsl->program, "ShellAlpha");
-			glsl->shellModeLoc = GL_GetUniformLocation(&glsl->program, "shellMode");
-			glsl->shellTimeLoc = GL_GetUniformLocation(&glsl->program, "shellTime");
-			glsl->shellWaveParamsLoc = GL_GetUniformLocation(&glsl->program, "shellWaveParams");
-			glsl->fogModeLoc = GL_GetUniformLocation(&glsl->program, "FogMode");
-			glsl->grenadeGlowLoc = GL_GetUniformLocation (&glsl->program, "GrenadeGlow");
-
-			//we can do this here, its not going to change.
-			GL_UseProgramFunc (glsl->program);
-			GL_Uniform1iFunc (glsl->texLoc, 0);
-			GL_Uniform1iFunc (glsl->fullbrightTexLoc, 1);
-			GL_Uniform1iFunc (glsl->lowerTexLoc, 2);
-			GL_Uniform1iFunc (glsl->upperTexLoc, ALIAS_UPPER_TEXTURE_UNIT_INDEX);
-			GL_Uniform1fFunc (glsl->outlineWidthLoc, 0.0f); // woods #routline
-			GL_Uniform1iFunc (glsl->isOutlinePassLoc, 0); // woods #routline
-			GL_Uniform1fFunc (glsl->xrayPullLoc, 0.0f); // woods #routline
-			GL_Uniform1iFunc (glsl->shellTexLoc, ALIAS_UPPER_TEXTURE_UNIT_INDEX);  // woods #powershell
-			GL_Uniform1iFunc(glsl->shellModeLoc, 0);  // woods #powershell
-			GL_Uniform1fFunc(glsl->shellTimeLoc, 0.0f);  // woods #powershell
-			GL_Uniform4fFunc(glsl->shellWaveParamsLoc, 0.1f, 4.0f, 0.0f, 0.0f);  // woods #powershell
-			GL_UseProgramFunc (0);
-		}
-	}
+	r_alias_glsl[ALIAS_GLSL_BASIC].maxbones = 0;
+	q_snprintf (processedVertSource, sizeof(processedVertSource), r_alias_vert_source, "");
+	q_snprintf (processedFragSource, sizeof(processedFragSource), r_alias_frag_source, "");
+	r_alias_pending.basic_vs = GL_CompileShaderNoCheck (GL_VERTEX_SHADER, processedVertSource);
+	r_alias_pending.basic_fs = GL_CompileShaderNoCheck (GL_FRAGMENT_SHADER, processedFragSource);
+	r_alias_pending.basic_prog = GL_LinkProgramNoCheck (r_alias_pending.basic_vs, r_alias_pending.basic_fs,
+		countof(r_alias_bindings), r_alias_bindings);
 
 	if (gl_bmodel_instancing_able)
 	{
+		q_snprintf (processedVertSource, sizeof(processedVertSource), r_alias_vert_source,
+			"#define INSTANCED\n");
+		q_snprintf (processedFragSource, sizeof(processedFragSource), r_alias_frag_source,
+			"#define INSTANCED\n");
+		r_alias_pending.inst_vs = GL_CompileShaderNoCheck (GL_VERTEX_SHADER, processedVertSource);
+		r_alias_pending.inst_fs = GL_CompileShaderNoCheck (GL_FRAGMENT_SHADER, processedFragSource);
+		r_alias_pending.inst_prog = GL_LinkProgramNoCheck (r_alias_pending.inst_vs, r_alias_pending.inst_fs,
+			countof(r_alias_instanced_bindings), r_alias_instanced_bindings);
+	}
+}
+
+void GLAlias_FinishCreateShaders (void)
+{
+	aliasglsl_t *glsl;
+
+	if (!gl_glsl_alias_able)
+		return;
+
+	if (r_alias_pending.basic_prog)
+	{
+		glsl = &r_alias_glsl[ALIAS_GLSL_BASIC];
+		glsl->program = GL_FinishProgram (r_alias_pending.basic_prog,
+			r_alias_pending.basic_vs, r_alias_pending.basic_fs);
+		GL_DeleteShaderFunc (r_alias_pending.basic_vs);
+		GL_DeleteShaderFunc (r_alias_pending.basic_fs);
+		r_alias_pending.basic_prog = r_alias_pending.basic_vs = r_alias_pending.basic_fs = 0;
+		GLAlias_InitStandardUniforms (glsl, ALIAS_GLSL_BASIC);
+	}
+
+	if (r_alias_pending.inst_prog)
+	{
 		glsl = &r_alias_inst_glsl;
-		q_snprintf(processedVertSource, sizeof(processedVertSource), vertSource,
-			"#define INSTANCED\n");
-		q_snprintf(processedFragSource, sizeof(processedFragSource), fragSource,
-			"#define INSTANCED\n");
-		glsl->program = GL_CreateProgram (processedVertSource, processedFragSource,
-			sizeof(instancedBindings) / sizeof(instancedBindings[0]), instancedBindings);
+		glsl->program = GL_FinishProgram (r_alias_pending.inst_prog,
+			r_alias_pending.inst_vs, r_alias_pending.inst_fs);
+		GL_DeleteShaderFunc (r_alias_pending.inst_vs);
+		GL_DeleteShaderFunc (r_alias_pending.inst_fs);
+		r_alias_pending.inst_prog = r_alias_pending.inst_vs = r_alias_pending.inst_fs = 0;
 		if (glsl->program != 0)
 		{
 			glsl->bonesLoc = -1;
@@ -769,6 +838,32 @@ void GLAlias_CreateShaders (void)
 		gl_alias_shaders_compiled_disconnected = true;
 	else if (cls.state == ca_connected)
 		gl_alias_shaders_compiled_disconnected = false;
+}
+
+void GLAlias_CreateShaders (void)
+{
+	GLAlias_BeginCreateShaders ();
+	GLAlias_FinishCreateShaders ();
+}
+
+void GLAlias_WarmMapShaders (void)
+{
+	int pass, i;
+
+	if (r_alias_glsl[ALIAS_GLSL_SKELETAL].program || r_alias_skeletal_attempted || !gl_glsl_alias_able)
+		return;
+
+	for (pass = 0; pass < 2; pass++)
+	for (i = 1; i < MAX_MODELS; i++)
+	{
+		qmodel_t *m = pass ? cl.model_precache_csqc[i] : cl.model_precache[i];
+
+		if (m && !m->needload && m->type == mod_alias && m->hasskeletal)
+		{
+			GLAlias_EnsureSkeletalShader ();
+			return;
+		}
+	}
 }
 
 /*
@@ -4536,7 +4631,7 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 		R_CullModelForEntityTransform(e, lerpdata.origin, lerpdata.angles))
 		return;
 
-	glsl = &r_alias_glsl[(paliashdr->poseverttype==PV_IQM&&lerpdata.bonestate)?ALIAS_GLSL_SKELETAL:ALIAS_GLSL_BASIC];
+	glsl = GLAlias_SelectShader (paliashdr->poseverttype == PV_IQM && lerpdata.bonestate);
 
 	// woods #routline -- xray. During the opaque pass, wait until every
 	// opaque occluder is in the depth buffer (brush entities such as doors are
@@ -5167,7 +5262,7 @@ static void R_DrawAliasXray (entity_t *e, qboolean clear_bit, const GLboolean *b
 	R_SetupEntityTransform (e, &lerpdata);
 	if (R_CullModelForEntityTransform (e, lerpdata.origin, lerpdata.angles))
 		return;
-	glsl = &r_alias_glsl[(first->poseverttype == PV_IQM && lerpdata.bonestate) ? ALIAS_GLSL_SKELETAL : ALIAS_GLSL_BASIC];
+	glsl = GLAlias_SelectShader (first->poseverttype == PV_IQM && lerpdata.bonestate);
 	if (!glsl->program)
 		return;
 	blend = (lerpdata.pose1 != lerpdata.pose2) ? lerpdata.blend : 0;
@@ -5324,7 +5419,7 @@ static void R_DrawDeferredAliasOutlineLean (entity_t *e, GLuint *program, GLbool
 	if (R_CullModelForEntityTransform (e, lerpdata.origin, lerpdata.angles))
 		return;
 
-	glsl = &r_alias_glsl[(first->poseverttype == PV_IQM && lerpdata.bonestate) ? ALIAS_GLSL_SKELETAL : ALIAS_GLSL_BASIC];
+	glsl = GLAlias_SelectShader (first->poseverttype == PV_IQM && lerpdata.bonestate);
 	if (!glsl->program)
 		return;
 	if (*program != glsl->program)
@@ -5908,7 +6003,7 @@ static void GL_DrawAliasShadowPrepared (alias_shadow_rec_t *rec)
 	glDepthMask(GL_FALSE);
 	glEnable (GL_BLEND);
 	GL_DisableMultitexture ();
-	glsl = &r_alias_glsl[(paliashdr->poseverttype==PV_IQM&&rec->lerp.bonestate)?ALIAS_GLSL_SKELETAL:ALIAS_GLSL_BASIC]; // woods #shadowglsl
+	glsl = GLAlias_SelectShader (paliashdr->poseverttype == PV_IQM && rec->lerp.bonestate); // woods #shadowglsl
 	if (glsl->program != 0 && (paliashdr->numbones <= glsl->maxbones || !rec->lerp.bonestate))
 	{
 		GL_DrawAliasShadow_GLSL (glsl, paliashdr, rec->lerp, rec->ent, rec->alpha);

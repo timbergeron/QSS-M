@@ -991,6 +991,21 @@ static struct
 	GLint use_banding;
 } r_water[4];	//
 
+static qboolean r_grass_shader_attempted;
+static qboolean r_brush_shadow_inst_attempted;
+static qboolean r_water_attempted[countof(r_water)];
+
+static struct
+{
+	GLuint world_vs, world_fs, world_opaque_fs, world_inst_vs;
+	GLuint world_prog, world_opaque_prog, world_inst_prog;
+	GLuint water_vs[countof(r_water)], water_fs[countof(r_water)], water_prog[countof(r_water)];
+} r_world_pending;
+
+static void GLWorld_EnsureShadowInstShader (void);
+static void GLGrass_EnsureShaders (void);
+static qboolean GLWater_EnsureShader (int mode);
+
 static void R_SetLightmapExtra4Uniforms (GLint use_loc, GLint texel_size_loc)
 {
 	if (use_loc >= 0)
@@ -1964,10 +1979,12 @@ static qboolean R_ReserveBModelInstancingBuffers (int count)
 
 qboolean R_BrushShadowInst_Available (void)
 {
-	return gl_bmodel_instancing.value && gl_bmodel_instancing_able &&
-		r_brush_shadow_inst_program && r_shadows_buffered.value &&
-		gl_vbo_able && gl_bmodel_vbo &&
-		GL_DrawElementsInstancedFunc && GL_VertexAttribDivisorFunc;
+	if (!gl_bmodel_instancing.value || !gl_bmodel_instancing_able ||
+		!r_shadows_buffered.value || !gl_vbo_able || !gl_bmodel_vbo ||
+		!GL_DrawElementsInstancedFunc || !GL_VertexAttribDivisorFunc)
+		return false;
+	GLWorld_EnsureShadowInstShader ();
+	return r_brush_shadow_inst_program != 0;
 }
 
 qboolean R_BrushShadowInst_Upload (const bshadow_inst_data_t *data, int count)
@@ -2477,6 +2494,27 @@ void R_DrawBrushModelsInstanced (entity_t **ents, int count)
 static void GLWorld_DeleteShaderPrograms (void)
 {
 	int i;
+
+	if (gl_glsl_able)
+	{
+		if (r_world_pending.world_prog) GL_DeleteProgramFunc (r_world_pending.world_prog);
+		if (r_world_pending.world_opaque_prog) GL_DeleteProgramFunc (r_world_pending.world_opaque_prog);
+		if (r_world_pending.world_inst_prog) GL_DeleteProgramFunc (r_world_pending.world_inst_prog);
+		if (r_world_pending.world_vs) GL_DeleteShaderFunc (r_world_pending.world_vs);
+		if (r_world_pending.world_fs) GL_DeleteShaderFunc (r_world_pending.world_fs);
+		if (r_world_pending.world_opaque_fs) GL_DeleteShaderFunc (r_world_pending.world_opaque_fs);
+		if (r_world_pending.world_inst_vs) GL_DeleteShaderFunc (r_world_pending.world_inst_vs);
+		for (i = 0; i < (int)countof(r_water); i++)
+		{
+			if (r_world_pending.water_prog[i]) GL_DeleteProgramFunc (r_world_pending.water_prog[i]);
+			if (r_world_pending.water_vs[i]) GL_DeleteShaderFunc (r_world_pending.water_vs[i]);
+			if (r_world_pending.water_fs[i]) GL_DeleteShaderFunc (r_world_pending.water_fs[i]);
+		}
+	}
+	memset (&r_world_pending, 0, sizeof(r_world_pending));
+	r_grass_shader_attempted = false;
+	r_brush_shadow_inst_attempted = false;
+	memset (r_water_attempted, 0, sizeof(r_water_attempted));
 
 	GL_DeleteProgramTracked(&r_world_program);
 	GL_DeleteProgramTracked(&r_world_opaque_program);
@@ -3004,6 +3042,7 @@ static int R_GrassBladeMode (void)
 	}
 	if (blades >= 2.0f)
 	{
+		GLGrass_EnsureShaders ();
 		if (r_grass_program != 0)
 		{
 			warned_shader_fallback = false;
@@ -5603,8 +5642,12 @@ static void R_DrawGrassBlades (qmodel_t *model, entity_t *ent, texchain_t chain)
 GLGrass_CreateShaders
 =============
 */
-static void GLGrass_CreateShaders (void)
+static void GLGrass_EnsureShaders (void)
 {
+	if (r_grass_program || r_grass_shader_attempted || !gl_glsl_able)
+		return;
+	r_grass_shader_attempted = true;
+
 	const GLchar *vertSource =
 		"#version 110\n"
 		"\n"
@@ -5910,7 +5953,7 @@ static void GLGrass_CreateShaders (void)
 GLWorld_CreateShaders
 =============
 */
-static void GLWater_CreateShaders (void)
+static void GLWater_SubmitMode (size_t i)
 {
 	const char *modedefines[countof(r_water)] = {
 		"",
@@ -6162,61 +6205,111 @@ static void GLWater_CreateShaders (void)
 			"gl_FragColor = vec4(sky, 1.0);\n"
 		"}\n";
 
-	size_t i;
 	char vtext[1024];
 	char ftext[4096];
-	gl_glsl_water_able = false;
 
-	if (!gl_glsl_able)
+	if (!gl_glsl_able || i >= countof(r_water))
 		return;
 
-	for (i = 0; i < countof(r_water); i++)
+	r_water_attempted[i] = true;
+	if (i == 3)
 	{
-		if (i == 3)
-			r_water[i].program = GL_CreateProgram (vertSource_fastsky, fragSource_fastsky, sizeof(bindings)/sizeof(bindings[0]), bindings);
-		else if (i == 2)
-			r_water[i].program = GL_CreateProgram (vertSource_sky, fragSource_sky, sizeof(bindings)/sizeof(bindings[0]), bindings);
-		else
-		{
-			snprintf(vtext, sizeof(vtext), vertSource, modedefines[i]);
-			snprintf(ftext, sizeof(ftext), fragSource, modedefines[i]);
-			r_water[i].program = GL_CreateProgram (vtext, ftext, sizeof(bindings)/sizeof(bindings[0]), bindings);
-		}
-
-		if (r_water[i].program != 0)
-		{
-			// get uniform locations
-			GLuint texLoc				= ((i!=3)?GL_GetUniformLocation (&r_water[i].program, "Tex"):-1);
-			GLuint LMTexLoc				= ((i==1)?GL_GetUniformLocation (&r_water[i].program, "LMTex"):-1);
-			GLuint CloudTexLoc			= ((i==2)?GL_GetUniformLocation (&r_water[i].program, "CloudTex"):-1);
-			r_water[i].light_scale		= ((i==1)?GL_GetUniformLocation (&r_water[i].program, "LightScale"):-1);
-			r_water[i].use_extra4		= ((i==1)?GL_GetUniformLocation (&r_water[i].program, "UseLightmapExtra4"):-1);
-			r_water[i].texel_size		= ((i==1)?GL_GetUniformLocation (&r_water[i].program, "LightmapTexelSize"):-1);
-			r_water[i].use_banding		= ((i==1)?GL_GetUniformLocation (&r_water[i].program, "UseLightmapBanding"):-1);
-			r_water[i].alpha_scale		= ((i!=3)?GL_GetUniformLocation (&r_water[i].program, "Alpha"):-1);
-			r_water[i].time				= ((i!=3)?GL_GetUniformLocation (&r_water[i].program, "WarpTime"):-1);
-			r_water[i].eyepos			= ((i==2)?GL_GetUniformLocation (&r_water[i].program, "EyePos"):-1);
-			r_water[i].fogalpha			= ((i>=2)?GL_GetUniformLocation (&r_water[i].program, "FogAlpha"):-1);
-			r_water[i].colour			= ((i==3)?GL_GetUniformLocation (&r_water[i].program, "SkyColour"):-1);
-			r_water[i].fogmode			= ((i<2)?GL_GetUniformLocation (&r_water[i].program, "FogMode"):-1);
-			r_water[i].skyfogcolor		= ((i>=2)?GL_GetUniformLocation (&r_water[i].program, "FogColour"):-1);
-
-			if (!r_water[i].program)
-				return;
-
-			//bake constants here.
-			GL_UseProgramFunc (r_water[i].program);
-			GL_Uniform1iFunc (texLoc, 0);
-			if (LMTexLoc != -1)
-				GL_Uniform1iFunc (LMTexLoc, 1);
-			if (CloudTexLoc != -1)
-				GL_Uniform1iFunc (CloudTexLoc, 2);
-			GL_UseProgramFunc (0);
-		}
-		else
-			return;	//erk?
+		r_world_pending.water_vs[i] = GL_CompileShaderNoCheck (GL_VERTEX_SHADER, vertSource_fastsky);
+		r_world_pending.water_fs[i] = GL_CompileShaderNoCheck (GL_FRAGMENT_SHADER, fragSource_fastsky);
 	}
-	gl_glsl_water_able = true;
+	else if (i == 2)
+	{
+		r_world_pending.water_vs[i] = GL_CompileShaderNoCheck (GL_VERTEX_SHADER, vertSource_sky);
+		r_world_pending.water_fs[i] = GL_CompileShaderNoCheck (GL_FRAGMENT_SHADER, fragSource_sky);
+	}
+	else
+	{
+		snprintf(vtext, sizeof(vtext), vertSource, modedefines[i]);
+		snprintf(ftext, sizeof(ftext), fragSource, modedefines[i]);
+		r_world_pending.water_vs[i] = GL_CompileShaderNoCheck (GL_VERTEX_SHADER, vtext);
+		r_world_pending.water_fs[i] = GL_CompileShaderNoCheck (GL_FRAGMENT_SHADER, ftext);
+	}
+	r_world_pending.water_prog[i] = GL_LinkProgramNoCheck (r_world_pending.water_vs[i],
+		r_world_pending.water_fs[i], sizeof(bindings)/sizeof(bindings[0]), bindings);
+}
+
+static qboolean GLWater_FinishMode (size_t i)
+{
+	if (!r_world_pending.water_prog[i])
+		return r_water[i].program != 0;
+
+	r_water[i].program = GL_FinishProgram (r_world_pending.water_prog[i],
+		r_world_pending.water_vs[i], r_world_pending.water_fs[i]);
+	GL_DeleteShaderFunc (r_world_pending.water_vs[i]);
+	GL_DeleteShaderFunc (r_world_pending.water_fs[i]);
+	r_world_pending.water_prog[i] = r_world_pending.water_vs[i] = r_world_pending.water_fs[i] = 0;
+
+	if (r_water[i].program != 0)
+	{
+		// get uniform locations
+		GLuint texLoc				= ((i!=3)?GL_GetUniformLocation (&r_water[i].program, "Tex"):-1);
+		GLuint LMTexLoc				= ((i==1)?GL_GetUniformLocation (&r_water[i].program, "LMTex"):-1);
+		GLuint CloudTexLoc			= ((i==2)?GL_GetUniformLocation (&r_water[i].program, "CloudTex"):-1);
+		r_water[i].light_scale		= ((i==1)?GL_GetUniformLocation (&r_water[i].program, "LightScale"):-1);
+		r_water[i].use_extra4		= ((i==1)?GL_GetUniformLocation (&r_water[i].program, "UseLightmapExtra4"):-1);
+		r_water[i].texel_size		= ((i==1)?GL_GetUniformLocation (&r_water[i].program, "LightmapTexelSize"):-1);
+		r_water[i].use_banding		= ((i==1)?GL_GetUniformLocation (&r_water[i].program, "UseLightmapBanding"):-1);
+		r_water[i].alpha_scale		= ((i!=3)?GL_GetUniformLocation (&r_water[i].program, "Alpha"):-1);
+		r_water[i].time				= ((i!=3)?GL_GetUniformLocation (&r_water[i].program, "WarpTime"):-1);
+		r_water[i].eyepos			= ((i==2)?GL_GetUniformLocation (&r_water[i].program, "EyePos"):-1);
+		r_water[i].fogalpha			= ((i>=2)?GL_GetUniformLocation (&r_water[i].program, "FogAlpha"):-1);
+		r_water[i].colour			= ((i==3)?GL_GetUniformLocation (&r_water[i].program, "SkyColour"):-1);
+		r_water[i].fogmode			= ((i<2)?GL_GetUniformLocation (&r_water[i].program, "FogMode"):-1);
+		r_water[i].skyfogcolor		= ((i>=2)?GL_GetUniformLocation (&r_water[i].program, "FogColour"):-1);
+
+		if (!r_water[i].program)
+			return false;
+
+		//bake constants here.
+		GL_UseProgramFunc (r_water[i].program);
+		if (texLoc != (GLuint)-1)
+			GL_Uniform1iFunc (texLoc, 0);
+		if (LMTexLoc != (GLuint)-1)
+			GL_Uniform1iFunc (LMTexLoc, 1);
+		if (CloudTexLoc != (GLuint)-1)
+			GL_Uniform1iFunc (CloudTexLoc, 2);
+		GL_UseProgramFunc (0);
+		return true;
+	}
+	return false;
+}
+
+static qboolean GLWater_EnsureShader (int mode)
+{
+	if (mode < 0 || mode >= (int)countof(r_water))
+		return false;
+	if (r_water[mode].program)
+		return true;
+	if (!r_water_attempted[mode] && gl_glsl_able)
+	{
+		GLWater_SubmitMode ((size_t)mode);
+		GLWater_FinishMode ((size_t)mode);
+	}
+	return r_water[mode].program != 0;
+}
+
+static void GLWater_BeginCreateShaders (void)
+{
+	gl_glsl_water_able = false;
+	if (!gl_glsl_able)
+		return;
+	/* Standard water (0) and sky (2) are used on nearly every map;
+	 * lightmapped water (1) and fastsky (3) compile lazily on first draw. */
+	GLWater_SubmitMode (0);
+	GLWater_SubmitMode (2);
+}
+
+static void GLWater_FinishCreateShaders (void)
+{
+	if (!gl_glsl_able)
+		return;
+	if (GLWater_FinishMode (0) && GLWater_FinishMode (2))
+		gl_glsl_water_able = true;
 }
 
 /*
@@ -6282,6 +6375,13 @@ void R_DrawTextureChains_Water (qmodel_t *model, entity_t *ent, texchain_t chain
 					R_FlushBatch(IS_WATER); // woods #caustics
 
 					mode = s->lightmaptexturenum>=0 && !r_fullbright_cheatsafe;
+					if (!GLWater_EnsureShader (mode))
+					{
+						if (mode == 1 && r_water[0].program)
+							mode = 0;
+						else
+							continue;
+					}
 					if (mode)
 					{	//lit
 						GL_EnableVertexAttribArrayFunc (LMCoordsAttrIndex);
@@ -6456,6 +6556,13 @@ void R_LiquidRunDrawModel (qmodel_t *model, entity_t *ent, texchain_t chain, con
 
 				R_FlushBatch (IS_WATER);
 				mode = s->lightmaptexturenum>=0 && !r_fullbright_cheatsafe;
+				if (!GLWater_EnsureShader (mode))
+				{
+					if (mode == 1 && r_water[0].program)
+						mode = 0;
+					else
+						continue;
+				}
 				if (mode)
 				{	//lit
 					GL_EnableVertexAttribArrayFunc (LMCoordsAttrIndex);
@@ -6999,12 +7106,73 @@ void R_DrawLightmapChains (void)
 	}
 }
 
+static void GLWorld_EnsureShadowInstShader (void)
+{
+	if (r_brush_shadow_inst_program || r_brush_shadow_inst_attempted || !gl_bmodel_instancing_able)
+		return;
+	r_brush_shadow_inst_attempted = true;
+
+	const glsl_attrib_binding_t shadowInstBindings[] = {
+		{ "Vert", vertAttrIndex },
+		{ "InstanceAlpha", instShadowAlphaAttrIndex },
+		{ "InstanceMat0", instMat0AttrIndex },
+		{ "InstanceMat1", instMat1AttrIndex },
+		{ "InstanceMat2", instMat2AttrIndex },
+		{ "InstanceMat3", instMat3AttrIndex }
+	};
+	const GLchar *vertSourceShadowInst =
+		"#version 110\n"
+		"attribute vec4 Vert;\n"
+		"attribute float InstanceAlpha;\n"
+		"attribute vec4 InstanceMat0;\n"
+		"attribute vec4 InstanceMat1;\n"
+		"attribute vec4 InstanceMat2;\n"
+		"attribute vec4 InstanceMat3;\n"
+		"varying float vAlpha;\n"
+		"varying float FogFragCoord;\n"
+		"void main()\n"
+		"{\n"
+		"	mat4 instMat = mat4(InstanceMat0, InstanceMat1, InstanceMat2, InstanceMat3);\n"
+		"	gl_Position = gl_ModelViewProjectionMatrix * (instMat * vec4(Vert.xyz, 1.0));\n"
+		"	vAlpha = InstanceAlpha;\n"
+		"	FogFragCoord = gl_Position.w;\n"
+		"}\n";
+	const GLchar *fragSourceShadowInst =
+		"#version 110\n"
+		"uniform int FogMode;\n"
+		"varying float vAlpha;\n"
+		"varying float FogFragCoord;\n"
+		"float FogFactor(float dist)\n"
+		"{\n"
+		"	if (FogMode == 1)\n"
+		"		return (gl_Fog.end - dist) / (gl_Fog.end - gl_Fog.start);\n"
+		"	if (FogMode == 2)\n"
+		"		return exp(-gl_Fog.density * dist);\n"
+		"	return exp(-gl_Fog.density * gl_Fog.density * dist * dist);\n"
+		"}\n"
+		"void main()\n"
+		"{\n"
+		"	vec3 rgb = vec3(0.0);\n"
+		"	if (FogMode == 1 || gl_Fog.density > 0.0 || gl_Fog.color.a < 1.0)\n"
+		"	{\n"
+		"		float fog = clamp(FogFactor(FogFragCoord), 0.0, 1.0) * gl_Fog.color.a;\n"
+		"		rgb = mix(gl_Fog.color.rgb, rgb, fog);\n"
+		"	}\n"
+		"	gl_FragColor = vec4(rgb, vAlpha);\n"
+		"}\n";
+
+	r_brush_shadow_inst_program = GL_CreateProgram (vertSourceShadowInst, fragSourceShadowInst,
+		sizeof(shadowInstBindings) / sizeof(shadowInstBindings[0]), shadowInstBindings);
+	if (r_brush_shadow_inst_program != 0)
+		shadowInstFogModeLoc = GL_GetUniformLocation (&r_brush_shadow_inst_program, "FogMode");
+}
+
 /*
 =============
 GLWorld_CreateShaders
 =============
 */
-void GLWorld_CreateShaders (void)
+void GLWorld_BeginCreateShaders (void)
 {
 	const glsl_attrib_binding_t bindings[] = {
 		{ "Vert", vertAttrIndex },
@@ -7375,8 +7543,39 @@ void GLWorld_CreateShaders (void)
 	if (!gl_glsl_alias_able)
 		return;
 
-	r_world_program = GL_CreateProgram (vertSource, fragSource, sizeof(bindings)/sizeof(bindings[0]), bindings);
-	
+	/* Compile each distinct world shader once and submit all link requests
+	 * together so the GL driver can compile/link them in parallel. */
+	r_world_pending.world_vs = GL_CompileShaderNoCheck (GL_VERTEX_SHADER, vertSource);
+	r_world_pending.world_fs = GL_CompileShaderNoCheck (GL_FRAGMENT_SHADER, fragSource);
+	r_world_pending.world_opaque_fs = GL_CompileShaderNoCheck (GL_FRAGMENT_SHADER, fragSourceOpaque);
+
+	r_world_pending.world_prog = GL_LinkProgramNoCheck (r_world_pending.world_vs,
+		r_world_pending.world_fs, sizeof(bindings)/sizeof(bindings[0]), bindings);
+	r_world_pending.world_opaque_prog = GL_LinkProgramNoCheck (r_world_pending.world_vs,
+		r_world_pending.world_opaque_fs, sizeof(bindings)/sizeof(bindings[0]), bindings);
+
+	if (gl_bmodel_instancing_able)
+	{
+		r_world_pending.world_inst_vs = GL_CompileShaderNoCheck (GL_VERTEX_SHADER, vertSourceInstanced);
+		r_world_pending.world_inst_prog = GL_LinkProgramNoCheck (r_world_pending.world_inst_vs,
+			r_world_pending.world_fs, sizeof(instancedBindings)/sizeof(instancedBindings[0]), instancedBindings);
+	}
+
+	GLWater_BeginCreateShaders ();
+}
+
+void GLWorld_FinishCreateShaders (void)
+{
+	if (!gl_glsl_alias_able)
+		return;
+
+	if (r_world_pending.world_prog)
+	{
+		r_world_program = GL_FinishProgram (r_world_pending.world_prog,
+			r_world_pending.world_vs, r_world_pending.world_fs);
+		r_world_pending.world_prog = 0;
+	}
+
 	if (r_world_program != 0)
 	{
 		// get uniform locations
@@ -7420,7 +7619,12 @@ void GLWorld_CreateShaders (void)
 		GL_UseProgramFunc (0);
 	}
 
-	r_world_opaque_program = GL_CreateProgram (vertSource, fragSourceOpaque, sizeof(bindings)/sizeof(bindings[0]), bindings);
+	if (r_world_pending.world_opaque_prog)
+	{
+		r_world_opaque_program = GL_FinishProgram (r_world_pending.world_opaque_prog,
+			r_world_pending.world_vs, r_world_pending.world_opaque_fs);
+		r_world_pending.world_opaque_prog = 0;
+	}
 	if (r_world_opaque_program != 0)
 	{
 		vec3_t gbase, gtip;
@@ -7468,110 +7672,118 @@ void GLWorld_CreateShaders (void)
 		GL_UseProgramFunc (0);
 	}
 
-	if (gl_bmodel_instancing_able)
+	if (r_world_pending.world_inst_prog)
 	{
-		r_world_instanced_program = GL_CreateProgram (vertSourceInstanced, fragSource, sizeof(instancedBindings)/sizeof(instancedBindings[0]), instancedBindings);
-		if (r_world_instanced_program != 0)
-		{
-			instTexLoc = GL_GetUniformLocation (&r_world_instanced_program, "Tex");
-			instLMTexLoc = GL_GetUniformLocation (&r_world_instanced_program, "LMTex");
-			instFullbrightTexLoc = GL_GetUniformLocation (&r_world_instanced_program, "FullbrightTex");
-			instCausticsTexLoc = GL_GetUniformLocation(&r_world_instanced_program, "CausticsTex"); // woods #caustics
-			instUseFullbrightTexLoc = GL_GetUniformLocation (&r_world_instanced_program, "UseFullbrightTex");
-			instUseOverbrightLoc = GL_GetUniformLocation (&r_world_instanced_program, "UseOverbright");
-			instUseAlphaTestLoc = GL_GetUniformLocation (&r_world_instanced_program, "UseAlphaTest");
-			instUseCausticsTexLoc = GL_GetUniformLocation(&r_world_instanced_program, "UseCausticsTex"); // woods #caustics
-			instUseGrassLoc = GL_GetUniformLocation (&r_world_instanced_program, "UseGrass"); // woods #grass
-			instUseLightmapWideLoc = GL_GetUniformLocation (&r_world_instanced_program, "UseLightmapWide");
-			instUseLightmapOnlyLoc = GL_GetUniformLocation (&r_world_instanced_program, "UseLightmapOnly");
-			instUseLightmapExtra4Loc = GL_GetUniformLocation (&r_world_instanced_program, "UseLightmapExtra4");
-			instLightmapTexelSizeLoc = GL_GetUniformLocation (&r_world_instanced_program, "LightmapTexelSize");
-			instUseTexturelessDitherLoc = GL_GetUniformLocation (&r_world_instanced_program, "UseTexturelessDither");
-			instUseLightmapBandingLoc = GL_GetUniformLocation (&r_world_instanced_program, "UseLightmapBanding");
-			instAlphaLoc = GL_GetUniformLocation (&r_world_instanced_program, "Alpha");
-			instClTimeLoc = GL_GetUniformLocation(&r_world_instanced_program, "ClTime"); // woods #caustics
-			instCausticsOpacityLoc = GL_GetUniformLocation(&r_world_instanced_program, "CausticsOpacity"); // woods #caustics
-			instCausticsPlaneSLoc = GL_GetUniformLocation(&r_world_instanced_program, "CausticsPlaneS"); // woods #caustics
-			instCausticsPlaneTLoc = GL_GetUniformLocation(&r_world_instanced_program, "CausticsPlaneT"); // woods #caustics
-			instCausticsWorldUpLoc = GL_GetUniformLocation(&r_world_instanced_program, "CausticsWorldUp"); // woods #caustics
-			instGrassAmountLoc = GL_GetUniformLocation (&r_world_instanced_program, "GrassAmount"); // woods #grass
-			instGrassTimeLoc = GL_GetUniformLocation (&r_world_instanced_program, "GrassTime"); // woods #grass
-			instGrassBaseColorLoc = GL_GetUniformLocation (&r_world_instanced_program, "GrassBaseColor"); // woods #grass
-			instGrassTipColorLoc = GL_GetUniformLocation (&r_world_instanced_program, "GrassTipColor"); // woods #grass
-			instGrassMovementLoc = GL_GetUniformLocation (&r_world_instanced_program, "GrassMovement"); // woods #grass
-			instGrassGustScaleLoc = GL_GetUniformLocation (&r_world_instanced_program, "GrassGustScale"); // woods #grass
-			instFogModeLoc = GL_GetUniformLocation (&r_world_instanced_program, "FogMode");
+		r_world_instanced_program = GL_FinishProgram (r_world_pending.world_inst_prog,
+			r_world_pending.world_inst_vs, r_world_pending.world_fs);
+		r_world_pending.world_inst_prog = 0;
+	}
+	if (r_world_instanced_program != 0)
+	{
+		instTexLoc = GL_GetUniformLocation (&r_world_instanced_program, "Tex");
+		instLMTexLoc = GL_GetUniformLocation (&r_world_instanced_program, "LMTex");
+		instFullbrightTexLoc = GL_GetUniformLocation (&r_world_instanced_program, "FullbrightTex");
+		instCausticsTexLoc = GL_GetUniformLocation(&r_world_instanced_program, "CausticsTex"); // woods #caustics
+		instUseFullbrightTexLoc = GL_GetUniformLocation (&r_world_instanced_program, "UseFullbrightTex");
+		instUseOverbrightLoc = GL_GetUniformLocation (&r_world_instanced_program, "UseOverbright");
+		instUseAlphaTestLoc = GL_GetUniformLocation (&r_world_instanced_program, "UseAlphaTest");
+		instUseCausticsTexLoc = GL_GetUniformLocation(&r_world_instanced_program, "UseCausticsTex"); // woods #caustics
+		instUseGrassLoc = GL_GetUniformLocation (&r_world_instanced_program, "UseGrass"); // woods #grass
+		instUseLightmapWideLoc = GL_GetUniformLocation (&r_world_instanced_program, "UseLightmapWide");
+		instUseLightmapOnlyLoc = GL_GetUniformLocation (&r_world_instanced_program, "UseLightmapOnly");
+		instUseLightmapExtra4Loc = GL_GetUniformLocation (&r_world_instanced_program, "UseLightmapExtra4");
+		instLightmapTexelSizeLoc = GL_GetUniformLocation (&r_world_instanced_program, "LightmapTexelSize");
+		instUseTexturelessDitherLoc = GL_GetUniformLocation (&r_world_instanced_program, "UseTexturelessDither");
+		instUseLightmapBandingLoc = GL_GetUniformLocation (&r_world_instanced_program, "UseLightmapBanding");
+		instAlphaLoc = GL_GetUniformLocation (&r_world_instanced_program, "Alpha");
+		instClTimeLoc = GL_GetUniformLocation(&r_world_instanced_program, "ClTime"); // woods #caustics
+		instCausticsOpacityLoc = GL_GetUniformLocation(&r_world_instanced_program, "CausticsOpacity"); // woods #caustics
+		instCausticsPlaneSLoc = GL_GetUniformLocation(&r_world_instanced_program, "CausticsPlaneS"); // woods #caustics
+		instCausticsPlaneTLoc = GL_GetUniformLocation(&r_world_instanced_program, "CausticsPlaneT"); // woods #caustics
+		instCausticsWorldUpLoc = GL_GetUniformLocation(&r_world_instanced_program, "CausticsWorldUp"); // woods #caustics
+		instGrassAmountLoc = GL_GetUniformLocation (&r_world_instanced_program, "GrassAmount"); // woods #grass
+		instGrassTimeLoc = GL_GetUniformLocation (&r_world_instanced_program, "GrassTime"); // woods #grass
+		instGrassBaseColorLoc = GL_GetUniformLocation (&r_world_instanced_program, "GrassBaseColor"); // woods #grass
+		instGrassTipColorLoc = GL_GetUniformLocation (&r_world_instanced_program, "GrassTipColor"); // woods #grass
+		instGrassMovementLoc = GL_GetUniformLocation (&r_world_instanced_program, "GrassMovement"); // woods #grass
+		instGrassGustScaleLoc = GL_GetUniformLocation (&r_world_instanced_program, "GrassGustScale"); // woods #grass
+		instFogModeLoc = GL_GetUniformLocation (&r_world_instanced_program, "FogMode");
 
-			GL_UseProgramFunc (r_world_instanced_program);
-			GL_Uniform1iFunc (instTexLoc, 0);
-			GL_Uniform1iFunc (instLMTexLoc, 1);
-			GL_Uniform1iFunc (instFullbrightTexLoc, 2);
-			GL_Uniform1iFunc (instCausticsTexLoc, 3);
-			GL_Uniform1iFunc (instUseGrassLoc, 0);
-			GL_Uniform1fFunc (instGrassGustScaleLoc, R_GrassGustScale());
-			GL_Uniform3fFunc (instGrassBaseColorLoc, 0.18f, 0.32f, 0.09f);
-			GL_Uniform3fFunc (instGrassTipColorLoc, 0.55f, 0.74f, 0.28f);
-			GL_UseProgramFunc (0);
-		}
+		GL_UseProgramFunc (r_world_instanced_program);
+		GL_Uniform1iFunc (instTexLoc, 0);
+		GL_Uniform1iFunc (instLMTexLoc, 1);
+		GL_Uniform1iFunc (instFullbrightTexLoc, 2);
+		GL_Uniform1iFunc (instCausticsTexLoc, 3);
+		GL_Uniform1iFunc (instUseGrassLoc, 0);
+		GL_Uniform1fFunc (instGrassGustScaleLoc, R_GrassGustScale());
+		GL_Uniform3fFunc (instGrassBaseColorLoc, 0.18f, 0.32f, 0.09f);
+		GL_Uniform3fFunc (instGrassTipColorLoc, 0.55f, 0.74f, 0.28f);
+		GL_UseProgramFunc (0);
+	}
 
+	if (r_world_pending.world_vs) { GL_DeleteShaderFunc (r_world_pending.world_vs); r_world_pending.world_vs = 0; }
+	if (r_world_pending.world_fs) { GL_DeleteShaderFunc (r_world_pending.world_fs); r_world_pending.world_fs = 0; }
+	if (r_world_pending.world_opaque_fs) { GL_DeleteShaderFunc (r_world_pending.world_opaque_fs); r_world_pending.world_opaque_fs = 0; }
+	if (r_world_pending.world_inst_vs) { GL_DeleteShaderFunc (r_world_pending.world_inst_vs); r_world_pending.world_inst_vs = 0; }
+
+	GLWater_FinishCreateShaders ();
+}
+
+void GLWorld_CreateShaders (void)
+{
+	GLWorld_BeginCreateShaders ();
+	GLWorld_FinishCreateShaders ();
+}
+
+void GLWorld_WarmMapShaders (void)
+{
+	extern cvar_t r_fastsky, r_shadows;
+	qboolean need_litwater = false;
+	qboolean need_fastsky = false;
+	qboolean need_grass = false;
+	qboolean need_shadowinst = false;
+	int pass, i;
+
+	if (!gl_glsl_able)
+		return;
+
+	if (r_fastsky.value != 0.0f && !r_water[3].program && !r_water_attempted[3])
+		need_fastsky = true;
+
+	if (!r_water[1].program && !r_water_attempted[1])
+	{
+		for (pass = 0; pass < 2 && !need_litwater; pass++)
+		for (i = 1; i < MAX_MODELS; i++)
 		{
-			const glsl_attrib_binding_t shadowInstBindings[] = {
-				{ "Vert", vertAttrIndex },
-				{ "InstanceAlpha", instShadowAlphaAttrIndex },
-				{ "InstanceMat0", instMat0AttrIndex },
-				{ "InstanceMat1", instMat1AttrIndex },
-				{ "InstanceMat2", instMat2AttrIndex },
-				{ "InstanceMat3", instMat3AttrIndex }
-			};
-			const GLchar *vertSourceShadowInst =
-				"#version 110\n"
-				"attribute vec4 Vert;\n"
-				"attribute float InstanceAlpha;\n"
-				"attribute vec4 InstanceMat0;\n"
-				"attribute vec4 InstanceMat1;\n"
-				"attribute vec4 InstanceMat2;\n"
-				"attribute vec4 InstanceMat3;\n"
-				"varying float vAlpha;\n"
-				"varying float FogFragCoord;\n"
-				"void main()\n"
-				"{\n"
-				"	mat4 instMat = mat4(InstanceMat0, InstanceMat1, InstanceMat2, InstanceMat3);\n"
-				"	gl_Position = gl_ModelViewProjectionMatrix * (instMat * vec4(Vert.xyz, 1.0));\n"
-				"	vAlpha = InstanceAlpha;\n"
-				"	FogFragCoord = gl_Position.w;\n"
-				"}\n";
-			const GLchar *fragSourceShadowInst =
-				"#version 110\n"
-				"uniform int FogMode;\n"
-				"varying float vAlpha;\n"
-				"varying float FogFragCoord;\n"
-				"float FogFactor(float dist)\n"
-				"{\n"
-				"	if (FogMode == 1)\n"
-				"		return (gl_Fog.end - dist) / (gl_Fog.end - gl_Fog.start);\n"
-				"	if (FogMode == 2)\n"
-				"		return exp(-gl_Fog.density * dist);\n"
-				"	return exp(-gl_Fog.density * gl_Fog.density * dist * dist);\n"
-				"}\n"
-				"void main()\n"
-				"{\n"
-				"	vec3 rgb = vec3(0.0);\n"
-				"	if (FogMode == 1 || gl_Fog.density > 0.0 || gl_Fog.color.a < 1.0)\n"
-				"	{\n"
-				"		float fog = clamp(FogFactor(FogFragCoord), 0.0, 1.0) * gl_Fog.color.a;\n"
-				"		rgb = mix(gl_Fog.color.rgb, rgb, fog);\n"
-				"	}\n"
-				"	gl_FragColor = vec4(rgb, vAlpha);\n"
-				"}\n";
-			r_brush_shadow_inst_program = GL_CreateProgram (vertSourceShadowInst, fragSourceShadowInst,
-				sizeof(shadowInstBindings) / sizeof(shadowInstBindings[0]), shadowInstBindings);
-			if (r_brush_shadow_inst_program != 0)
-				shadowInstFogModeLoc = GL_GetUniformLocation (&r_brush_shadow_inst_program, "FogMode");
+			qmodel_t *m = pass ? cl.model_precache_csqc[i] : cl.model_precache[i];
+			if (m && !m->needload && m->type == mod_brush && m->haslitwater)
+			{
+				need_litwater = true;
+				break;
+			}
 		}
 	}
 
-	GLGrass_CreateShaders();
-	GLWater_CreateShaders();
+	if (R_GrassEnabled () && R_GrassSettings ()->blades >= 2.0f &&
+		!r_grass_program && !r_grass_shader_attempted)
+		need_grass = true;
+
+	if (r_shadows.value > 0.0f && gl_bmodel_instancing.value && gl_bmodel_instancing_able &&
+		r_shadows_buffered.value && !r_brush_shadow_inst_program && !r_brush_shadow_inst_attempted)
+		need_shadowinst = true;
+
+	if (need_litwater)
+		GLWater_SubmitMode (1);
+	if (need_fastsky)
+		GLWater_SubmitMode (3);
+	if (need_litwater)
+		GLWater_FinishMode (1);
+	if (need_fastsky)
+		GLWater_FinishMode (3);
+	if (need_grass)
+		GLGrass_EnsureShaders ();
+	if (need_shadowinst)
+		GLWorld_EnsureShadowInstShader ();
 }
 
 /*
@@ -10845,6 +11057,13 @@ static void RSceneCache_Draw(qboolean water)
 						glDisable (GL_BLEND);
 					}
 
+					if (!GLWater_EnsureShader (mode))
+					{
+						if (mode == 1 && r_water[0].program)
+							mode = 0;
+						else
+							continue;
+					}
 					if (lastprog != r_water[mode].program)
 					{
 						lastprog = r_water[mode].program;
@@ -10888,7 +11107,14 @@ static void RSceneCache_Draw(qboolean water)
 
 					if (skyroom_drawn)
 						continue;	//already drew them
-					else if (lastprog != r_water[mode].program)
+					if (!GLWater_EnsureShader (mode))
+					{
+						if (mode == 3 && r_water[2].program)
+							mode = 2;
+						else
+							continue;
+					}
+					if (lastprog != r_water[mode].program)
 					{
 						lastprog = r_water[mode].program;
 						GL_UseProgramFunc (r_water[mode].program);

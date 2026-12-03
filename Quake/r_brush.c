@@ -1187,10 +1187,9 @@ static void LM_FillRange (const lm_fillctx_t *ctx)
 	}
 }
 
-static int LM_FillThread (void *arg)
+static void LM_FillTask (void *context, unsigned int index)
 {
-	LM_FillRange ((const lm_fillctx_t *)arg);
-	return 0;
+	LM_FillRange (&((const lm_fillctx_t *)context)[index]);
 }
 
 #define LM_MAX_FILL_THREADS	8
@@ -1218,14 +1217,19 @@ static void LM_QueueFillJob (qmodel_t *model, msurface_t *surf, glpoly_t *poly, 
 
 static void LM_RunDeferredFill (void)
 {
-	SDL_Thread	*threads[LM_MAX_FILL_THREADS];
 	lm_fillctx_t	ctx[LM_MAX_FILL_THREADS];
 	r_lightmap_buildstate_t buildstate;
 	int		i, numthreads;
 
+	if (!lm_numfilljobs)
+	{
+		LM_ClearFillJobs ();
+		return;
+	}
+
 	R_LightmapBuildState_Snapshot (&buildstate);
 
-	numthreads = q_max (1, SDL_GetNumLogicalCPUCores ());
+	numthreads = q_max (1, TexMgr_ParallelWorkers ());
 	numthreads = q_min (numthreads, LM_MAX_FILL_THREADS);
 	numthreads = q_min (numthreads, q_max (1, lm_numfilljobs / LM_MIN_JOBS_PER_THREAD));
 
@@ -1240,27 +1244,9 @@ static void LM_RunDeferredFill (void)
 	}
 
 	if (numthreads <= 1)
-	{
-		if (lm_numfilljobs)
-			LM_FillRange (&ctx[0]);
-	}
-	else
-	{
-		for (i = 1; i < numthreads; i++)
-		{
-			threads[i] = SDL_CreateThread (LM_FillThread, "lm_fill", &ctx[i]);
-			if (!threads[i])
-				Con_DPrintf ("LM_RunDeferredFill: SDL_CreateThread failed: %s\n", SDL_GetError());
-		}
 		LM_FillRange (&ctx[0]);
-		for (i = 1; i < numthreads; i++)
-		{
-			if (threads[i])
-				SDL_WaitThread (threads[i], NULL);
-			else
-				LM_FillRange (&ctx[i]);
-		}
-	}
+	else
+		TexMgr_ParallelFor (LM_FillTask, ctx, (unsigned int)numthreads);
 
 	LM_ClearFillJobs ();
 }
@@ -2447,6 +2433,11 @@ static qboolean Weld_ApplySurface (qmodel_t *m, msurface_t *fa, const weldinsert
 	return true;
 }
 
+static void Weld_JobTask (void *context, unsigned int index)
+{
+	Weld_Thread (&((weldjob_t *)context)[index]);
+}
+
 /*
 ================
 R_FixTJunctions
@@ -2457,7 +2448,6 @@ GL_BuildLightmaps call), so live lightmap rebuilds skip welding completely.
 */
 static void R_FixTJunctions (const byte need_weld[2][MAX_MODELS])
 {
-	SDL_Thread	*threads[WELD_MAX_THREADS];
 	weldjob_t	*jobs;
 	weldmodel_t	wm;
 	qmodel_t	*m;
@@ -2469,7 +2459,7 @@ static void R_FixTJunctions (const byte need_weld[2][MAX_MODELS])
 
 	t_start = Sys_DoubleTime ();
 	weld_skipped = 0;
-	numthreads = q_min (q_max (1, SDL_GetNumLogicalCPUCores ()), WELD_MAX_THREADS);
+	numthreads = q_min (q_max (1, TexMgr_ParallelWorkers ()), WELD_MAX_THREADS);
 	jobs = (weldjob_t *) calloc ((size_t)numthreads, sizeof(*jobs));
 	if (!jobs)
 		Sys_Error ("R_FixTJunctions: out of memory");
@@ -2501,16 +2491,10 @@ static void R_FixTJunctions (const byte need_weld[2][MAX_MODELS])
 			jobs[t].stride = nthr;
 			jobs[t].numins = 0;
 		}
-		for (t = 1; t < nthr; t++)
-			threads[t] = SDL_CreateThread (Weld_Thread, "tjunc_weld", &jobs[t]);
-		Weld_Thread (&jobs[0]);
-		for (t = 1; t < nthr; t++)
-		{
-			if (threads[t])
-				SDL_WaitThread (threads[t], NULL);
-			else
-				Weld_Thread (&jobs[t]);
-		}
+		if (nthr <= 1)
+			Weld_Thread (&jobs[0]);
+		else
+			TexMgr_ParallelFor (Weld_JobTask, jobs, (unsigned int)nthr);
 
 		t_scan += Sys_DoubleTime () - t0;
 		t0 = Sys_DoubleTime ();

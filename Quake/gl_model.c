@@ -753,6 +753,7 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 
 // call the apropriate loader
 	mod->needload = false;
+	mod->hasskeletal = false;
 
 	if (com_filesize < 4)
 	{
@@ -3607,6 +3608,8 @@ static void Mod_LoadFaces (lump_t *l, qboolean bsp2)
 			out->flags |= SURF_DRAWTURB;
 			if (out->texinfo->flags & TEX_SPECIAL)
 				out->flags |= SURF_DRAWTILED;	//unlit water
+			else
+				loadmodel->haslitwater = true;
 			out->lightmaptexturenum = -1;
 
 			// Quake liquid surfaces use '*'; match the texture loader's case handling.
@@ -5683,6 +5686,7 @@ static void Mod_LoadBrushModel (qmodel_t *mod, void *buffer)
 		TexMgr_GetPrepStats (&tp0);
 	}
 	mod->hasteletextures = false;
+	mod->haslitwater = false;
 	Mod_LoadTextures (&header->lumps[LUMP_TEXTURES]);
 	if (profile)
 	{

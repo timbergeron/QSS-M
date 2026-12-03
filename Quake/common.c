@@ -2417,6 +2417,7 @@ char	com_gamenames[1024];	//eg: "hipnotic;quoth;warp", no id1, no private stuff
 char	com_gamedir[MAX_OSPATH];
 char	com_basedir[MAX_OSPATH];
 int	file_from_pak;		// ZOID: global indicating that file came from a pak
+const searchpath_t	*com_last_searchpath;
 
 searchpath_t	*com_searchpaths;
 searchpath_t	*com_base_searchpaths;
@@ -3053,6 +3054,7 @@ void COM_NegativeCache_SaveIfDirty(com_negative_cache_t *cache,
 		return;
 	}
 
+	COM_MarkLoadCacheStale ();
 	cache->dirty = false;
 }
 
@@ -3214,30 +3216,339 @@ qboolean COM_OpenPackEntry(const pack_t *pack, const packfile_t *entry, fshandle
 }
 
 /*
-While a level loads, remember which loose-file parent directories exist, so a
-missing replacement texture or model costs one stat per directory rather than
-one per candidate. PACK entries and files in existing directories still get
-their normal lookup. Scopes nest; the cache is dropped when the outermost one
-ends, so files added between loads are still found.
+While a level loads, cache loose-file parent directory listings so missing
+replacement textures, models, or sounds cost one directory scan per directory
+rather than one OS stat per candidate — even when the directory exists on disk.
+PACK entries still use their hash tables. Scopes nest; the cache is dropped
+when the outermost one ends, so files added between loads are still found.
 */
-#define COM_DIRCACHE_SLOTS	256
+#define COM_DIRCACHE_SLOTS		512
+#define COM_DIRCACHE_MAX_ENTRIES	65536
+#define COM_DIRENT_VERIFY		(-1)
+
+typedef struct
+{
+	unsigned int	hash;
+	unsigned int	name_ofs;	// offset into namebuf (0 = empty slot)
+	signed char		type;		// FS_ENT_FILE, FS_ENT_DIRECTORY, or COM_DIRENT_VERIFY
+} com_dirent_t;
+
 typedef struct
 {
 	unsigned int	hash;
 	qboolean		exists;
+	qboolean		listed;
 	char			*path;
+	char			*namebuf;
+	com_dirent_t	*entries;
+	unsigned int	entry_mask;
 } com_dircache_t;
+
 static com_dircache_t	com_dircache[COM_DIRCACHE_SLOTS];
 static int				com_dircache_depth, com_dircache_count;
-static SDL_AtomicInt	com_dircache_stale;	// a directory was created, possibly on another thread
+static SDL_AtomicInt	com_dircache_stale;	// a directory or file was created, possibly on another thread
+
+static unsigned int COM_DirCacheHashName (const char *name)
+{
+	unsigned int hash = 2166136261u;
+	const unsigned char *p = (const unsigned char *)name;
+
+	while (*p)
+	{
+		unsigned char c = *p++;
+#if defined(_WIN32) || defined(__APPLE__)
+		if (c >= 'A' && c <= 'Z')
+			c = (unsigned char)(c + ('a' - 'A'));
+#endif
+		hash = (hash ^ c) * 16777619u;
+	}
+	return hash;
+}
+
+static qboolean COM_DirCacheNamesEqual (const char *a, const char *b)
+{
+#if defined(_WIN32) || defined(__APPLE__)
+	return q_strcasecmp (a, b) == 0;
+#else
+	return strcmp (a, b) == 0;
+#endif
+}
+
+typedef struct
+{
+	unsigned int	hash;
+	unsigned int	name_ofs;
+	signed char		type;
+} com_dirtmp_t;
+
+static void COM_DirCachePopulate (com_dircache_t *entry)
+{
+	char *namebuf = NULL;
+	size_t nameused = 1, namecap = 0;	// byte 0 reserved so name_ofs == 0 marks empty hash slots
+	com_dirtmp_t *tmp = NULL;
+	unsigned int count = 0, tmpcap = 0;
+	qboolean ok = false;
+
+#ifdef _WIN32
+	char pattern[MAX_OSPATH];
+	WIN32_FIND_DATAA fdat;
+	HANDLE fhnd;
+
+	if (q_snprintf (pattern, sizeof(pattern), "%s\\*", entry->path) < (int)sizeof(pattern))
+	{
+		fhnd = FindFirstFileExA (pattern, FindExInfoBasic, &fdat, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+		if (fhnd == INVALID_HANDLE_VALUE)
+		{
+			DWORD err = GetLastError ();
+			if (err == ERROR_PATH_NOT_FOUND)
+			{
+				entry->exists = false;
+				entry->listed = true;
+				return;
+			}
+			entry->exists = (Sys_FileType (entry->path) & FS_ENT_DIRECTORY) != 0;
+			entry->listed = !entry->exists || err == ERROR_FILE_NOT_FOUND;
+			return;
+		}
+		ok = true;
+		do
+		{
+			const char *fname = fdat.cFileName;
+			size_t flen;
+			signed char etype;
+
+			if (fname[0] == '.' && (fname[1] == '\0' || (fname[1] == '.' && fname[2] == '\0')))
+				continue;
+			if (count >= COM_DIRCACHE_MAX_ENTRIES)
+			{
+				ok = false;
+				break;
+			}
+			flen = strlen (fname) + 1;
+			if (nameused + flen > namecap)
+			{
+				size_t newcap = namecap ? namecap * 2 : 1024;
+				char *grown;
+				while (newcap < nameused + flen)
+					newcap *= 2;
+				grown = (char *) realloc (namebuf, newcap);
+				if (!grown)
+				{
+					ok = false;
+					break;
+				}
+				if (!namecap)
+					grown[0] = '\0';
+				namebuf = grown;
+				namecap = newcap;
+			}
+			if (count == tmpcap)
+			{
+				unsigned int newcap = tmpcap ? tmpcap * 2 : 32;
+				com_dirtmp_t *grown = (com_dirtmp_t *) realloc (tmp, (size_t)newcap * sizeof(*grown));
+				if (!grown)
+				{
+					ok = false;
+					break;
+				}
+				tmp = grown;
+				tmpcap = newcap;
+			}
+			if (fdat.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+				etype = COM_DIRENT_VERIFY;
+			else if (fdat.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+				etype = FS_ENT_DIRECTORY;
+			else
+				etype = FS_ENT_FILE;
+			memcpy (namebuf + nameused, fname, flen);
+			tmp[count].hash = COM_DirCacheHashName (fname);
+			tmp[count].name_ofs = (unsigned int)nameused;
+			tmp[count].type = etype;
+			nameused += flen;
+			count++;
+		} while (FindNextFileA (fhnd, &fdat));
+		if (ok && GetLastError () != ERROR_NO_MORE_FILES)
+			ok = false;
+		FindClose (fhnd);
+	}
+#else
+	DIR *dir = opendir (entry->path);
+	if (!dir)
+	{
+		if (errno == ENOENT || errno == ENOTDIR)
+		{
+			entry->exists = false;
+			entry->listed = true;
+			return;
+		}
+		entry->exists = (Sys_FileType (entry->path) & FS_ENT_DIRECTORY) != 0;
+		entry->listed = false;
+		return;
+	}
+	ok = true;
+	{
+		struct dirent *de;
+		for (;;)
+		{
+			const char *fname;
+			size_t flen;
+			signed char etype;
+
+			errno = 0;
+			de = readdir (dir);
+			if (!de)
+			{
+				if (errno != 0)
+					ok = false;
+				break;
+			}
+			fname = de->d_name;
+
+			if (fname[0] == '.' && (fname[1] == '\0' || (fname[1] == '.' && fname[2] == '\0')))
+				continue;
+			if (count >= COM_DIRCACHE_MAX_ENTRIES)
+			{
+				ok = false;
+				break;
+			}
+			flen = strlen (fname) + 1;
+			if (nameused + flen > namecap)
+			{
+				size_t newcap = namecap ? namecap * 2 : 1024;
+				char *grown;
+				while (newcap < nameused + flen)
+					newcap *= 2;
+				grown = (char *) realloc (namebuf, newcap);
+				if (!grown)
+				{
+					ok = false;
+					break;
+				}
+				if (!namecap)
+					grown[0] = '\0';
+				namebuf = grown;
+				namecap = newcap;
+			}
+			if (count == tmpcap)
+			{
+				unsigned int newcap = tmpcap ? tmpcap * 2 : 32;
+				com_dirtmp_t *grown = (com_dirtmp_t *) realloc (tmp, (size_t)newcap * sizeof(*grown));
+				if (!grown)
+				{
+					ok = false;
+					break;
+				}
+				tmp = grown;
+				tmpcap = newcap;
+			}
+#if defined(__APPLE__)
+			/* APFS/HFS+ may be case-sensitive or case-insensitive: a miss in the
+			 * folded table is authoritative, while a hit verifies via Sys_FileType. */
+			etype = COM_DIRENT_VERIFY;
+#elif defined(DT_REG) && defined(DT_DIR)
+			if (de->d_type == DT_REG)
+				etype = FS_ENT_FILE;
+			else if (de->d_type == DT_DIR)
+				etype = FS_ENT_DIRECTORY;
+			else
+				etype = COM_DIRENT_VERIFY;
+#else
+			etype = COM_DIRENT_VERIFY;
+#endif
+			memcpy (namebuf + nameused, fname, flen);
+			tmp[count].hash = COM_DirCacheHashName (fname);
+			tmp[count].name_ofs = (unsigned int)nameused;
+			tmp[count].type = etype;
+			nameused += flen;
+			count++;
+		}
+	}
+	closedir (dir);
+#endif
+
+	entry->exists = true;
+	if (!ok)
+	{
+		free (namebuf);
+		free (tmp);
+		entry->listed = false;
+		return;
+	}
+
+	if (count > 0)
+	{
+		unsigned int tablesize = 8;
+		unsigned int i;
+		com_dirent_t *table;
+
+		while (tablesize < count * 2u)
+			tablesize <<= 1;
+		table = (com_dirent_t *) calloc (tablesize, sizeof(*table));
+		if (!table)
+		{
+			free (namebuf);
+			free (tmp);
+			entry->listed = false;
+			return;
+		}
+		entry->entry_mask = tablesize - 1u;
+		for (i = 0; i < count; i++)
+		{
+			unsigned int slot = tmp[i].hash & entry->entry_mask;
+			while (table[slot].name_ofs)
+				slot = (slot + 1u) & entry->entry_mask;
+			table[slot].hash = tmp[i].hash;
+			table[slot].name_ofs = tmp[i].name_ofs;
+			table[slot].type = tmp[i].type;
+		}
+		entry->entries = table;
+		entry->namebuf = namebuf;
+	}
+	else
+	{
+		free (namebuf);
+	}
+	free (tmp);
+	entry->listed = true;
+}
+
+static int COM_DirCacheLookupFile (const com_dircache_t *entry, const char *base, const char *fullpath)
+{
+	unsigned int hash, slot;
+
+	if (!entry->exists)
+		return FS_ENT_NONE;
+	if (!entry->listed)
+		return Sys_FileType (fullpath);
+	if (!entry->entries)
+		return FS_ENT_NONE;
+#ifdef _WIN32
+	/* Windows GetFileAttributesA resolves 8.3 short names ('~') and strips
+	 * trailing dots/spaces; defer those spellings to the OS lookup. */
+	{
+		size_t blen = strlen (base);
+		if (!blen || base[blen - 1] == '.' || base[blen - 1] == ' ' || strchr (base, '~'))
+			return Sys_FileType (fullpath);
+	}
+#endif
+
+	hash = COM_DirCacheHashName (base);
+	for (slot = hash & entry->entry_mask; entry->entries[slot].name_ofs; slot = (slot + 1u) & entry->entry_mask)
+	{
+		const com_dirent_t *de = &entry->entries[slot];
+		if (de->hash == hash && COM_DirCacheNamesEqual (entry->namebuf + de->name_ofs, base))
+			return de->type == COM_DIRENT_VERIFY ? Sys_FileType (fullpath) : (int)de->type;
+	}
+	return FS_ENT_NONE;
+}
 
 void COM_BeginLoadCache (void)
 {
 	com_dircache_depth++;
 }
 
-// Called by Sys_mkdir from any thread: the main thread drops the cache at its
-// next lookup, so a load that creates a directory sees it straight away.
+// Called by Sys_mkdir / file-create paths from any thread: the main thread drops
+// the cache at its next lookup, so a load that creates files/dirs sees them immediately.
 void COM_MarkLoadCacheStale (void)
 {
 	SDL_SetAtomicInt (&com_dircache_stale, 1);
@@ -3251,7 +3562,9 @@ void COM_InvalidateLoadCache (void)
 	for (i = 0; i < COM_DIRCACHE_SLOTS; i++)
 	{
 		free (com_dircache[i].path);
-		com_dircache[i].path = NULL;
+		free (com_dircache[i].namebuf);
+		free (com_dircache[i].entries);
+		memset (&com_dircache[i], 0, sizeof(com_dircache[i]));
 	}
 	com_dircache_count = 0;
 }
@@ -3279,14 +3592,13 @@ void COM_AbortLoadCache (void)
 
 static int COM_FileTypeForSearch (const char *path)
 {
-	const char *slash;
+	const char *slash, *base;
 #ifdef _WIN32
 	const char *backslash;
 #endif
 	size_t len, i;
 	unsigned int hash, slot;
 	com_dircache_t *entry;
-	int type;
 
 	if (!com_dircache_depth)
 		return Sys_FileType (path);
@@ -3302,32 +3614,33 @@ static int COM_FileTypeForSearch (const char *path)
 	if (!slash || (backslash && backslash > slash))
 		slash = backslash;
 #endif
-	if (!slash || slash == path)
+	if (!slash || slash == path || !slash[1])
 		return Sys_FileType (path);
 
 	len = slash - path;
+	base = slash + 1;
 	for (i = 0, hash = 2166136261u; i < len; i++)
 		hash = (hash ^ (unsigned char)path[i]) * 16777619u;
-	for (slot = hash % COM_DIRCACHE_SLOTS; com_dircache[slot].path; slot = (slot + 1) % COM_DIRCACHE_SLOTS)
+	for (slot = hash & (COM_DIRCACHE_SLOTS - 1u); com_dircache[slot].path; slot = (slot + 1u) & (COM_DIRCACHE_SLOTS - 1u))
 	{
 		entry = &com_dircache[slot];
 		if (entry->hash == hash && !strncmp (entry->path, path, len) && !entry->path[len])
-			return entry->exists ? Sys_FileType (path) : FS_ENT_NONE;
+			return COM_DirCacheLookupFile (entry, base, path);
 	}
 
-	type = Sys_FileType (path);
 	if (com_dircache_count >= COM_DIRCACHE_SLOTS / 2)
-		return type;
+		return Sys_FileType (path);
 	entry = &com_dircache[slot];
+	memset (entry, 0, sizeof(*entry));
 	entry->path = (char *) malloc (len + 1);
 	if (!entry->path)
-		return type;
+		return Sys_FileType (path);
 	memcpy (entry->path, path, len);
 	entry->path[len] = '\0';
 	entry->hash = hash;
-	entry->exists = type != FS_ENT_NONE || (Sys_FileType (entry->path) & FS_ENT_DIRECTORY);
+	COM_DirCachePopulate (entry);
 	com_dircache_count++;
-	return type;
+	return COM_DirCacheLookupFile (entry, base, path);
 }
 
 static int COM_FindFile_impl (const char *filename, int *handle, fshandle_t *file,
@@ -3379,6 +3692,7 @@ static int COM_FindFile_impl (const char *filename, int *handle, fshandle_t *fil
 	}
 
 	file_from_pak = 0;
+	com_last_searchpath = NULL;
 	if (source)
 		*source = NULL;
 
@@ -3396,6 +3710,7 @@ static int COM_FindFile_impl (const char *filename, int *handle, fshandle_t *fil
 				// found it!
 				com_filesize = pak->files[i].filelen;
 				file_from_pak = 1;
+				com_last_searchpath = search;
 				if (path_id)
 					*path_id = search->path_id;
 				if (source)
@@ -3446,6 +3761,7 @@ static int COM_FindFile_impl (const char *filename, int *handle, fshandle_t *fil
 			if (! (COM_FileTypeForSearch(netpath) & FS_ENT_FILE))
 				continue;
 
+			com_last_searchpath = search;
 			if (path_id)
 				*path_id = search->path_id;
 			if (source)
