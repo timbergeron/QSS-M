@@ -2690,6 +2690,10 @@ void Host_ClearMemory (void)
 	Mod_ClearAll ();
 	Sky_NewMapClear(); // keeps the loaded skybox for reuse; full purge happens on game change
 	S_ClearPrecache ();
+	// woods -- CL_FreeState walks cl.entities and the static entities to
+	// delink particle trailstates; both live on the hunk, so it must run
+	// before the hunk is released (Memcheck caught the stale reads)
+	CL_FreeState();
 /* host_hunklevel MUST be set at this point */
 	Hunk_FreeToLowMark (host_hunklevel);
 	cls.signon = 0;
@@ -2703,8 +2707,6 @@ void Host_ClearMemory (void)
 	for (i = 0; i < MAX_SOUNDS; i++)
 		free (sv.soundprecachecopies[i]);
 	memset (&sv, 0, sizeof(sv));
-
-	CL_FreeState();
 }
 
 
