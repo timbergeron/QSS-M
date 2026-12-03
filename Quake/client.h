@@ -254,6 +254,7 @@ typedef struct
 		dlblock_t *dlblocks;
 		char	current[MAX_QPATH];	//also prevents us from repeatedly trying to download the same file
 		char	temp[MAX_OSPATH];		//the temp filename for the download, will be renamed to current
+		char	savename[MAX_QPATH];	//csprogs.dat only: hash-named destination (csprogsvers/<hash>.dat) instead of current
 		float	starttime;
 		float	percent;		// -1 if unknown, otherwise 0-100
 		double	received;
@@ -461,6 +462,7 @@ typedef struct
 	char	sound_name[MAX_SOUNDS][MAX_QPATH];
 	int		loc_download; // woods #locdownloads
 	int		skybox_download; // woods #skydownloads
+	int		csprogs_download;	// 0 until the csprogs.dat stage has run for this map
 	//spike -- end downloads
 
 	qcvm_t	qcvm;	//for csqc.
@@ -636,6 +638,7 @@ void CL_Init (void);
 qboolean CL_ViewingQ3ItemBobbingItem (void);
 
 void CL_EstablishConnection (const char *host);
+void CL_ResetCSProgsDownload (void);
 qboolean CL_BeginConnect (const char *host);
 void CL_ConnectFrame (void);
 qboolean CL_CancelConnect (void);

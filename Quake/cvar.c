@@ -740,6 +740,7 @@ static qboolean Cvar_MapLock_DeniedName (const char *name)
 		"cl_contentfilter",
 		"cl_migration_schema",
 		"cl_nocsqc",
+		"cl_download_csprogs",
 		"cl_nopext",
 		"cl_onload",
 		"sensitivity",

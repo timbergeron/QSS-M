@@ -13052,7 +13052,14 @@ static void Host_Download_f(void)
 	}
 	else if (cmd_source == src_client)
 	{
+		extern cvar_t allow_download;
 		int refusal_error = 0;
+		/* The csprogs.dat named by *csprogs is the one .dat clients may fetch
+		 * (cl_download_csprogs), from a pak too: it is the same lookup that
+		 * computed the hash, and its bytes already go to every CSQC client. */
+		char csprogshash[64];
+		qboolean csprogs = allow_download.value && !strcmp(fname, "csprogs.dat") &&
+			*Info_GetKey(svs.serverinfo, "*csprogs", csprogshash, sizeof(csprogshash));
 
 		if (host_client->download.file)
 		{	//abort the current download if the previous didn't terminate properly.
@@ -13071,7 +13078,7 @@ static void Host_Download_f(void)
 		host_client->download.chunkqueue_count = 0;
 		
 		fsize = -1;
-		if (!COM_DownloadNameOkay(fname))
+		if (!csprogs && !COM_DownloadNameOkay(fname))
 		{
 			SV_ClientPrintf("refusing download of %s - restricted filename\n", fname);
 			refusal_error = DLERR_PERMISSIONS;
@@ -13081,7 +13088,7 @@ static void Host_Download_f(void)
 			const searchpath_t *source = COM_FileSearchPath(fname);
 			fshandle_t file;
 
-			if (source && source->pack)
+			if (source && source->pack && !csprogs)
 			{
 				SV_ClientPrintf("refusing download of %s from inside pak\n", fname);
 				refusal_error = DLERR_PERMISSIONS;
@@ -13097,8 +13104,31 @@ static void Host_Download_f(void)
 				FS_fclose(&file);
 				refusal_error = DLERR_PERMISSIONS;
 			}
-			else
+			else if (file.file)
 				host_client->download.file = file.file;
+			else
+			{	/* A compressed pk3 entry is inflated in memory with no stream. The
+				 * transfer code reads a FILE*, so spill it to an anonymous temp
+				 * file (deleted on fclose). Never leave the client without a start
+				 * or a refusal: it would sit at signon waiting for one. */
+				FILE *spill = file.memory ? COM_TempFile() : NULL;
+
+				if (spill && fsize > 0 &&
+					(fwrite(file.memory + file.start, 1, (size_t)fsize, spill) != (size_t)fsize ||
+					fseek(spill, 0, SEEK_SET) != 0))
+				{
+					fclose(spill);
+					spill = NULL;
+				}
+				FS_fclose(&file);
+				if (spill)
+					host_client->download.file = spill;
+				else
+				{
+					SV_ClientPrintf("refusing download of %s - unable to open file\n", fname);
+					refusal_error = DLERR_UNKNOWN;
+				}
+			}
 		}
 
 		if (host_client->download.file)

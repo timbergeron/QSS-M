@@ -842,7 +842,7 @@ int CL_CountDemoFramesInFileLimit(const char *path, int limit)
 		FILE *out;
 		int frames = -1;
 
-		out = tmpfile();
+		out = COM_TempFile();
 		if (!out)
 			return -1;
 
@@ -7152,7 +7152,7 @@ static byte *CL_DZipLoadDemoBufferEx(const char *archive_path, int *length_out, 
 	if (length_out)
 		*length_out = -1;
 
-	out = tmpfile();
+	out = COM_TempFile();
 	if (!out)
 		return NULL;
 

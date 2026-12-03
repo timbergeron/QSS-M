@@ -618,6 +618,7 @@ static void CL_FinalizeConnection(struct qsocket_s *netcon, const char *host)
 	CL_ConnectTimingMark("handshake accepted");
 	CL_ClearConnectReturnState();
 	cls.netcon = netcon;
+	CL_ResetCSProgsDownload();	// csprogs retries are per connection
 	Con_DPrintf("CL_EstablishConnection: connected to %s\n", host);
 
 	cls.demonum = -1;
@@ -3907,6 +3908,7 @@ static void CL_DownloadProgress_Begin(const char *filename)
 	cls.download.received = 0.0;
 	cls.download.total = 0.0;
 	cls.download.starttime = (float)realtime;
+	cls.download.savename[0] = '\0';
 	if (filename)
 		q_strlcpy(cls.download.current, filename, sizeof(cls.download.current));
 }
@@ -3961,9 +3963,39 @@ static qboolean CL_DownloadProgress_Update(double received, double total)
 	return true;
 }
 
+/* csprogs.dat is the one .dat a server may send: it is requested by its
+ * fixed name and saved under its hash (csprogsvers/<hash>.dat), so servers
+ * running different builds never overwrite each other's copy. */
+#define CL_CSPROGS_DOWNLOAD_NAME "csprogs.dat"
+#define CL_CSPROGS_MAX_SIZE (50*1024*1024)	// same cap the server applies to any download
+static unsigned int cl_csprogs_expected_hash;
+static unsigned int cl_csprogs_expected_size;
+
+static qboolean CL_DownloadIsCSProgs(const char *relative_path)
+{
+	return relative_path && cls.download.savename[0] &&
+		!strcmp(relative_path, CL_CSPROGS_DOWNLOAD_NAME) &&
+		!strcmp(relative_path, cls.download.current);
+}
+
+/* A transfer start's size for csprogs.dat must match *csprogssize and the cap,
+ * checked before any temp file is opened. Other downloads always pass. */
+static qboolean CL_DownloadSizeOkay(unsigned int size)
+{
+	if (!CL_DownloadIsCSProgs(cls.download.current))
+		return true;
+	if (size > CL_CSPROGS_MAX_SIZE || (cl_csprogs_expected_size && size != cl_csprogs_expected_size))
+	{
+		Con_Warning("Server offered %s with the wrong size (%u bytes)\n", CL_CSPROGS_DOWNLOAD_NAME, size);
+		return false;
+	}
+	return true;
+}
+
 static qboolean CL_DownloadNameIsValid(const char *relative_path)
 {
-	return COM_DownloadNameOkay(relative_path) || COM_DownloadPackageNameOkay(relative_path);
+	return COM_DownloadNameOkay(relative_path) || COM_DownloadPackageNameOkay(relative_path) ||
+		CL_DownloadIsCSProgs(relative_path);
 }
 
 static qboolean CL_DownloadNameIsLoc(const char *relative_path)
@@ -4278,6 +4310,56 @@ static void CL_DownloadReloadCurrentLoc(const char *relative_path)
 		LOC_LoadLocations();
 }
 
+/* Keeps the downloaded csprogs.dat only if it is byte-for-byte the module the
+ * server advertised in *csprogs / *csprogssize; CL_LoadCSProgs repeats the
+ * check, but nothing unverified should land under a hash name. */
+static qboolean CL_FinalizeCSProgsDownload(const char *temp_path)
+{
+	char finalpath[MAX_OSPATH];
+	FILE *f;
+	long len;
+	byte *data;
+	unsigned int hash;
+	qboolean ok = false;
+
+	if ((size_t)q_snprintf(finalpath, sizeof(finalpath), "%s/%s", com_gamedir, cls.download.savename) >= sizeof(finalpath))
+		return false;
+
+	f = fopen(temp_path, "rb");
+	if (!f)
+		return false;
+	if (fseek(f, 0, SEEK_END) == 0 && (len = ftell(f)) > 0 && len <= CL_CSPROGS_MAX_SIZE &&
+		fseek(f, 0, SEEK_SET) == 0 &&
+		(!cl_csprogs_expected_size || (unsigned long)len == cl_csprogs_expected_size))
+	{
+		data = (byte *) malloc((size_t)len);
+		if (data)
+		{
+			if (fread(data, 1, (size_t)len, f) == (size_t)len)
+			{
+				hash = Com_BlockChecksum(data, (size_t)len);
+				ok = (hash == cl_csprogs_expected_hash);
+			}
+			free(data);
+		}
+	}
+	fclose(f);
+
+	if (!ok)
+	{
+		Con_Warning("Downloaded %s does not match the server's *csprogs hash\n", CL_CSPROGS_DOWNLOAD_NAME);
+		return false;
+	}
+
+	unlink(finalpath);
+	if (rename(temp_path, finalpath) != 0)
+	{
+		Con_Warning("Failed to finalize download \"%s\" (%s)\n", finalpath, strerror(errno));
+		return false;
+	}
+	return true;
+}
+
 static qboolean CL_FinalizeDownloadFile(const char *relative_path, const char *temp_path)
 {
 	char finalpath[MAX_OSPATH];
@@ -4285,6 +4367,9 @@ static qboolean CL_FinalizeDownloadFile(const char *relative_path, const char *t
 	qboolean is_package;
 	qboolean renameokay;
 	int rename_errno;
+
+	if (CL_DownloadIsCSProgs(relative_path))
+		return CL_FinalizeCSProgsDownload(temp_path);
 
 	if (!CL_DownloadNameIsValid(relative_path))
 	{
@@ -4661,6 +4746,7 @@ static void DL_ClearChunkedState(qboolean delete_temp)
 	cls.download.ratetime = 0;
 	cls.download.chunkedstaleuntil = 0;
 	cls.download.percent = -1.0f;
+	cls.download.savename[0] = '\0';
 }
 
 static void DL_AbortChunked(qboolean tellserver)
@@ -4728,6 +4814,7 @@ static void DL_FinishChunked(void)
 
 	cls.download.active = false;
 	cls.download.chunked = false;
+	cls.download.savename[0] = '\0';
 	cls.download.completedbytes = 0;
 	cls.download.chunkedstaleuntil = realtime + 2.0;
 	cls.download.percent = finalized ? 100.0f : -1.0f;
@@ -5991,6 +6078,7 @@ cleanup:
 
 	cls.download.active = false;
 	cls.download.chunked = false;
+	cls.download.savename[0] = '\0';
 }
 qboolean CL_CancelActiveDownload(void)
 {
@@ -6035,6 +6123,7 @@ void CL_StopDownload_f(void)
 		}
 		cls.download.active = false;
 		cls.download.chunked = false;
+		cls.download.savename[0] = '\0';
 	}
 	else
 		stop_curl_download = true;
@@ -6066,6 +6155,14 @@ void CL_Download_Begin_f(void)
 		cls.download.active = false;
 		cls.download.size = 0;
 		cls.download.percent = -1.0f;
+		return;
+	}
+	if (!CL_DownloadSizeOkay(cls.download.size))
+	{	// sv_startdownload is never sent, so the server sends nothing
+		cls.download.active = false;
+		cls.download.size = 0;
+		cls.download.percent = -1.0f;
+		cls.download.savename[0] = '\0';
 		return;
 	}
 	CL_DownloadProgress_Update(0.0, (double)cls.download.size);
@@ -6195,8 +6292,18 @@ void CL_Download_Chunked(void)
 			DL_AbortChunked(true);
 			return;
 		}
+		if (!CL_DownloadSizeOkay((unsigned int)size))
+		{
+			DL_AbortChunked(true);
+			return;
+		}
 		if (cls.download.file)
+		{	// a repeated start restarts the same file: keep its csprogs destination
+			char savename[sizeof(cls.download.savename)];
+			q_strlcpy(savename, cls.download.savename, sizeof(savename));
 			DL_ClearChunkedState(true);
+			q_strlcpy(cls.download.savename, savename, sizeof(cls.download.savename));
+		}
 		else
 			DL_FreeBlocks();
 		cls.download.active = true;
@@ -6398,6 +6505,152 @@ qboolean CL_CheckDownload(const char *filename)
 	return true;
 }
 
+/* True when the file the CSQC loader would find under this name has the
+ * advertised hash and size. A truncated or corrupt cache entry fails this, so
+ * it is downloaded again (finalize replaces it) instead of blocking CSQC. */
+static qboolean CL_CSProgsFileMatches(const char *name, unsigned int hash, unsigned int size)
+{
+	byte *data = COM_LoadMallocFile(name, NULL);
+	qboolean match;
+
+	if (!data)
+		return false;
+	match = Com_BlockChecksum(data, com_filesize) == hash &&
+		(!size || (unsigned int)com_filesize == size);
+	free(data);
+	return match;
+}
+
+/*
+==================
+CL_CheckCSProgsDownload
+
+Like FTE's cl_download_csprogs: fetch the server's csprogs.dat before
+CL_LoadCSProgs runs, so full CSQC works without a manual install.  It always
+comes from the game server itself (never the web mirrors, which cannot know
+which build this server runs) and is saved as csprogsvers/<hash>.dat.
+Returns true while the signon should wait for it.
+==================
+*/
+static unsigned int cl_csprogs_attempted_hash;
+static qboolean cl_csprogs_attempted;		// per connection: a refusal here must not block the next server
+static qboolean cl_csprogs_failure_reported;
+static qboolean cl_csprogs_badkey_reported;
+static double cl_csprogs_progress_time;
+static double cl_csprogs_progress_bytes;
+
+void CL_ResetCSProgsDownload(void)
+{
+	cl_csprogs_attempted = false;
+	cl_csprogs_failure_reported = false;
+	cl_csprogs_badkey_reported = false;
+}
+
+static qboolean CL_CheckCSProgsDownload(void)
+{
+	extern cvar_t cl_nocsqc, cl_download_csprogs;
+	char hashbuf[64], sizebuf[64], versioned[MAX_QPATH];
+	const char *val;
+	unsigned int hash, size;
+
+	if (!pr_checkextension.value || cl_nocsqc.value || !cl_download_csprogs.value)
+		return false;
+	if (sv.active || cls.demoplayback)
+		return false;	// a local server's csprogs.dat is already on disk; demos can't download
+	if (cls.download.active && CL_DownloadIsCSProgs(cls.download.current))
+	{	/* Optional content: a server that never answers must not hold the
+		 * signon forever. Abort after a stretch with no bytes arriving. */
+		double got = cls.download.received;
+		if (got != cl_csprogs_progress_bytes)
+		{
+			cl_csprogs_progress_bytes = got;
+			cl_csprogs_progress_time = realtime;
+		}
+		else if (realtime - cl_csprogs_progress_time > 20.0)
+		{
+			Con_Warning("%s download stalled\n", CL_CSPROGS_DOWNLOAD_NAME);
+			CL_CancelActiveDownload();	// queued; don't warn again before it runs
+			cl_csprogs_progress_time = realtime;
+		}
+		return true;
+	}
+	if (cls.download.active || curl_download_active)
+		return true;
+
+	val = Info_GetKey(cl.serverinfo, "*csprogs", hashbuf, sizeof(hashbuf));
+	if (!*val)
+		return false;	// server has no csqc
+	{	// both keys must be whole numbers (an absent size is allowed)
+		const char *sizeval = Info_GetKey(cl.serverinfo, "*csprogssize", sizebuf, sizeof(sizebuf));
+		char *hashend, *sizeend;
+		unsigned long h = strtoul(val, &hashend, 0);
+		unsigned long sz = strtoul(sizeval, &sizeend, 0);
+		if (hashend == val || *hashend || h > 0xffffffffUL ||
+			(*sizeval && (*sizeend || sz > 0xffffffffUL)))
+		{
+			if (!cl_csprogs_badkey_reported)
+			{
+				Con_Warning("corrupt *csprogs key in serverinfo\n");
+				cl_csprogs_badkey_reported = true;
+			}
+			return false;
+		}
+		hash = (unsigned int)h;
+		size = (unsigned int)sz;
+	}
+	if ((size_t)q_snprintf(versioned, sizeof(versioned), "csprogsvers/%x.dat", hash) >= sizeof(versioned))
+		return false;
+
+	if (CL_CSProgsFileMatches(versioned, hash, size) || CL_CSProgsFileMatches(CL_CSPROGS_DOWNLOAD_NAME, hash, size))
+		return false;
+	if (cl_csprogs_attempted && cl_csprogs_attempted_hash == hash)
+	{	// tried this build on this connection and still have no good copy
+		if (!cl_csprogs_failure_reported)
+		{
+			Con_Printf("CSQC download failed. Continuing without server CSQC.\n");
+			cl_csprogs_failure_reported = true;
+		}
+		return false;
+	}
+	if (cl.wronggamedir && allow_download.value != 3)
+		return false;	// same rule as every other download
+	if (size > CL_CSPROGS_MAX_SIZE)
+	{
+		Con_Printf("Not downloading %s: too large\n", CL_CSPROGS_DOWNLOAD_NAME);
+		return false;
+	}
+	if (!allow_download.value || !CL_ServerDownloadAvailable())
+	{
+		Con_DPrintf("Not downloading %s: server downloads unavailable\n", CL_CSPROGS_DOWNLOAD_NAME);
+		return false;
+	}
+
+	cl_csprogs_attempted = true;
+	cl_csprogs_attempted_hash = hash;
+	cl_csprogs_failure_reported = false;
+	cl_csprogs_progress_time = realtime;
+	cl_csprogs_progress_bytes = -1.0;
+	cl_csprogs_expected_hash = hash;
+	cl_csprogs_expected_size = size;
+
+	CL_DownloadProgress_Begin(CL_CSPROGS_DOWNLOAD_NAME);
+	q_strlcpy(cls.download.savename, versioned, sizeof(cls.download.savename));
+	cls.download.chunked = !!(cl.protocol_pext1 & PEXT1_CHUNKEDDOWNLOADS);
+	q_snprintf(cls.download.temp, sizeof(cls.download.temp), "%s/%s.tmp", com_gamedir, versioned);
+	Con_Printf("Downloading %s...\r", CL_CSPROGS_DOWNLOAD_NAME);
+	if (!DL_SendDownloadCommand(va("download \"%s\"\n", CL_CSPROGS_DOWNLOAD_NAME)))
+	{
+		Con_DPrintf("Download request for %s delayed; command buffer is full\n", CL_CSPROGS_DOWNLOAD_NAME);
+		cls.download.active = false;
+		cls.download.chunked = false;
+		cls.download.current[0] = '\0';
+		cls.download.savename[0] = '\0';
+		cls.download.percent = -1.0f;
+		cl_csprogs_attempted = false;	// nothing went out; retry next poll
+	}
+	return true;
+}
+
 extern qboolean Sky_IsSkyboxWorldspawnKey(const char *key); // gl_sky.c, keeps key recognition in sync
 
 // Appends a worldspawn sky value to a space-separated accumulator. The value may
@@ -6568,6 +6821,12 @@ qboolean CL_CheckDownloads(void)
 {
 	int i;
 	cl.suppress_precache_miss_warnings = false;
+	if (!cl.csprogs_download)
+	{	// first, like FTE: CL_LoadCSProgs runs as soon as every stage passes
+		if (CL_CheckCSProgsDownload())
+			return false;
+		cl.csprogs_download = 1;
+	}
 	if (cl.model_download == 0 && cl.model_count && cl.model_name[1][0]) // woods
 	{	//haxors, download the lit first, but only if we don't already have the bsp
 		//this ensures that we don't keep requesting the lit for maps that just don't have one (although may be problematic if the first server we find deleted them all, but oh well)

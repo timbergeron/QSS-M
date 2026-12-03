@@ -3953,6 +3953,49 @@ static int COM_OpenGameParent(const char *root, char *path, qboolean create, con
 }
 #endif
 
+/*
+============
+COM_TempFile
+
+An anonymous read/write binary file that is deleted when closed, like
+tmpfile(). MinGW release builds link the old MSVCRT, whose tmpfile() creates
+its file in the root of the system drive and fails for non-admin users, so on
+Windows it lives in the user's temp folder with delete-on-close instead.
+============
+*/
+FILE *COM_TempFile(void)
+{
+#ifdef _WIN32
+	wchar_t dir[MAX_PATH + 1], path[MAX_PATH + 1];
+	HANDLE handle;
+	FILE *file;
+	int fd;
+	DWORD len = GetTempPathW(countof(dir), dir);
+
+	if (!len || len >= countof(dir) || !GetTempFileNameW(dir, L"qsm", 0, path))
+		return NULL;
+	handle = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+		FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+	if (handle == INVALID_HANDLE_VALUE)
+	{
+		DeleteFileW(path);
+		return NULL;
+	}
+	fd = _open_osfhandle((intptr_t)handle, _O_RDWR | _O_BINARY);
+	if (fd < 0)
+	{
+		CloseHandle(handle);	// deletes it
+		return NULL;
+	}
+	file = _fdopen(fd, "w+b");
+	if (!file)
+		_close(fd);
+	return file;
+#else
+	return tmpfile();
+#endif
+}
+
 FILE *COM_OpenGameWrite(const char *name, qboolean append)
 {
 	FILE *file;

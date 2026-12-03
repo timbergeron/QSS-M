@@ -527,6 +527,7 @@ int FS_feof(fshandle_t *fh);
 int FS_ferror(fshandle_t *fh);
 void FS_clearerr(fshandle_t *fh);
 int FS_fclose(fshandle_t *fh);
+FILE *COM_TempFile(void);	// anonymous, deleted on close; Windows-safe tmpfile()
 int FS_fgetc(fshandle_t *fh);
 char *FS_fgets(char *s, int size, fshandle_t *fh);
 long FS_filelength (fshandle_t *fh);
