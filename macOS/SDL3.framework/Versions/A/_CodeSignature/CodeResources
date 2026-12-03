@@ -18,7 +18,7 @@
 		</data>
 		<key>Resources/Info.plist</key>
 		<data>
-		WtyIDyTa3Ot6oSXNhOOZAu2b/NA=
+		fZkB6oBLdYWtvK7fpB0/UVPI8kQ=
 		</data>
 		<key>Resources/LICENSE.txt</key>
 		<data>
@@ -39,7 +39,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			LR3Zct4KkxQchBkwM163ROQ8gckT6+ss/gGuZzj2yck=
+			GJ6gN4fXTL/RmkPzXnRl2GGKiQ4HO9PoyRy8mK1a2GM=
 			</data>
 		</dict>
 		<key>Headers/SDL_assert.h</key>
@@ -67,7 +67,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			dfPzdC56K2GP0uKdETRlRoeC/QHEiNiSdviB9DVpRYM=
+			hDBn8YAivkfJj3qDZTSw3Am6jCP1oH9P5XcSdBR40yE=
 			</data>
 		</dict>
 		<key>Headers/SDL_begin_code.h</key>
@@ -130,14 +130,14 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			uBqvJjFimb2b+xAXxIpdS2/lJcZNAFiCG3CzIj31eds=
+			A2GxePrIEHIUPjPcGPAZV1zhd+mr6hUamDOyT/XCFAI=
 			</data>
 		</dict>
 		<key>Headers/SDL_dlopennote.h</key>
 		<dict>
 			<key>hash2</key>
 			<data>
-			EESeB1ho0nkRRljTAkMAseWdQuyYyyN0lJuhhHhUTfQ=
+			15zmCHEQ9GmNC6yQSBrSF4cTH6MZshHriPk8oPkWqF0=
 			</data>
 		</dict>
 		<key>Headers/SDL_egl.h</key>
@@ -459,7 +459,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			ELj5Cv8DmpSpa5/IXqDVLHsisF4kS1MS7GJ+DHEvezc=
+			O60tSjvQvl7Q/wSaFpao1jiyv5UbQrqP9YjOxi+NeP4=
 			</data>
 		</dict>
 		<key>Headers/SDL_scancode.h</key>
@@ -494,7 +494,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			jExvQSe2Y7OBZ74OQxpgFVM9m3kvjfQuITuOyaHTupY=
+			r3QYIJqB+1G8WuOd0zDlN9xKWuP7qzcm3ElCvsipvKQ=
 			</data>
 		</dict>
 		<key>Headers/SDL_system.h</key>
@@ -543,14 +543,14 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			l7ENaLwynS9eKffx9eRZ1+2diTQB/Tn4QatjeJaz2s8=
+			V2mfpNv2uxuszcoGtzSZaCdXUBgFSWUsJE+VTRLQA6w=
 			</data>
 		</dict>
 		<key>Headers/SDL_video.h</key>
 		<dict>
 			<key>hash2</key>
 			<data>
-			5KJbUG37WwZX7cJktxMM/qO60KvAJl4oDgRvnsTcrq8=
+			k9m1JeiuU2INo9ap6mQage4l4r3K2kBVQOsKhro4z/4=
 			</data>
 		</dict>
 		<key>Headers/SDL_vulkan.h</key>
@@ -585,7 +585,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			MpylfEPAynVKLvUHHAbIYiObfV3/CEqtnv6eKN32HAU=
+			83axy3y/xH1F9/hMl/Yh7CLve6+HhD7SA9QiUtM7okQ=
 			</data>
 		</dict>
 		<key>Resources/LICENSE.txt</key>

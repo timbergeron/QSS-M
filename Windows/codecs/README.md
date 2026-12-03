@@ -59,7 +59,7 @@ i686-w64-mingw32-objdump   -p x86/libFLAC.dll | grep 'DLL Name'
 | libmikmod          | 3.3.16         | MSYS2 x64 `3.3.16-1`; upstream source for x86 |
 | libmpg123          | 1.33.7-2 (x64), 1.33.7-1 (x86) | `mingw-w64-{x86_64,i686}-mpg123` |
 | libogg             | 1.3.6          | `mingw-w64-{x86_64,i686}-libogg-1.3.6`     |
-| libwinpthread      | 14.0.0.r598.ge3d18511f-1 | `mingw-w64-{x86_64,i686}-libwinpthread` |
+| libwinpthread      | 14.0.0.r770.g7e515116e-1 | `mingw-w64-{x86_64,i686}-libwinpthread` |
 | libgcc (x86 only)  | gcc 16.2.0-7   | `mingw-w64-i686-libgcc` (monitored as `gcc-libs`) |
 
 Package revisions are included above for the September through November 2026
@@ -67,6 +67,8 @@ refreshes. Downloads were verified against the SHA-256 hashes in the MSYS2
 repository indexes.
 The matching `winpthreads` package is the development package; the runtime DLL
 comes from `libwinpthread`. The monitor tracks their common source version.
+The r770 binaries drop the `pthread_tls_init` export. All bundled consumers
+retain their required imports on x86 and x64.
 
 Note: modern libopus/libopusfile also import `libgcc_s_dw2-1.dll` on x86 — the
 same DLL FLAC needs, so no additional runtime file. `libopusfile.dll` needs

@@ -2,10 +2,10 @@
   {
     "name": "SDL3",
     "source": "sdl3",
-    "vendored": "3.4.20",
+    "vendored": "3.4.22",
     "dlls": ["Windows/SDL3/lib/x86/SDL3.dll", "Windows/SDL3/lib/x64/SDL3.dll"],
     "packages": [
-      { "repository": "mingw64", "name": "mingw-w64-x86_64-sdl3", "baseline": "3.4.20-1" }
+      { "repository": "mingw64", "name": "mingw-w64-x86_64-sdl3", "baseline": "3.4.22-1" }
     ]
   },
   {
@@ -116,12 +116,12 @@
   },
   {
     "name": "winpthreads",
-    "vendored": "14.0.0.r598.ge3d18511f",
+    "vendored": "14.0.0.r770.g7e515116e",
     "cadence": "monthly",
     "dlls": ["Windows/codecs/x86/libwinpthread-1.dll", "Windows/codecs/x64/libwinpthread-1.dll"],
     "packages": [
-      { "repository": "mingw32", "name": "mingw-w64-i686-winpthreads", "baseline": "14.0.0.r598.ge3d18511f-1" },
-      { "repository": "mingw64", "name": "mingw-w64-x86_64-winpthreads", "baseline": "14.0.0.r598.ge3d18511f-1" }
+      { "repository": "mingw32", "name": "mingw-w64-i686-winpthreads", "baseline": "14.0.0.r770.g7e515116e-1" },
+      { "repository": "mingw64", "name": "mingw-w64-x86_64-winpthreads", "baseline": "14.0.0.r770.g7e515116e-1" }
     ]
   },
   {

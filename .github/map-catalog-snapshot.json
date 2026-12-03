@@ -2,7 +2,7 @@
   "schema": 1,
   "source": "https://maps.quakeworld.nu/all/",
   "extractor": 1,
-  "catalogDigest": "a414d62dc859b8ebc64b6c0669cee331995e8f7e508331b7d044a08fa953a673",
+  "catalogDigest": "243a331d3492e945b4355f23ec0bd39c54a614fbbbc2302990edd87e434b1d69",
   "maps": [
     {
       "name": "07.bsp",
@@ -36654,6 +36654,14 @@
       "title": "Entering Quadroom - Race for the Quad"
     },
     {
+      "name": "quadrunnerx.bsp",
+      "size": 6102468,
+      "etag": "\"6af4cb62-5d1dc4\"",
+      "modified": "Wed, 11 Nov 2026 20:09:06 GMT",
+      "status": "title",
+      "title": "Quad Runner"
+    },
+    {
       "name": "quakechess1r.bsp",
       "size": 307492,
       "etag": "\"5e90204f-4b124\"",
@@ -41754,6 +41762,14 @@
       "etag": "\"5e90212f-2f1fc\"",
       "modified": "Fri, 10 Apr 2020 07:33:03 GMT",
       "status": "unsupported_bsp"
+    },
+    {
+      "name": "skdm2_b8.bsp",
+      "size": 6920512,
+      "etag": "\"6b0e7d83-699940\"",
+      "modified": "Tue, 01 Dec 2026 07:55:47 GMT",
+      "status": "no_title",
+      "title": ""
     },
     {
       "name": "skeet.bsp",

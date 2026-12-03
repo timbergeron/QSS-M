@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      SDL3_VERSION: "3.4.20"
-      SDL3_COMMIT: "f00dc919ca35b9756316e86c4777392de442f9b2"
+      SDL3_VERSION: "3.4.22"
+      SDL3_COMMIT: "4efb4a0d95e8187a77f2574d197e6843e483c5bf"
     steps:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0

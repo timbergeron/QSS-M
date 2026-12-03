@@ -388,7 +388,7 @@
   libvorbis-dev zlib1g-dev libcurl4-openssl-dev zip</pre></div>
         <p>If your distribution offers SDL 3.2.12 or newer in the SDL3 series, run <code>sudo apt-get install -y libsdl3-dev</code>. Otherwise, build the SDL version used for the CI package.</p>
         <details>
-          <summary>Build SDL 3.4.20 from source on Debian or Ubuntu</summary>
+          <summary>Build SDL 3.4.22 from source on Debian or Ubuntu</summary>
           <p>Run these commands from the repository root, then continue to step 2 in the same shell. The environment variables select the new SDL build and include its shared library in the QSS-M ZIP.</p>
           <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">sudo</span> apt-get install -y cmake ninja-build \
   libasound2-dev libpulse-dev libpipewire-0.3-dev libaudio-dev libjack-dev libsndio-dev \
@@ -397,9 +397,9 @@
   libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev \
   libdbus-1-dev libibus-1.0-dev libudev-dev libusb-1.0-0-dev libfribidi-dev libthai-dev liburing-dev
 
-SDL3_PREFIX="${XDG_CACHE_HOME:-$HOME/.cache}/qssm/sdl3-3.4.20"
+SDL3_PREFIX="${XDG_CACHE_HOME:-$HOME/.cache}/qssm/sdl3-3.4.22"
 <span class="p">sh</span> .github/scripts/build-sdl3-linux.sh \
-  3.4.20 f00dc919ca35b9756316e86c4777392de442f9b2 "$SDL3_PREFIX"
+  3.4.22 4efb4a0d95e8187a77f2574d197e6843e483c5bf "$SDL3_PREFIX"
 <span class="p">export</span> PKG_CONFIG_PATH="$SDL3_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 <span class="p">export</span> SDL3_RUNTIME="$SDL3_PREFIX/lib/libSDL3.so.0"</pre></div>
         </details>
@@ -428,7 +428,7 @@ SDL3_PREFIX="${XDG_CACHE_HOME:-$HOME/.cache}/qssm/sdl3-3.4.20"
       <div class="step-label"><span class="n">2</span>Build &amp; package</div>
       <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">bash</span> Misc/qssm_pak/build.sh
 <span class="p">sh</span> build-linux.sh</pre></div>
-      <p>CI packages SDL 3.4.20. A local build uses the system SDL3 unless you select another installation with <code>PKG_CONFIG_PATH</code>. Set <code>SDL3_RUNTIME</code> to bundle its <code>libSDL3.so.0</code> in the ZIP.</p>
+      <p>CI packages SDL 3.4.22. A local build uses the system SDL3 unless you select another installation with <code>PKG_CONFIG_PATH</code>. Set <code>SDL3_RUNTIME</code> to bundle its <code>libSDL3.so.0</code> in the ZIP.</p>
       <p class="result"><b>Done.</b> The executable <code>QSS-M-l64</code> and the ZIP <code>QSS-M-l64.zip</code> are in <code>Quake/</code>. Unpack the ZIP and follow the <a href="#linux-release">launch instructions</a>. QSS-M tries X11 first. To select Wayland, run <code>SDL_VIDEO_DRIVER=wayland ./QSS-M-l64</code>.</p>
 
       <div class="step-label">Prefer to drive make yourself?</div>

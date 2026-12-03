@@ -1,7 +1,7 @@
 # qssm-qw-maplist-v1
 # source=https://maps.quakeworld.nu/all/
-# refreshed=1790476016
-# count=6644
+# refreshed=1796219949
+# count=6646
 07.bsp
 08.bsp
 1-none.bsp
@@ -4589,6 +4589,7 @@ quadlympics.bsp
 quadquest.bsp
 quadrock.bsp
 quadroom.bsp
+quadrunnerx.bsp
 quakechess1r.bsp
 quakerun.bsp
 quander.bsp
@@ -5228,6 +5229,7 @@ sk_fort2.bsp
 sk_forts.bsp
 skank9.bsp
 skdm1.bsp
+skdm2_b8.bsp
 skeet.bsp
 skein.bsp
 skillset.bsp
