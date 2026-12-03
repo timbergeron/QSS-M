@@ -3223,7 +3223,7 @@ PACK entries still use their hash tables. Scopes nest; the cache is dropped
 when the outermost one ends, so files added between loads are still found.
 */
 #define COM_DIRCACHE_SLOTS		512
-#define COM_DIRCACHE_MAX_ENTRIES	65536
+#define COM_DIRCACHE_MAX_ENTRIES	65536u
 #define COM_DIRENT_VERIFY		(-1)
 
 typedef struct
@@ -3296,7 +3296,11 @@ static void COM_DirCachePopulate (com_dircache_t *entry)
 
 	if (q_snprintf (pattern, sizeof(pattern), "%s\\*", entry->path) < (int)sizeof(pattern))
 	{
+#ifdef FIND_FIRST_EX_LARGE_FETCH
 		fhnd = FindFirstFileExA (pattern, FindExInfoBasic, &fdat, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+#else
+		fhnd = FindFirstFileA (pattern, &fdat);
+#endif
 		if (fhnd == INVALID_HANDLE_VALUE)
 		{
 			DWORD err = GetLastError ();

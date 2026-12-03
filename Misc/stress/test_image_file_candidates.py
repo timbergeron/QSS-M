@@ -29,6 +29,9 @@ image = (ROOT / "Quake/image.c").read_text(encoding="utf-8")
 start = image.index("enum imgkind {")
 locate = image[start:image.index("\nstatic qboolean Image_PrefetchTake", start)]
 source = r'''
+#ifndef _WIN32
+#define _DEFAULT_SOURCE
+#endif
 #define _CRT_SECURE_NO_WARNINGS
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +46,7 @@ source = r'''
 #define q_strcasecmp _stricmp
 #define q_strncasecmp _strnicmp
 #else
+#include <dirent.h>
 #include <sys/stat.h>
 #include <strings.h>
 #define mkdir_one(p) mkdir(p,0700)
@@ -69,6 +73,7 @@ typedef struct { char name[128]; int filelen, filepos, deflatedsize; } packfile_
 typedef struct { char filename[256]; int handle,numfiles; packfile_t *files; } pack_t;
 typedef struct searchpath_s { char filename[256]; pack_t *pack; unsigned int path_id; struct searchpath_s *next; } searchpath_t;
 static searchpath_t *com_searchpaths;
+static const searchpath_t *com_last_searchpath;
 static struct { float value; } developer={1}, registered={1};
 static double com_findfile_time;
 static unsigned int com_findfile_calls;

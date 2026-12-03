@@ -38,6 +38,7 @@ source = r'''
 client_static_t cls;
 client_state_t cl;
 searchpath_t *com_searchpaths;
+const searchpath_t *com_last_searchpath;
 filelist_item_t *extralevels;
 qboolean descriptionsParsed = true, mapshint, keydown[MAX_KEYS];
 static qboolean extramaps_initialized, downloads;

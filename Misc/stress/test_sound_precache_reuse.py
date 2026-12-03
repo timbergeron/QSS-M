@@ -56,6 +56,7 @@ static struct { qboolean suppress_precache_miss_warnings; int suppressed_sound_p
 static dma_t dma = {44100}, *shm = &dma;
 static sfx_t storage[MAX_SFX], *known_sfx = storage, *ambient_sfx[NUM_AMBIENTS];
 static int num_sfx, snd_initialized = 1, file_from_pak, loads, frees;
+static const void *com_last_searchpath;
 static qofs_t com_filesize;
 static unsigned int sfx_generation;
 static char muted_sounds[1][MAX_QPATH] = {"weapons/rocket.wav"};
@@ -77,7 +78,7 @@ static snd_stream_t *S_CodecOpenStreamExt (const char *n, qboolean l) { (void)n;
 static int S_CodecReadStream (snd_stream_t *s, int n, void *b) { (void)s; (void)n; (void)b; return 0; }
 static void S_CodecCloseStream (snd_stream_t *s) { (void)s; }
 static void FMod_CheckModel (const char *n, const void *d, size_t l) { (void)n; (void)d; (void)l; }
-static byte *COM_LoadMallocFile (const char *n, unsigned int *id) { (void)n; (void)id; file_from_pak = !loose; com_filesize = 64; loads++; return (byte *)calloc (1, 64); }
+static byte *COM_LoadMallocFile (const char *n, unsigned int *id) { (void)n; (void)id; file_from_pak = !loose; com_last_searchpath = loose ? (const void *)&loose : (const void *)provider; com_filesize = 64; loads++; return (byte *)calloc (1, 64); }
 static wavinfo_t GetWavinfo (const char *n, byte *d, qofs_t l) { wavinfo_t w = {11025, 1, 1, -1, 16, 0}; (void)n; (void)d; (void)l; return w; }
 static void *Cache_Check (cache_user_t *c) { return c->data; }
 static void Cache_Free (cache_user_t *c) { free (c->data); c->data = NULL; frees++; }
