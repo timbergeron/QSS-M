@@ -1082,8 +1082,9 @@ between falls back to the ordinary path.
 
 ==============================================================================
 */
-#define IMGPL_MAX	16
-#define IMGPL_MAX_BYTES	(48u * 1024u * 1024u)
+#define IMGPL_MAX		24
+#define IMGPL_MAX_THREADS	4
+#define IMGPL_MAX_BYTES		(48u * 1024u * 1024u)
 
 typedef struct
 {
@@ -1095,6 +1096,7 @@ typedef struct
 	size_t		rawsize;
 	byte		*pixels;
 	int		width, height;
+	SDL_AtomicInt	done;
 	qboolean	taken;
 } imgpl_entry_t;
 
@@ -1103,40 +1105,89 @@ static struct
 	imgpl_entry_t	entries[IMGPL_MAX];
 	int		count;
 	int		untaken;
-	SDL_Thread	*thread;
+	SDL_AtomicInt	next_index;
+	SDL_Thread	*threads[IMGPL_MAX_THREADS];
+	int		num_threads;
+	SDL_Mutex	*mutex;
+	SDL_Condition	*cond;
 } imgpl;
+
+static void Image_PreloadDecodeOne (imgpl_entry_t *e)
+{
+	int w = 0, h = 0, comp;
+
+	e->pixels = stbi_load_from_memory (e->raw, (int)e->rawsize, &w, &h, &comp, 4);
+	if (e->pixels && (w <= 0 || h <= 0 || (size_t)w > (size_t)INT_MAX / (size_t)h / 4))
+	{	// same sanity check as Image_LoadSTBI
+		free (e->pixels);
+		e->pixels = NULL;
+	}
+	free (e->raw);
+	e->raw = NULL;
+	e->width = w;
+	e->height = h;
+	if (imgpl.mutex)
+	{
+		SDL_LockMutex (imgpl.mutex);
+		SDL_SetAtomicInt (&e->done, 1);
+		SDL_BroadcastCondition (imgpl.cond);
+		SDL_UnlockMutex (imgpl.mutex);
+	}
+	else
+		SDL_SetAtomicInt (&e->done, 1);
+}
 
 static int SDLCALL Image_PreloadThread (void *unused)
 {
-	int i, comp;
-
 	(void)unused;
-	for (i = 0; i < imgpl.count; i++)
+	for (;;)
 	{
-		imgpl_entry_t *e = &imgpl.entries[i];
-		int w = 0, h = 0;
-
-		e->pixels = stbi_load_from_memory (e->raw, (int)e->rawsize, &w, &h, &comp, 4);
-		if (e->pixels && (w <= 0 || h <= 0 || (size_t)w > (size_t)INT_MAX / (size_t)h / 4))
-		{	// same sanity check as Image_LoadSTBI
-			free (e->pixels);
-			e->pixels = NULL;
-		}
-		free (e->raw);
-		e->raw = NULL;
-		e->width = w;
-		e->height = h;
+		int i = SDL_AddAtomicInt (&imgpl.next_index, 1);
+		if (i < 0 || i >= imgpl.count)
+			break;
+		Image_PreloadDecodeOne (&imgpl.entries[i]);
 	}
 	return 0;
 }
 
-static void Image_PreloadWait (void)
+static void Image_PreloadWaitEntry (imgpl_entry_t *e)
 {
-	if (imgpl.thread)
+	if (SDL_GetAtomicInt (&e->done))
+		return;
+	if (imgpl.mutex && imgpl.cond)
 	{
-		SDL_WaitThread (imgpl.thread, NULL);
-		imgpl.thread = NULL;
+		SDL_LockMutex (imgpl.mutex);
+		while (!SDL_GetAtomicInt (&e->done))
+			SDL_WaitCondition (imgpl.cond, imgpl.mutex);
+		SDL_UnlockMutex (imgpl.mutex);
 	}
+	else
+	{
+		int i;
+		for (i = 0; i < imgpl.num_threads; i++)
+		{
+			if (imgpl.threads[i])
+			{
+				SDL_WaitThread (imgpl.threads[i], NULL);
+				imgpl.threads[i] = NULL;
+			}
+		}
+		imgpl.num_threads = 0;
+	}
+}
+
+static void Image_PreloadWaitAll (void)
+{
+	int i;
+	for (i = 0; i < imgpl.num_threads; i++)
+	{
+		if (imgpl.threads[i])
+		{
+			SDL_WaitThread (imgpl.threads[i], NULL);
+			imgpl.threads[i] = NULL;
+		}
+	}
+	imgpl.num_threads = 0;
 }
 
 void Image_PreloadStart (const char **names, int count)
@@ -1197,18 +1248,41 @@ void Image_PreloadStart (const char **names, int count)
 		return;
 	if (!stbi__zdefault_distance[31])
 		stbi__init_zdefaults ();	// filled on first use; don't race the main thread to it
-	imgpl.thread = SDL_CreateThread (Image_PreloadThread, "ImagePreload", NULL);
-	if (!imgpl.thread)
-		Image_PreloadThread (NULL);
+	SDL_SetAtomicInt (&imgpl.next_index, 0);
+	imgpl.mutex = SDL_CreateMutex ();
+	imgpl.cond = imgpl.mutex ? SDL_CreateCondition () : NULL;
+	if (!imgpl.cond && imgpl.mutex)
+	{
+		SDL_DestroyMutex (imgpl.mutex);
+		imgpl.mutex = NULL;
+	}
+	{
+		int cores = SDL_GetNumLogicalCPUCores ();
+		int want = q_min (imgpl.count, q_min (IMGPL_MAX_THREADS, q_max (1, cores)));
+		int t;
+		for (t = 0; t < want; t++)
+		{
+			SDL_Thread *th = SDL_CreateThread (Image_PreloadThread, "ImagePreload", NULL);
+			if (!th)
+				break;
+			imgpl.threads[imgpl.num_threads++] = th;
+		}
+		if (!imgpl.num_threads)
+			Image_PreloadThread (NULL);
+	}
 }
 
 void Image_PreloadRelease (void)
 {
 	int i;
 
-	if (!imgpl.count && !imgpl.thread)
+	if (!imgpl.count && !imgpl.num_threads)
 		return;
-	Image_PreloadWait ();
+	Image_PreloadWaitAll ();
+	if (imgpl.cond)
+		SDL_DestroyCondition (imgpl.cond);
+	if (imgpl.mutex)
+		SDL_DestroyMutex (imgpl.mutex);
 	for (i = 0; i < imgpl.count; i++)
 	{
 		free (imgpl.entries[i].raw);
@@ -1246,7 +1320,7 @@ static qboolean Image_PreloadTake (const char *name, byte **data, int *width, in
 	if (FS_IsOpen(&f))
 		FS_fclose(&f);
 
-	Image_PreloadWait ();
+	Image_PreloadWaitEntry (e);
 	if (same && e->pixels)
 	{
 		*data = e->pixels;

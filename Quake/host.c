@@ -2857,7 +2857,7 @@ void Host_Throttle (double elapsed)
 qboolean Host_FilterTime (double time)
 {
 	realtime += time;
-	if (realtime - oldrealtime < Host_FrameInterval ())
+	if (host_framecount > 0 && realtime - oldrealtime < Host_FrameInterval ())
 		return false;
 
 	host_frametime = realtime - oldrealtime;

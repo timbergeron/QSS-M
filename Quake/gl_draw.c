@@ -713,7 +713,71 @@ static qpic_t	*Draw_TryCachePicEx (const char *cachename, const char *path, unsi
 //
 // load the pic from disk
 //
-	dat = (qpic_t *)(packfile ? Draw_LoadMallocPackFile(path, packfile, &file_size) : COM_LoadMallocFile(path, NULL));
+	// Fast path: when 24-bit external replacements are enabled and we don't need
+	// the indexed pixels (everything except menuplyr), read only the 8-byte LMP
+	// header first so large LMPs (e.g. 2 MB conback.lmp) aren't loaded just to be
+	// discarded when an external PNG/TGA replaces them. Keep the handle open so
+	// fallback reuses the same stream (avoiding double open/inflate for PK3).
+	dat = NULL;
+	if (allow_external && draw_load24bit && !packfile && strcmp (path, "gfx/menuplyr.lmp") != 0)
+	{
+		fshandle_t f;
+		int hdr[2];
+		long lmp_size = COM_FOpenFile (path, &f, NULL);
+		if (lmp_size == -1)
+		{
+			pic->name[0] = 0;
+			menu_numcachepics--;
+			return NULL;
+		}
+		if (FS_fread (hdr, 1, sizeof(hdr), &f) == sizeof(hdr))
+		{
+			pic->pic.width = LittleLong (hdr[0]);
+			pic->pic.height = LittleLong (hdr[1]);
+			COM_StripExtension (path, newname, sizeof(newname));
+			gl.gltexture = TexMgr_LoadImage (NULL, cachename, 0, 0, SRC_EXTERNAL, NULL, newname, 0,
+				texflags | TEXPREF_MIPMAP | TEXPREF_ALLOWMISSING | clampflag);
+			if (gl.gltexture)
+			{
+				FS_fclose (&f);
+				gl.sl = 0;
+				gl.sh = (texflags & TEXPREF_PAD) ? (float)gl.gltexture->source_width / (float)TexMgr_PadConditional (gl.gltexture->source_width) : 1;
+				gl.tl = 0;
+				gl.th = (texflags & TEXPREF_PAD) ? (float)gl.gltexture->source_height / (float)TexMgr_PadConditional (gl.gltexture->source_height) : 1;
+				memcpy (pic->pic.data, &gl, sizeof(glpic_t));
+				return &pic->pic;
+			}
+			if (lmp_size >= (long)sizeof(hdr))
+			{
+				size_t remaining = (size_t)lmp_size - sizeof(hdr);
+				byte *buf = (byte *)malloc ((size_t)lmp_size + 1);
+				if (buf)
+				{
+					memcpy (buf, hdr, sizeof(hdr));
+					if (remaining == 0 || FS_fread (buf + sizeof(hdr), 1, remaining, &f) == remaining)
+					{
+						buf[lmp_size] = 0;
+						dat = (qpic_t *)buf;
+					}
+					else
+					{
+						free (buf);
+					}
+				}
+			}
+		}
+		FS_fclose (&f);
+		if (!dat)
+		{
+			pic->name[0] = 0;
+			menu_numcachepics--;
+			return NULL;
+		}
+		allow_external = false; // already checked external above; use the buffered LMP
+	}
+
+	if (!dat)
+		dat = (qpic_t *)(packfile ? Draw_LoadMallocPackFile(path, packfile, &file_size) : COM_LoadMallocFile(path, NULL));
 	if (!dat)
 	{
 		pic->name[0] = 0;
@@ -907,7 +971,8 @@ and background, main menu) while VID_Init creates the window.
 void Draw_PreloadStartupPics (void)
 {
 	static const char *menu_pics[] = {
-		"gfx/conchars", "gfx/qplaque", "gfx/ttl_main", "gfx/mainmenu", "gfx/menumods", "gfx/menudemos",
+		"gfx/conchars", "gfx/backtile", "gfx/disc", "gfx/qssmcursor",
+		"gfx/mainmenu", "gfx/qplaque", "gfx/ttl_main", "gfx/menumods", "gfx/menudemos",
 		"gfx/menudot1", "gfx/menudot2", "gfx/menudot3", "gfx/menudot4", "gfx/menudot5", "gfx/menudot6",
 	};
 	const char *names[Q_COUNTOF(menu_pics) + 1];
@@ -1053,6 +1118,9 @@ qboolean Draw_ReloadTextures(qboolean force)
 		// first, or it draws (and later frees) whatever reuses those records.
 		Sky_ClearAll ();
 		TexMgr_NewGame ();
+		R_InvalidateOtherTextures ();
+		if (cl.worldmodel)
+			R_EnsureOtherTextures ();
 		Draw_NewGame ();
 #ifdef PSET_SCRIPT
 		PScript_InvalidateTextures ();	//particle types' texture pointers dangle after TexMgr_NewGame

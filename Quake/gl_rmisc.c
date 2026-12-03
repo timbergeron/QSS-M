@@ -263,12 +263,25 @@ float GL_WaterAlphaForSurface (msurface_t *fa)
 gltexture_t* underwatertexture; // woods #caustics
 gltexture_t* shelltexture; // woods #powershell
 
-static void R_InitOtherTextures () // woods #powershell #caustics
+static qboolean other_textures_initialized;
+
+void R_InvalidateOtherTextures (void)
+{
+	shelltexture = NULL;
+	underwatertexture = NULL;
+	other_textures_initialized = false;
+}
+
+void R_EnsureOtherTextures (void) // woods #powershell #caustics
 {
 	int w, h;
 	enum srcformat fmt;
 	qboolean malloced;
 	byte* data;
+
+	if (other_textures_initialized)
+		return;
+	other_textures_initialized = true;
 
 	if (COM_FileExists("textures/shellmap.tga", NULL))
 	{
@@ -277,7 +290,6 @@ static void R_InitOtherTextures () // woods #powershell #caustics
 			TEXPREF_ALPHA |      // Allow alpha channel
 			TEXPREF_LINEAR |     // Linear filtering for smoother look
 			TEXPREF_MIPMAP |     // Generate mipmaps for better quality at different scales
-			TEXPREF_PERSIST |    // Keep the texture loaded
 			TEXPREF_NOPICMIP     // Always use full resolution
 		);
 		if (malloced)
@@ -291,7 +303,6 @@ static void R_InitOtherTextures () // woods #powershell #caustics
 			TEXPREF_ALPHA |      // Allow alpha channel
 			TEXPREF_LINEAR |     // Linear filtering for smoother look
 			TEXPREF_MIPMAP |     // Generate mipmaps for better quality at different scales
-			TEXPREF_PERSIST |    // Keep the texture loaded
 			TEXPREF_NOPICMIP     // Always use full resolution
 		);
 		if (malloced)
@@ -306,6 +317,9 @@ ClearParticles_f -- woods #drawflame
 */
 static void ClearParticles_f (cvar_t* var)
 {
+	(void)var;
+	if (!cl.worldmodel)
+		return;
 	PScript_ClearParticles ();
 }
 
@@ -745,8 +759,6 @@ void R_Init (void)
 
 	Sky_Init (); //johnfitz
 	Fog_Init (); //johnfitz
-
-	R_InitOtherTextures (); // woods #powershell
 }
 
 /*
@@ -867,6 +879,7 @@ static void R_NewMap_Load (void)
 #define RNEWMAP_MARK(name) do { if (profile) { double tnow = Sys_DoubleTime(); Con_DPrintf("R_NewMap %s: %.1fms\n", name, (tnow-tprev)*1000.0); tprev = tnow; } } while (0)
 	t0 = tprev = Sys_DoubleTime();
 	GL_EnsureGameShaders ();
+	R_EnsureOtherTextures (); // woods #powershell #caustics (deferred until first map)
 	RNEWMAP_MARK("gameplay shaders");
 
 	for (i=0 ; i<256 ; i++)

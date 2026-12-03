@@ -22,6 +22,87 @@ int iplog_full;
 #define MAX_REPETITION	128
 
 static qboolean migrated_old_files = false; // Track if migration has occurred
+static qboolean iplog_loaded = false;
+static qboolean iplog_dirty = false;
+static qboolean iplog_alloc_failed = false;
+static SDL_Thread *iplog_load_thread = NULL;
+static char iplog_load_path[MAX_OSPATH];
+static unsigned int iplog_rng = 0x9e3779b9u;
+
+static void IPLog_MigrateFiles(void);
+static const char* IPLog_GetDataPath(void);
+static qboolean IPLog_AddInternal (int addr, const char *name);
+
+static qboolean IPLog_LoadFile (FILE *f)
+{
+	byte buf[20 * 256];
+	size_t nread;
+	qboolean modified = false;
+
+	while ((nread = fread(buf, 20, 256, f)) > 0)
+	{
+		size_t i;
+		for (i = 0; i < nread; i++)
+		{
+			iplog_t temp;
+			memcpy(&temp, buf + i * 20, 20);
+			if (IPLog_AddInternal(temp.addr, temp.name))
+				modified = true;
+		}
+	}
+	return modified;
+}
+
+static int SDLCALL IPLog_LoadThread (void *unused)
+{
+	FILE *f;
+
+	(void)unused;
+	iplogs = (iplog_t *) calloc((size_t)iplog_size, sizeof(iplog_t));
+	if (!iplogs)
+	{
+		iplog_alloc_failed = true;
+		return 0;
+	}
+
+	iplog_next = 0;
+	iplog_head = NULL;
+	iplog_full = 0;
+
+	f = fopen(iplog_load_path, "rb");
+	if (f)
+	{
+		IPLog_LoadFile(f);
+		fclose(f);
+	}
+	iplog_loaded = true;
+	return 0;
+}
+
+static void IPLog_WaitLoadThread (void)
+{
+	if (iplog_load_thread)
+	{
+		SDL_WaitThread(iplog_load_thread, NULL);
+		iplog_load_thread = NULL;
+	}
+}
+
+static void IPLog_EnsureLoaded (void)
+{
+	if (!iplog_size)
+		return;
+
+	IPLog_WaitLoadThread();
+	if (iplog_alloc_failed)
+		Sys_Error("IPLog_EnsureLoaded: failed allocating %i entries", iplog_size);
+	if (!iplog_loaded)
+	{
+		IPLog_LoadThread(NULL);
+		if (iplog_alloc_failed)
+			Sys_Error("IPLog_EnsureLoaded: failed allocating %i entries", iplog_size);
+	}
+}
 
 /*
 ====================
@@ -298,54 +379,32 @@ IPLog_Init
 */
 void IPLog_Init (void)
 {
-	//int p;
-	FILE *f;
-	iplog_t temp;
-	char backup_dir[MAX_OSPATH];
+	char old_dat_path[MAX_OSPATH];
+	char old_txt_path[MAX_OSPATH];
 
-	// Allocate space for the IP logs
-	iplog_size = 0;
-//	p = COM_CheckParm ("-iplog");
-//	if (!p)
-//		return;
+	IPLog_WaitLoadThread();
+	free(iplogs);
+	iplogs = NULL;
 
-//	if (p < com_argc - 1)
-//		iplog_size = Q_atoi(com_argv[p+1]) * 1024 / sizeof(iplog_t);
-
-//	if (!iplog_size)
-		iplog_size = DEFAULT_IPLOGSIZE;
-
-	iplogs = (iplog_t *) Q_malloc (iplog_size * sizeof(iplog_t));
-	// Zero-fill the allocated memory to avoid random data in unused slots
-	memset(iplogs, 0, iplog_size * sizeof(*iplogs));
-	
+	iplog_size = DEFAULT_IPLOGSIZE;
 	iplog_next = 0;
 	iplog_head = NULL;
 	iplog_full = 0;
+	iplog_loaded = false;
+	iplog_dirty = false;
+	iplog_alloc_failed = false;
 
-	// Ensure backups directory exists
-	q_snprintf(backup_dir, sizeof(backup_dir), "%s/id1/backups", com_basedir);
-	Sys_mkdir(backup_dir);
-	
-	// Migrate old files if they exist
-	IPLog_MigrateFiles();
+	// Only run legacy migration on the main thread when an old root file exists.
+	q_snprintf(old_dat_path, sizeof(old_dat_path), "%s/id1/iplog.dat", com_basedir);
+	q_snprintf(old_txt_path, sizeof(old_txt_path), "%s/id1/iplog.txt", com_basedir);
+	if ((Sys_FileType(old_dat_path) & FS_ENT_FILE) || (Sys_FileType(old_txt_path) & FS_ENT_FILE))
+		IPLog_MigrateFiles();
+	else
+		migrated_old_files = true;
 
-	// Attempt to load log data from iplog.dat (new location first, then old location for compatibility)
-//	Sys_GetLock();
-	f = fopen(IPLog_GetDataPath(), "rb");
-	if (!f && !migrated_old_files)
-	{
-		// Fallback to old location if new location doesn't exist and migration hasn't been attempted
-		f = fopen(va("%s/id1/iplog.dat", com_basedir), "rb");
-	}
-	
-	if (f)
-	{
-		while(fread(&temp, 20, 1, f))
-			IPLog_Add(temp.addr, temp.name);
-		fclose(f);
-	}
-//	Sys_ReleaseLock();
+	q_strlcpy(iplog_load_path, IPLog_GetDataPath(), sizeof(iplog_load_path));
+	// Overlap table allocation and iplog.dat parsing with VID_Init on a worker thread.
+	iplog_load_thread = SDL_CreateThread(IPLog_LoadThread, "IPLogLoad", NULL);
 }
 
 /*
@@ -356,7 +415,6 @@ IPLog_Import
 void IPLog_Import (void)
 {
 	FILE *f;
-	iplog_t temp;
 
 	if (!iplog_size) // woods
 	{
@@ -369,11 +427,12 @@ void IPLog_Import (void)
 		Con_Printf("Usage: ipmerge <filename>\n");
 		return;
 	}
+	IPLog_EnsureLoaded();
 	f = fopen(va("%s", Cmd_Argv(1)), "rb");
 	if (f)
 	{
-		while(fread(&temp, 20, 1, f))
-			IPLog_Add(temp.addr, temp.name);
+		if (IPLog_LoadFile(f))
+			iplog_dirty = true;
 		fclose(f);
 		Con_Printf("Merged %s\n", Cmd_Argv(1));
 	}
@@ -390,10 +449,10 @@ void IPLog_WriteLog (void)
 {
 	FILE *f;
 	int i;
-	iplog_t temp;
 	char backup_dir[MAX_OSPATH];
 
-	if (!iplog_size)
+	IPLog_WaitLoadThread();
+	if (!iplog_size || !iplog_loaded || !iplog_dirty)
 		return;
 
 	// Ensure backups directory exists
@@ -412,8 +471,7 @@ void IPLog_WriteLog (void)
 	
 	if (f)
 	{
-		while(fread(&temp, 20, 1, f))
-			IPLog_Add(temp.addr, temp.name);
+		IPLog_LoadFile(f);
 		fclose(f);
 	}
 
@@ -442,7 +500,7 @@ void IPLog_WriteLog (void)
 IPLog_Add
 ====================
 */
-void IPLog_Add (int addr, char *name)
+static qboolean IPLog_AddInternal (int addr, const char *name)
 {
 	iplog_t	*iplog_new;
 	iplog_t **ppnew;
@@ -453,9 +511,6 @@ void IPLog_Add (int addr, char *name)
 	iplog_t *match[MAX_REPETITION];
 	int i;
 
-	if (!iplog_size)
-		return;
-
 	// delete trailing spaces
 	strncpy(name2, name, 15);
 	ch = &name2[15];
@@ -463,7 +518,7 @@ void IPLog_Add (int addr, char *name)
 	while (ch >= name2 && (*ch == 0 || *ch == ' '))
 		*ch-- = 0;
 	if (ch < name2)
-		return;
+		return false;
 
 	iplog_new = &iplogs[iplog_next];
 
@@ -476,7 +531,7 @@ void IPLog_Add (int addr, char *name)
 		{
 			if (!strcmp(name2, (*ppnew)->name))
 			{
-				return;
+				return false;
 			}
 			match[cmatch] = *ppnew;
 			if (++cmatch == MAX_REPETITION)
@@ -485,7 +540,7 @@ void IPLog_Add (int addr, char *name)
 				for (i = 0 ; i < MAX_REPETITION - 1 ; i++)
 					strcpy(match[i]->name, match[i+1]->name);
 				strcpy(match[i]->name, name2);
-				return;
+				return true;
 			}
 		}
 		parent = *ppnew;
@@ -505,6 +560,17 @@ void IPLog_Add (int addr, char *name)
 	}
 	if (iplog_full)
 		IPLog_Delete(&iplogs[iplog_next]);
+	return true;
+}
+
+void IPLog_Add (int addr, char *name)
+{
+	if (!iplog_size)
+		return;
+
+	IPLog_EnsureLoaded();
+	if (IPLog_AddInternal(addr, name))
+		iplog_dirty = true;
 }
 
 /*
@@ -537,7 +603,8 @@ iplog_t *IPLog_Merge (iplog_t *left, iplog_t *right)
 	if (!right)
 		return left;
 
-	if (rand() & 1)
+	iplog_rng = iplog_rng * 1664525u + 1013904223u;
+	if (iplog_rng & 0x10000u)
 	{
 		left->children[1] = IPLog_Merge(left->children[1], right);
 		left->children[1]->parent = left;
@@ -558,6 +625,7 @@ void IPLog_Identify (int addr)
 	iplog_t *node;
 	int count = 0;
 
+	IPLog_EnsureLoaded();
 	node = iplog_head;
 	while (node)
 	{
@@ -616,6 +684,7 @@ void IPLog_PrintNames (void)
 		return;
 	}
 
+	IPLog_EnsureLoaded();
 	count = IPLog_CountTree(iplog_head);
 	if (!count)
 	{
@@ -678,6 +747,7 @@ void IPLog_Dump (void)
 		return;
 	}
 
+	IPLog_EnsureLoaded();
 	// Ensure backups directory exists
 	q_snprintf(backup_dir, sizeof(backup_dir), "%s/id1/backups", com_basedir);
 	Sys_mkdir(backup_dir);

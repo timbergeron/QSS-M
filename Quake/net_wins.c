@@ -150,7 +150,6 @@ static void WINIPv4_GetLocalAddress (void)
 sys_socket_t WINIPv4_Init (void)
 {
 	int	i, err;
-	char	buff[MAXHOSTNAMELEN];
 
 	if (COM_CheckParm ("-noudp") || COM_CheckParm ("-noudp4"))
 		return -1;
@@ -168,17 +167,6 @@ sys_socket_t WINIPv4_Init (void)
 	winsock_initialized++;
 	WINS_LoadAddrInfoFunctions();
 
-	// determine my name & address
-	if (gethostname(buff, MAXHOSTNAMELEN) != 0)
-	{
-		err = SOCKETERRNO;
-		Con_SafePrintf("WINS_Init: WARNING: gethostname failed (%s)\n",
-						socketerror(err));
-	}
-	else
-	{
-		buff[MAXHOSTNAMELEN - 1] = 0;
-	}
 	i = COM_CheckParm ("-ip");
 	if (i)
 	{
@@ -873,7 +861,6 @@ static void WINIPv6_GetLocalAddress (void)
 sys_socket_t WINIPv6_Init (void)
 {
 	int	i;
-	char	buff[MAXHOSTNAMELEN];
 
 	if (COM_CheckParm ("-noudp") || COM_CheckParm ("-noudp6"))
 		return -1;
@@ -899,17 +886,6 @@ sys_socket_t WINIPv6_Init (void)
 	}
 	winsock_initialized++;
 
-	// determine my name & address
-	if (gethostname(buff, MAXHOSTNAMELEN) != 0)
-	{
-		int err = SOCKETERRNO;
-		Con_SafePrintf("WINIPv6_Init: gethostname failed (%s)\n",
-							socketerror(err));
-	}
-	else
-	{
-		buff[MAXHOSTNAMELEN - 1] = 0;
-	}
 	i = COM_CheckParm ("-ip6");
 	if (i)
 	{

@@ -2373,6 +2373,11 @@ static void TexMgr_GenerateMipLevelWithParticipants (const unsigned *src, unsign
 
 	numthreads = q_min (participants, TEXMIP_MAX_THREADS);
 	numthreads = q_min (numthreads, q_max (1, (int)(pixels / TEXMIP_MIN_PIXELS_PER_THREAD)));
+#ifndef SDL_THREADS_DISABLED
+	// Don't cold-spawn the 7-thread texture pool on startup just to filter a small single mip level.
+	if (!texwork_pool.num_threads && pixels < 262144)
+		numthreads = 1;
+#endif
 
 	for (i = 0; i < numthreads; i++)
 	{
@@ -2547,7 +2552,16 @@ static void TexMgr_LoadImage32 (gltexture_t *glt, unsigned *data)
 	// upload mipmaps
 	if (glt->flags & TEXPREF_MIPMAP && !(glt->flags & TEXPREF_WARPIMAGE)) // warp image mipmaps are generated later
 	{
-		if (TexMgr_IsPowerOfTwo (glt->width) && TexMgr_IsPowerOfTwo (glt->height))
+		// Use GPU mipmap generation for RGBA8 UI textures (always color-renderable),
+		// avoiding slow CPU mipmap loops and per-level glTexImage2D uploads.
+		if (GL_GenerateMipmap && !tex_verify.value &&
+			(glt->flags & (TEXPREF_UI | TEXPREF_ALPHA)) == (TEXPREF_UI | TEXPREF_ALPHA))
+		{
+			TexMgr_SetFilterModes (glt);
+			GL_GenerateMipmap (GL_TEXTURE_2D);
+			return;
+		}
+		else if (TexMgr_IsPowerOfTwo (glt->width) && TexMgr_IsPowerOfTwo (glt->height))
 			TexMgr_UploadMipChain (glt, data, internalformat);
 		else
 		{

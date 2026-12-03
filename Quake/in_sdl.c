@@ -1237,8 +1237,10 @@ static unsigned int joy_directinput_scan;	// generation of the last watch scan c
 static Uint64 joy_directinput_since;		// when the gamepad subsystem started without it
 #endif
 
+static qboolean joy_mappings_loaded = false;
 static void IN_CloseActiveController(qboolean announce);
 static void IN_LoadControllerMappings(void);
+static void IN_EnsureControllerMappingsLoaded(void);
 static qboolean IN_UseController(int device_index);
 static void IN_SetupJoystick(void);
 static qboolean IN_RemapJoystick(void);
@@ -2231,7 +2233,8 @@ static qboolean IN_StartJoystick (qboolean select_controller)
 		return false;
 	}
 
-	IN_LoadControllerMappings();
+	if (IN_GetJoystickCount() > 0)
+		IN_EnsureControllerMappingsLoaded();
 	if (select_controller)
 		IN_SetupJoystick();
 #if defined(_WIN32)
@@ -2258,6 +2261,7 @@ void IN_ShutdownJoystick (void)
 #endif
 	IN_UseController(-1);
 	SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+	joy_mappings_loaded = false;
 }
 
 #if defined(_WIN32)
@@ -3332,6 +3336,12 @@ static void IN_LoadControllerSearchPathMappings(searchpath_t *search)
 	IN_LoadControllerMappingsFromDir(search->filename);
 }
 
+static void IN_EnsureControllerMappingsLoaded(void)
+{
+	if (!joy_mappings_loaded)
+		IN_LoadControllerMappings();
+}
+
 static void IN_LoadControllerMappings(void)
 {
 	const char *userdir = host_parms ? host_parms->userdir : NULL;
@@ -3343,6 +3353,7 @@ static void IN_LoadControllerMappings(void)
 	// A loose database in the user root is the final, highest-priority override.
 	if (userdir && *userdir && q_strcasecmp(userdir, com_basedir))
 		IN_LoadControllerMappingsFromDir(userdir);
+	joy_mappings_loaded = true;
 }
 
 static void IN_ClearActiveControllerState(void)
@@ -7091,6 +7102,14 @@ void IN_SendKeyEvents (void)
 
 		case SDL_EVENT_JOYSTICK_ADDED:
 			// Raw joysticks share SDL's device-index namespace with gamepads.
+			// Load deferred controller mappings on first plug-in so newly attached
+			// non-standard controllers get their SDL gamepad mapping immediately.
+			if (!joy_mappings_loaded)
+			{
+				IN_EnsureControllerMappingsLoaded();
+				if (!joy_active_controller && (int)joy_device.value >= 0)
+					IN_SetupJoystick();
+			}
 			// Keep the selected gamepad index synchronized even when the changed
 			// device itself has no controller mapping.
 			if (joy_active_controller)
@@ -7153,6 +7172,7 @@ void IN_SendKeyEvents (void)
 				IN_UpdateGamepadPower(event.jbattery.state, event.jbattery.percent, joy_enable.value != 0.f);
 			break;
 		case SDL_EVENT_GAMEPAD_ADDED:
+			IN_EnsureControllerMappingsLoaded();
 			if (!IN_RemapJoystick() && (int)joy_device.value >= 0)
 				IN_SetupJoystick();
 			break;

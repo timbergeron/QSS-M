@@ -116,7 +116,7 @@ int QSSM_Main(int argc, char *argv[])
 			parms.memsize = Q_atoi(com_argv[t]) * 1024*1024;
 	}
 
-	parms.membase = malloc (parms.memsize);
+	parms.membase = calloc (1, parms.memsize);
 
 	if (!parms.membase)
 		Sys_Error ("Not enough memory free; check disk space\n");

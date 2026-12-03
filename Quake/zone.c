@@ -318,7 +318,7 @@ typedef struct hunkseg_s
 	int					base;
 	int					size;
 	int					used;
-	int					pad; // pad to power of 2
+	int					dirty; // high-water mark of bytes that may be non-zero (keeps power-of-2 size)
 } hunkseg_t;
 
 #define MAX_SEGMENTS	8
@@ -588,7 +588,7 @@ static void *Hunk_AllocInternal (int size, const char *name, hunkflags_t flags)
 
 		Sys_Printf ("Allocating new hunk segment: %.2lf MiB\n", newsize / 1048576.0);
 
-		seg = (hunkseg_t *) malloc (sizeof (hunkseg_t) + newsize);
+		seg = (hunkseg_t *) calloc (1, sizeof (hunkseg_t) + newsize);
 		if (!seg)
 		{
 			Sys_Error ("Hunk_Alloc: failed on %i bytes", size);
@@ -598,18 +598,29 @@ static void *Hunk_AllocInternal (int size, const char *name, hunkflags_t flags)
 		seg->base = newbase;
 		seg->size = newsize;
 		seg->used = 0;
+		seg->dirty = 0;
 
 		hunk_segments[hunk_numsegments++] = seg;
 		hunk_low_used = seg->base;
 	}
 
 	seg = hunk_segments[i];
-	h = (hunk_t *) (SEG_MEM (seg) + hunk_low_used - seg->base);
-	hunk_low_used += size;
-	seg->used = hunk_low_used - seg->base;
+	{
+		int start = hunk_low_used - seg->base;
+		int end = start + size;
 
-	if (flags & HF_CLEAR)
-		memset (h, 0, size);
+		h = (hunk_t *) (SEG_MEM (seg) + start);
+		hunk_low_used += size;
+		seg->used = end;
+
+		if (flags & HF_CLEAR)
+		{
+			if (start < seg->dirty)
+				memset (h, 0, (size_t)(q_min (end, seg->dirty) - start));
+		}
+		if (end > seg->dirty)
+			seg->dirty = end;
+	}
 
 	h->size = size;
 	h->sentinel = HUNK_SENTINEL;
@@ -1130,6 +1141,8 @@ void Memory_Init (void *buf, int size)
 	hunk_segments[0] = (hunkseg_t *) buf;
 	hunk_segments[0]->base = 0;
 	hunk_segments[0]->size = size - sizeof (hunkseg_t);
+	hunk_segments[0]->used = 0;
+	hunk_segments[0]->dirty = 0;
 	hunk_numsegments = 1;
 	hunk_low_used = 0;
 

@@ -313,6 +313,8 @@ extern PFNGLDELETESYNCPROC GL_DeleteSyncFunc;
 
 extern gltexture_t* underwatertexture; // woods #caustics
 extern gltexture_t* shelltexture; // woods #powershell
+void R_EnsureOtherTextures (void);
+void R_InvalidateOtherTextures (void);
 
 extern PFNGLMAPBUFFERRANGEPROC	GL_MapBufferRangeFunc;
 extern PFNGLBUFFERSTORAGEPROC	GL_BufferStorageFunc;

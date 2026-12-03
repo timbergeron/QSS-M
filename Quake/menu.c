@@ -25957,36 +25957,41 @@ static int MenuSearch_Validate(qboolean verbose)
 		if (verbose)
 			Con_Printf("menu_search: %-8s %d registered rows\n", provider->id, provider->count);
 	}
-	for (p = 0; p < (int)Q_COUNTOF(menusearch_providers); ++p)
 	{
-		if (!menusearch_providers[p].id || menusearch_providers[p].count < 0 ||
-			!menusearch_providers[p].text_fn)
-			continue;
-		for (i = 0; i < menusearch_providers[p].count; ++i)
+		static char norm_labels[MENU_SEARCH_MAX_RESULTS][96];
+		static int norm_provider[MENU_SEARCH_MAX_RESULTS];
+		int norm_count = 0, a, b;
+
+		for (p = 0; p < (int)Q_COUNTOF(menusearch_providers); ++p)
 		{
-			char id[160], label[96];
-			int p2, i2;
-			if (!MenuSearch_Label(&menusearch_providers[p], i)[0])
+			if (!menusearch_providers[p].id || menusearch_providers[p].count < 0 ||
+				!menusearch_providers[p].text_fn)
 				continue;
-			MenuSearch_Normalize(MenuSearch_Label(&menusearch_providers[p], i), label, sizeof(label));
-			q_snprintf(id, sizeof(id), "%s.%s", menusearch_providers[p].id, label);
-			for (p2 = p; p2 < (int)Q_COUNTOF(menusearch_providers); ++p2)
+			for (i = 0; i < menusearch_providers[p].count; ++i)
 			{
-				if (!menusearch_providers[p2].id || menusearch_providers[p2].count < 0 ||
-					!menusearch_providers[p2].text_fn)
+				const char *raw = MenuSearch_Label(&menusearch_providers[p], i);
+				if (!raw[0])
 					continue;
-				for (i2 = p2 == p ? i + 1 : 0; i2 < menusearch_providers[p2].count; ++i2)
+				if (norm_count < MENU_SEARCH_MAX_RESULTS)
 				{
-					char other_id[160], other_label[96];
-					if (!MenuSearch_Label(&menusearch_providers[p2], i2)[0])
-						continue;
-					MenuSearch_Normalize(MenuSearch_Label(&menusearch_providers[p2], i2), other_label, sizeof(other_label));
-					q_snprintf(other_id, sizeof(other_id), "%s.%s", menusearch_providers[p2].id, other_label);
-					if (!strcmp(id, other_id))
-					{
-						Con_Printf("menu_search: duplicate registry id '%s'\n", id);
-						errors++;
-					}
+					MenuSearch_Normalize(raw, norm_labels[norm_count], sizeof(norm_labels[norm_count]));
+					norm_provider[norm_count] = p;
+					norm_count++;
+				}
+			}
+		}
+		for (a = 0; a < norm_count; ++a)
+		{
+			const char *pid_a = menusearch_providers[norm_provider[a]].id;
+			for (b = a + 1; b < norm_count; ++b)
+			{
+				if (norm_provider[a] != norm_provider[b] &&
+					strcmp(pid_a, menusearch_providers[norm_provider[b]].id) != 0)
+					continue;
+				if (!strcmp(norm_labels[a], norm_labels[b]))
+				{
+					Con_Printf("menu_search: duplicate registry id '%s.%s'\n", pid_a, norm_labels[a]);
+					errors++;
 				}
 			}
 		}
@@ -40774,8 +40779,11 @@ void M_DownloadMods_Frame(void)
 
 	if (isDedicated)
 		return;
-	M_ModMetadata_EnsureSource();
-	M_DownloadMods_PollFetch();
+	if (modmetadata_initialized || m_state == m_mods || m_state == m_downloadmods)
+	{
+		M_ModMetadata_EnsureSource();
+		M_DownloadMods_PollFetch();
+	}
 	if (metadata_revision != modmetadata_revision)
 	{
 		metadata_revision = modmetadata_revision;
@@ -42107,7 +42115,8 @@ static void M_ModMetadata_EnsureSource(void)
 		M_ModMetadata_LoadCache();
 		M_DownloadMods_StartFetch(false);
 	}
-	M_DownloadMods_RebuildVisibleList();
+	if (m_state == m_downloadmods)
+		M_DownloadMods_RebuildVisibleList();
 }
 
 unsigned int M_ModMetadata_Revision(void)
@@ -42362,7 +42371,7 @@ static void M_DownloadMods_PollFetch(void)
 		M_DownloadMods_StartFetch(true);
 	}
 
-	if (added > 0)
+	if (added > 0 && m_state == m_downloadmods)
 	{
 		M_DownloadMods_RebuildVisibleList();
 		if (!M_DownloadMods_SelectId(selected_id))
