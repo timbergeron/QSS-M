@@ -38514,6 +38514,7 @@ typedef struct
 	char		description[96];
 	char		install_dir[MAX_QPATH];
 	char		url[DOWNLOAD_MODS_MAX_URL];
+	char		filename[MAX_QPATH]; /* required for official external ZIPs */
 	char		sha256[65];
 	qboolean	installed;
 	/* Split archives store ordered part URLs here (part_count > 0);
@@ -38688,6 +38689,7 @@ static void M_DownloadMods_Add(const downloadmoditem_t *item)
 }
 
 static qboolean M_DownloadMods_InstallDirNameOkay(const char *name);
+static qboolean M_DownloadMods_SHA256StringOkay(const char *sha);
 
 static void M_DownloadMods_SeedBuiltins(void)
 {
@@ -39324,6 +39326,52 @@ static qboolean M_DownloadMods_RepoAssetUrlAllowed(const char *url)
 	return false;
 }
 
+/* Slipseer serves these resource downloads directly, without a redirect.
+ * Restrict the scheme, host, and full route; do not accept extra query data. */
+static qboolean M_DownloadMods_SlipseerUrlAllowed(const char *url)
+{
+	static const char prefix[] = "https://www.slipseer.com/index.php?resources/";
+	const char *p;
+	const char *start;
+
+	if (!url || strncmp(url, prefix, sizeof(prefix) - 1))
+		return false;
+	p = start = url + sizeof(prefix) - 1;
+	while ((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '-')
+		p++;
+	if (p == start || *p != '.')
+		return false;
+	start = ++p;
+	while (*p >= '0' && *p <= '9')
+		p++;
+	return p > start && !strcmp(p, "/download");
+}
+
+static qboolean M_DownloadMods_SlipseerFilenameOkay(const char *name)
+{
+	const char *p;
+	size_t len;
+
+	if (!name || !*name || !M_DownloadMods_InstallDirNameOkay(name))
+		return false;
+	len = strlen(name);
+	if (len <= 4 || len >= MAX_QPATH || q_strcasecmp(name + len - 4, ".zip"))
+		return false;
+	for (p = name; *p; p++)
+		if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+			(*p >= '0' && *p <= '9') || *p == '-' || *p == '_' || *p == '.'))
+			return false;
+	return *name != '.';
+}
+
+static qboolean M_DownloadMods_SlipseerAssetAllowed(const char *url,
+	const char *filename, const char *sha256)
+{
+	return CL_DownloadRepoIsQ1Tools() && M_DownloadMods_SlipseerUrlAllowed(url) &&
+		M_DownloadMods_SlipseerFilenameOkay(filename) &&
+		sha256 && *sha256 && M_DownloadMods_SHA256StringOkay(sha256);
+}
+
 static void M_DownloadMods_FileNameFromUrl(const char *url, char *out, size_t outsize)
 {
 	const char *base, *end;
@@ -39528,6 +39576,10 @@ static qboolean M_DownloadMods_RunTransfer(const char *url, const char *temp_pat
 	if (max_bytes > 0)
 		curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, max_bytes);
 	M_Update_CurlOptions(curl);
+	/* An external resource may not redirect the engine to another host or
+	 * local/private HTTP service. GitHub's existing CDN redirects still work. */
+	if (M_DownloadMods_SlipseerUrlAllowed(url))
+		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
 
 	result = NET_CurlEasyPerform(curl);
 	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response_code);
@@ -41131,7 +41183,8 @@ static qboolean M_DownloadMods_StartInstall(downloadmoditem_t *item)
 		return true;
 	}
 
-	if (!M_DownloadMods_RepoAssetUrlAllowed(item->url))
+	if (!M_DownloadMods_RepoAssetUrlAllowed(item->url) &&
+		!M_DownloadMods_SlipseerAssetAllowed(item->url, item->filename, item->sha256))
 	{
 		M_DownloadMods_FinishInstall(false, "invalid download URL");
 		return false;
@@ -41151,7 +41204,10 @@ static qboolean M_DownloadMods_StartInstall(downloadmoditem_t *item)
 		return false;
 	}
 	q_strlcpy(part.sha256, item->sha256, sizeof(part.sha256));
-	M_DownloadMods_FileNameFromUrl(item->url, part.filename, sizeof(part.filename));
+	if (item->filename[0])
+		q_strlcpy(part.filename, item->filename, sizeof(part.filename));
+	else
+		M_DownloadMods_FileNameFromUrl(item->url, part.filename, sizeof(part.filename));
 	VEC_PUSH(downloadmodinstall.parts, part);
 	M_DownloadMods_SetWorkerPartIndex(0);
 
@@ -41759,7 +41815,7 @@ static qboolean M_DownloadMods_ParseManifestAsset(const jsonentry_t *entry,
 {
 	const jsonentry_t *asset;
 	const double *size;
-	const char *url;
+	const char *url, *filename;
 
 	if (bytes_out)
 		*bytes_out = 0.0;
@@ -41769,11 +41825,19 @@ static qboolean M_DownloadMods_ParseManifestAsset(const jsonentry_t *entry,
 		asset = entry;
 
 	url = M_DownloadMods_ManifestEntryUrl(asset);
-	if (!url || !M_DownloadMods_RepoAssetUrlAllowed(url))
+	if (!url)
 		return false;
 	if (!M_DownloadMods_CopyManifestSHA256(asset, out->sha256,
 		sizeof(out->sha256)))
 		return false;
+
+	if (!M_DownloadMods_RepoAssetUrlAllowed(url))
+	{
+		filename = JSON_FindString(asset, "filename");
+		if (!M_DownloadMods_SlipseerAssetAllowed(url, filename, out->sha256))
+			return false;
+		q_strlcpy(out->filename, filename, sizeof(out->filename));
+	}
 
 	out->type = DOWNLOADMOD_SINGLE_ZIP;
 	if (q_strlcpy(out->url, url, sizeof(out->url)) >= sizeof(out->url))
