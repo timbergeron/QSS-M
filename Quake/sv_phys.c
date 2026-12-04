@@ -1707,9 +1707,9 @@ void SV_WalkMove (edict_t *ent)
 	ent->v. velocity[2] = 0;
 	clip = SV_FlyMove (ent, qcvm->frametime, &steptrace);
 
-// check for stuckness, possibly due to the limited precision of floats
-// in the clipping hulls
-	if (clip)
+// Keep the vanilla unstick nudge in classic mode. In extended physics it can
+// push the player into a narrow gap at the E3M2 pillar.
+	if (clip && !pr_checkextension.value)
 	{
 		if ( fabs(oldorg[1] - ent->v.origin[1]) < 0.03125
 		&& fabs(oldorg[0] - ent->v.origin[0]) < 0.03125 )
