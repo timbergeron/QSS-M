@@ -66,6 +66,11 @@ typedef struct edict_s
 	qboolean	swimmonster_start_counted;
 	float		oldframe;
 	float		oldthinktime;
+	vec3_t		predthinkpos;		/* origin expected at the next think while riding a pusher (sv_smoothplatformlerps) */
+	vec3_t		predvelocity;		/* pusher velocity predthinkpos assumed; a change (stop, reverse) voids it */
+	vec3_t		predoffset;		/* origin relative to the pusher then; a carried rider keeps it, a moved one doesn't */
+	int			predpusher;		/* groundentity predthinkpos was made for */
+	double		lastthink;		/* think time that set predthinkpos, or 0 when it is not valid */
 
 	float		freetime;		/* sv.time when the object was freed */
 	entvars_t	v;			/* C exported fields from progs */

@@ -68,6 +68,7 @@ void ED_ClearEdict (edict_t *e)
 {
 	memset (&e->v, 0, qcvm->progs->entityfields * 4);
 	e->swimmonster_start_counted = false;
+	e->lastthink = 0;
 	e->free = false;
 	e->qcreadonly = false;
 	qcvm->pushcache_valid = false;	//a reused/new slot may now be a pusher candidate

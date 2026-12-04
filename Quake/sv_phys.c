@@ -222,6 +222,54 @@ in a frame.  Not used for pushmove objects, because they must be exact.
 Returns false if the entity removed itself.
 =============
 */
+/*
+=============
+SV_PredictPlatformThinkPos
+
+A 10 Hz monster standing on a moving pusher is carried every server frame,
+but clients interpolate its origin over the whole think interval and so
+lag behind the platform. Record where the pusher will have carried it by
+its next think, so the network code can send that as the lerp target.
+(sv_smoothplatformlerps, from vkQuake)
+=============
+*/
+static void SV_PredictPlatformThinkPos (edict_t *ent, float thinktime)
+{
+	edict_t	*pusher;
+	double	remaining, frametime, untilthink, time;
+	int		i;
+
+	ent->lastthink = 0;
+	if (qcvm != &sv.qcvm || ent->free || ent->v.movetype != MOVETYPE_STEP || !((int)ent->v.flags & FL_ONGROUND))
+		return;
+	if (!ent->v.groundentity || ent->v.nextthink <= 0 || ent->v.nextthink - thinktime >= 0.105f)
+		return;
+
+	// only a linear pusher carries its riders along its velocity
+	pusher = ED_LiveEdictFromOffset (ent->v.groundentity);
+	if (!pusher || pusher == ent || pusher->v.movetype != MOVETYPE_PUSH ||
+		pusher->v.avelocity[0] || pusher->v.avelocity[1] || pusher->v.avelocity[2] ||
+		(!pusher->v.velocity[0] && !pusher->v.velocity[1] && !pusher->v.velocity[2]))
+		return;
+
+	remaining = pusher->v.nextthink - pusher->v.ltime;
+	frametime = qcvm->frametime;
+	untilthink = ent->v.nextthink - qcvm->time;
+	if (remaining <= 0 || frametime <= 0 || untilthink < frametime)
+		return;
+
+	// whole server frames until the next think, capped by the pusher's remaining move
+	time = q_min (floor (untilthink / frametime) * frametime, remaining);
+	if (time <= 0)
+		return;
+	for (i = 0; i < 3; i++)
+		ent->predthinkpos[i] = ent->v.origin[i] + pusher->v.velocity[i] * time;
+	VectorCopy (pusher->v.velocity, ent->predvelocity);
+	VectorSubtract (ent->v.origin, pusher->v.origin, ent->predoffset);
+	ent->predpusher = ent->v.groundentity;
+	ent->lastthink = thinktime;
+}
+
 qboolean SV_RunThink (edict_t *ent)
 {
 	float	thinktime;
@@ -256,6 +304,8 @@ qboolean SV_RunThink (edict_t *ent)
 		if (pr_global_struct->total_monsters == old_total_monsters + 1.0f)
 			pr_global_struct->total_monsters = old_total_monsters;
 	}
+
+	SV_PredictPlatformThinkPos (ent, thinktime);
 
 	return !ent->free;
 }
@@ -1147,6 +1197,7 @@ static qboolean SV_PushMoveAngles (edict_t *pusher, vec3_t move, const vec3_t am
 		{
 			VectorCopy (p->origin, p->ent->v.origin);
 			VectorCopy (p->angles, p->ent->v.angles);
+			p->ent->lastthink = 0;	// sv_smoothplatformlerps: the ride didn't happen
 			SV_LinkEdict (p->ent, false);
 		}
 		SV_PushScratch_Release (pushed);
@@ -1322,6 +1373,7 @@ static qboolean SV_PushMoveLinear (edict_t *pusher, vec3_t move, float movetime)
 			for (i=0 ; i<num_moved ; i++)
 			{
 				VectorCopy (moved_from[i], moved_edict[i]->v.origin);
+				moved_edict[i]->lastthink = 0;	// sv_smoothplatformlerps: the ride didn't happen
 				SV_LinkEdict (moved_edict[i], false);
 			}
 			SV_PushScratch_Release (moved_edict); //johnfitz
@@ -2153,6 +2205,8 @@ void SV_Physics_Step (edict_t *ent)
 			if (hitsound && *sv_sound_land.string)
 				World_StartSound (ent, NULL, 0, sv_sound_land.string, 255, 1);
 		}
+		else
+			ent->lastthink = 0;	// really airborne, not just unflagged by a pusher: drop the platform prediction
 	}
 
 // regular thinking

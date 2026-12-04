@@ -110,6 +110,7 @@ static qboolean sv_reclaiming_names;	// woods #dupnames - recursion guard
 cvar_t	sv_defaultmap = {"sv_defaultmap","start", CVAR_ARCHIVE}; // woods #mapchangeprotect (R00k) 
 cvar_t	sv_mapcrc = {"sv_mapcrc", "0", CVAR_ARCHIVE|CVAR_SERVERINFO}; // woods #mapcrc
 cvar_t	sv_nopunchangle = {"sv_nopunchangle", "0"};
+cvar_t	sv_smoothplatformlerps = {"sv_smoothplatformlerps", "1", CVAR_NONE};	// send monsters riding pushers at their next-think position (vkQuake)
 // woods #observervis -- who gets what visibility (see SV_ClientFatPVS)
 cvar_t	sv_observer_vis = {"sv_observer_vis", "1"};	// honour QC .viewpvsflags (0 = every client gets player visibility)
 cvar_t	sv_external_vis_players = {"sv_external_vis_players", "2"};	// players use an external .vis: 0 never, 1 always, 2 except in deathmatch
@@ -1445,6 +1446,52 @@ static unsigned int SV_TranslateQEXEffects (unsigned int effects)
 }
 
 /*
+=============
+SV_NetOrigin
+
+The origin sent to clients: monsters riding a moving pusher go out at the
+position SV_RunThink predicted for their next think, so the client's step
+interpolation follows the platform instead of trailing it.
+=============
+*/
+static const float *SV_NetOrigin (client_t *client, edict_t *ent)
+{
+	extern cvar_t r_lerpmove;
+	edict_t *pusher;
+	vec3_t offset;
+	double elapsed;
+	int i;
+
+	if (!sv_smoothplatformlerps.value || qcvm != &sv.qcvm || !ent->lastthink ||
+		ent->v.movetype != MOVETYPE_STEP || ent->v.nextthink <= 0)
+		return ent->v.origin;
+	elapsed = qcvm->time - ent->lastthink;
+	if (elapsed < 0 || elapsed > 0.105)	// same window SV_PredictPlatformThinkPos accepts
+		return ent->v.origin;
+
+	// FL_ONGROUND can't be trusted here: a pusher that runs after the monster clears it
+	// every frame. Instead the monster must still stand on the same pusher, moving the
+	// same way it was when the prediction was made.
+	if (ent->v.groundentity != ent->predpusher || !(pusher = ED_LiveEdictFromOffset (ent->predpusher)) ||
+		pusher->v.movetype != MOVETYPE_PUSH || !VectorCompare (pusher->v.velocity, ent->predvelocity) ||
+		pusher->v.avelocity[0] || pusher->v.avelocity[1] || pusher->v.avelocity[2])
+		return ent->v.origin;
+
+	// the pusher carries a rider rigidly, so its offset only changes if something else moved
+	// it (setorigin, a walk or fall): the prediction no longer describes where it is going
+	VectorSubtract (ent->v.origin, pusher->v.origin, offset);
+	for (i = 0; i < 3; i++)
+		if (fabsf (offset[i] - ent->predoffset[i]) > 1.f)
+			return ent->v.origin;
+
+	// a client without movestep lerping would draw the monster ahead of the lift; only
+	// the local client's setting is known
+	if (!r_lerpmove.value && !isDedicated && SV_IsLocalClient (client))
+		return ent->v.origin;
+	return ent->predthinkpos;
+}
+
+/*
 SV_BuildEntityState
 copies edict state into a more compact entity_state_t with all the extension fields etc sorted out and neatened up for network precision.
 note: ignores viewmodelforclient and other client-specific stuff.
@@ -1453,7 +1500,7 @@ void SV_BuildEntityState(client_t *client, edict_t *ent, entity_state_t *state)
 {
 	eval_t			*val;
 	*state = nullentitystate;
-	VectorCopy(ent->v.origin, state->origin);
+	VectorCopy(client ? SV_NetOrigin(client, ent) : ent->v.origin, state->origin);
 	VectorCopy(ent->v.angles, state->angles);
 	state->modelindex = ent->v.modelindex;
 	// through int: a QC frame or skin of -1 is undefined as unsigned
@@ -2025,6 +2072,7 @@ void SV_Init (void)
 	Cvar_RegisterVariable (&sv_freezenonclients);
 	Cvar_RegisterVariable (&sv_gameplayfix_spawnbeforethinks);
 	Cvar_RegisterVariable (&sv_gameplayfix_sameframeedicts);
+	Cvar_RegisterVariable (&sv_smoothplatformlerps);
 	Cvar_RegisterVariable (&sv_fte_createareanode);
 	Cvar_RegisterVariable (&sv_gameplayfix_bouncedownslopes);
 	Cvar_RegisterVariable (&sv_gameplayfix_elevators);
@@ -3830,6 +3878,7 @@ void SV_WriteEntitiesToClient (client_t *client, sizebuf_t *msg)
 	byte	*pvs;
 	vec3_t	org;
 	float	miss;
+	const float	*netorigin;
 	edict_t	*ent;
 	eval_t	*val;
 	int maxsize = msg->maxsize;
@@ -3928,10 +3977,11 @@ void SV_WriteEntitiesToClient (client_t *client, sizebuf_t *msg)
 
 // send an update
 		bits = 0;
+		netorigin = SV_NetOrigin (client, ent);
 
 		for (i=0 ; i<3 ; i++)
 		{
-			miss = ent->v.origin[i] - ent->baseline.origin[i];
+			miss = netorigin[i] - ent->baseline.origin[i];
 			if ( miss < -0.1 || miss > 0.1 )
 				bits |= U_ORIGIN1<<i;
 		}
@@ -4047,15 +4097,15 @@ void SV_WriteEntitiesToClient (client_t *client, sizebuf_t *msg)
 		if (bits & U_EFFECTS)
 			MSG_WriteByte (msg, effects);
 		if (bits & U_ORIGIN1)
-			MSG_WriteCoord (msg, ent->v.origin[0], sv.protocolflags);
+			MSG_WriteCoord (msg, netorigin[0], sv.protocolflags);
 		if (bits & U_ANGLE1)
 			MSG_WriteAngle(msg, ent->v.angles[0], sv.protocolflags);
 		if (bits & U_ORIGIN2)
-			MSG_WriteCoord (msg, ent->v.origin[1], sv.protocolflags);
+			MSG_WriteCoord (msg, netorigin[1], sv.protocolflags);
 		if (bits & U_ANGLE2)
 			MSG_WriteAngle(msg, ent->v.angles[1], sv.protocolflags);
 		if (bits & U_ORIGIN3)
-			MSG_WriteCoord (msg, ent->v.origin[2], sv.protocolflags);
+			MSG_WriteCoord (msg, netorigin[2], sv.protocolflags);
 		if (bits & U_ANGLE3)
 			MSG_WriteAngle(msg, ent->v.angles[2], sv.protocolflags);
 
