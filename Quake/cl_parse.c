@@ -5574,6 +5574,7 @@ void CL_ParseServerMessage (void)
 
 		case svc_serverinfo:
 			CL_ParseServerInfo ();
+			saw_setangle = false;
 			vid.recalc_refdef = true;	// leave intermission full screen
 			break;
 

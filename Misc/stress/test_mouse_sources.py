@@ -43,6 +43,8 @@ enum { OFS_PARM0, OFS_PARM1, OFS_PARM2, OFS_PARM3, OFS_RETURN };
 enum { CSIE_MOUSEABS = 1, CSIE_MOUSEDELTA = 2 };
 typedef struct {
     qboolean cursorforced;
+    void *progs;
+    float mousedelta[2];
     struct { int Menu_InputEvent, CSQC_InputEvent; } extfuncs;
 } qcvm_t;
 struct {
@@ -119,6 +121,7 @@ qboolean Pong_Enabled(void) { return false; }
 void Pong_MouseMove(int x, int y) { (void)x; (void)y; }
 void SDL_GetMouseState(float *x, float *y) { *x = 0; *y = 0; }
 void V_StopPitchDrift(void) {}
+qboolean CL_InCutscene(void) { return false; }
 qboolean Wheel_IsOpen(void) { return wheel_open; }
 void Wheel_UpdateMouse(float x, float y) { wheel_dx += x; wheel_dy += y; }
 void HID_MouseGetMovement(int *x, int *y) {

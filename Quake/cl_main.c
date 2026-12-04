@@ -2425,11 +2425,48 @@ static qboolean CL_SmoothcamCubic (vec3_t out, float frac)
 	return true;
 }
 
+static void CL_InterpolateViewAngles (float frac)
+{
+	int axis;
+
+	// Lerp live server angles only when they belong to the latest snapshot.
+	if (!cls.demoplayback && (cl.last_angle_time <= host_time ||
+		cl.last_setangle_mtime != cl.mtime[0] || (in_attack.state & 3)))
+	{
+		VectorCopy (cl.viewangles, cl.lerpangles);
+		return;
+	}
+
+	for (axis = 0; axis < 3; ++axis)
+	{
+		float delta = cl.mviewangles[0][axis] - cl.mviewangles[1][axis];
+		if (delta > 180)
+			delta -= 360;
+		else if (delta < -180)
+			delta += 360;
+		cl.lerpangles[axis] = cl.mviewangles[1][axis] + frac * delta;
+	}
+	if (cls.demoplayback)
+		return;
+	if (cl_smoothcam_cubic.value)
+		CL_SmoothcamCubic (cl.lerpangles, frac);
+
+	// Alkaline keeps the weapon visible and sends setangle while straightening
+	// the view after an instant teleport. Interpolate its roll while drawing
+	// the current local aim, so interpolation doesn't pull that aim backward.
+	if (!cl.eyecam && cl.observer[0] != 'y' &&
+		(cl.mviewangles[0][ROLL] || cl.mviewangles[1][ROLL]) && CL_ViewWeaponModel ())
+	{
+		cl.lerpangles[PITCH] = cl.viewangles[PITCH];
+		cl.lerpangles[YAW] = cl.viewangles[YAW];
+	}
+}
+
 void CL_RelinkEntities (void)
 {
 	entity_t	*ent;
-	int			i, j, active_idx;
-	float		frac, d;
+	int			i, active_idx;
+	float		frac;
 	float		bobjrotate;
 	vec3_t		oldorg;
 	dlight_t	*dl;
@@ -2463,34 +2500,7 @@ void CL_RelinkEntities (void)
 
 	SCR_UpdateZoom(); // woods #zoom (ironwail)
 
-	// woods JPG - check for last_angle_time for smooth chasecam!  #smoothcam
-	// Only lerp when the newest snapshot actually carried an svc_setangle, otherwise
-	// we'd replay the old angle segment against a freshly restarted entity fraction.
-	if (cls.demoplayback ||
-		(cl.last_angle_time > host_time &&
-		 cl.last_setangle_mtime == cl.mtime[0] &&
-		 !(in_attack.state & 3)))
-	{
-	// interpolate the angles
-		for (j=0 ; j<3 ; j++)
-		{
-			d = cl.mviewangles[0][j] - cl.mviewangles[1][j];
-			if (d > 180)
-				d -= 360;
-			else if (d < -180)
-				d += 360;
-			// JPG - I can't set cl.viewangles anymore since that messes up the demorecording.  So instead, #smoothcam
-			// I'll set lerpangles (new variable), and view.c will use that instead.
-			cl.lerpangles[j] = cl.mviewangles[1][j] + frac*d; // #smoothcam
-		}
-
-		// woods #smoothcam -- upgrade to cubic interpolation when we have a
-		// healthy, aligned sample history (falls back to the linear result above)
-		if (!cls.demoplayback && cl_smoothcam_cubic.value)
-			CL_SmoothcamCubic (cl.lerpangles, frac);
-	}
-	else
-		VectorCopy(cl.viewangles, cl.lerpangles);
+	CL_InterpolateViewAngles (frac);
 
 	bobjrotate = anglemod(100*cl.time);
 

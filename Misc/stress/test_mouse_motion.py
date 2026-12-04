@@ -39,6 +39,8 @@ enum { OFS_PARM0, OFS_PARM1, OFS_PARM2, OFS_PARM3, OFS_RETURN };
 enum { CSIE_MOUSEDELTA = 2, CSIE_MOUSEABS = 3 };
 typedef struct {
     qboolean cursorforced;
+    void *progs;
+    float mousedelta[2];
     struct { int Menu_InputEvent, CSQC_InputEvent; } extfuncs;
 } qcvm_t;
 struct {
@@ -58,6 +60,7 @@ struct { float value; } sensitivity, scr_fov, scr_menuscale, scr_sbarscale,
     m_side, m_yaw, m_pitch, m_forward, lookstrafe, cl_maxpitch, cl_minpitch;
 struct { int state; } in_strafe, in_mlook;
 qboolean windowhasfocus, hid_mouse_active, noclip_anglehack, consume, no_mouse;
+qboolean camera_locked;
 struct { float value; } in_disablemacosxmouseaccel;
 int glwidth = 640, glheight = 480, qc_calls, pong_x, pong_y, hid_dx_pending, hid_dy_pending;
 float globals[5], vectors[5][3];
@@ -79,6 +82,7 @@ qboolean Pong_Enabled(void) { return false; }
 void Pong_MouseMove(int x, int y) { pong_x = x; pong_y = y; }
 void SDL_GetMouseState(float *x, float *y) { *x = 0; *y = 0; }
 void V_StopPitchDrift(void) {}
+qboolean CL_InCutscene(void) { return camera_locked; }
 qboolean Wheel_IsOpen(void) { return false; }
 void Wheel_UpdateMouse(float x, float y) { (void)x; (void)y; }
 void HID_MouseGetMovement(int *x, int *y) {
@@ -110,6 +114,7 @@ static void reset(void) {
     cls.state = ca_connected; cls.signon = SIGNONS;
     key_dest = key_game; windowhasfocus = true;
     hid_mouse_active = consume = no_mouse = false;
+    camera_locked = false;
     in_disablemacosxmouseaccel.value = 2;
     sdl_shadow_dx = sdl_shadow_dy = 0;
     total_dx = total_dy = 0; qc_calls = pong_x = pong_y = 0;
@@ -144,6 +149,15 @@ int main(void) {
     float yaw = cl.viewangles[YAW];
     move();
     assert(cl.viewangles[YAW] == yaw);
+
+    /* Cutscene motion is drained before the next frame can use it. */
+    reset(); camera_locked = true;
+    IN_MouseMotion(9, 2, 50, 60); move();
+    assert(cl.viewangles[YAW] == 0 && cl.viewangles[PITCH] == 0);
+    camera_locked = false; move();
+    assert(cl.viewangles[YAW] == 0 && cl.viewangles[PITCH] == 0);
+    IN_MouseMotion(2, 1, 50, 60); move();
+    assert(cl.viewangles[YAW] == -2 && cl.viewangles[PITCH] == 1);
 
     /* Unfocused motion still tracks the cursor but never turns the view. */
     reset(); windowhasfocus = false;

@@ -3977,6 +3977,11 @@ void IN_JoyMove (usercmd_t *cmd)
 		IN_ResetFlickState ();
 		return;
 	}
+	if (CL_InCutscene ())
+	{
+		IN_ResetFlickState ();
+		return;
+	}
 
 	if (joy_flick.value && gyro_present && gyro_enable.value)
 	{
@@ -4088,6 +4093,11 @@ void IN_GyroMove(usercmd_t *cmd)
 		return;
 	if (Wheel_IsOpen ())
 		return;
+	if (CL_InCutscene ())
+	{
+		gyro_center_amount = 0.f;
+		return;
+	}
 	scale = (180.f / M_PI) * host_frametime * IN_FovScale() * cl.csqc_sensitivity;
 	switch ((int)gyro_mode.value)
 	{
@@ -4213,6 +4223,8 @@ void IN_MouseMove(usercmd_t *cmd)
 		Wheel_UpdateMouse (raw_dx, raw_dy);
 		return;
 	}
+	if (CL_InCutscene ())
+		return;
 
 	if ( (in_strafe.state & 1) || (lookstrafe.value && (in_mlook.state & 1) ))
 		cl.accummoves[1] += m_side.value * dmx;

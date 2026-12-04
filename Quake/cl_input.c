@@ -383,6 +383,17 @@ static qboolean CL_FastNoclipActive(void) // woods #fastnoclip
 	return CL_LocalFastNoclipEnabled();
 }
 
+qboolean CL_InCutscene (void)
+{
+	// Scripted cameras hide the weapon and set the angle on each snapshot.
+	// Use the server's weapon model, independent of viewmodel drawing.
+	// Some mods clear the weapon model during invisibility, which is not a
+	// camera. Spectators follow server angles and never take the lock.
+	return cls.state == ca_connected && !cls.demoplayback && !cl.eyecam && cl.observer[0] != 'y' &&
+		cl.setangle_hist_count > 0 && cl.last_setangle_mtime == cl.mtime[0] &&
+		!(cl.items & IT_INVISIBILITY) && !CL_ViewWeaponModel ();
+}
+
 /*
 ================
 CL_AdjustAngles
@@ -395,6 +406,11 @@ void CL_AdjustAngles (void)
 	float	speed;
 	float	up, down;
 	float	maxroll;
+	vec3_t	angles;
+
+	// Consume look keys even while the server owns the camera. Keep their
+	// transient presses from carrying over when the player regains control.
+	VectorCopy (cl.viewangles, angles);
 
 	if ((in_speed.state & 1) ^ (cl_alwaysrun.value != 0.0))
 		speed = host_frametime * cl_anglespeedkey.value;
@@ -403,22 +419,26 @@ void CL_AdjustAngles (void)
 
 	if (!(in_strafe.state & 1))
 	{
-		cl.viewangles[YAW] -= speed*cl_yawspeed.value*CL_KeyState (&in_right, true);
-		cl.viewangles[YAW] += speed*cl_yawspeed.value*CL_KeyState (&in_left, true);
-		cl.viewangles[YAW] = anglemod(cl.viewangles[YAW]);
+		angles[YAW] -= speed*cl_yawspeed.value*CL_KeyState (&in_right, true);
+		angles[YAW] += speed*cl_yawspeed.value*CL_KeyState (&in_left, true);
+		angles[YAW] = anglemod(angles[YAW]);
 	}
 	if (in_klook.state & 1)
 	{
 		V_StopPitchDrift ();
-		cl.viewangles[PITCH] -= speed*cl_pitchspeed.value * CL_KeyState (&in_forward, true);
-		cl.viewangles[PITCH] += speed*cl_pitchspeed.value * CL_KeyState (&in_back, true);
+		angles[PITCH] -= speed*cl_pitchspeed.value * CL_KeyState (&in_forward, true);
+		angles[PITCH] += speed*cl_pitchspeed.value * CL_KeyState (&in_back, true);
 	}
 
 	up = CL_KeyState (&in_lookup, true);
 	down = CL_KeyState(&in_lookdown, true);
 
-	cl.viewangles[PITCH] -= speed*cl_pitchspeed.value * up;
-	cl.viewangles[PITCH] += speed*cl_pitchspeed.value * down;
+	if (CL_InCutscene ())
+		return;
+
+	angles[PITCH] -= speed*cl_pitchspeed.value * up;
+	angles[PITCH] += speed*cl_pitchspeed.value * down;
+	VectorCopy (angles, cl.viewangles);
 
 	if (up || down)
 		V_StopPitchDrift ();
