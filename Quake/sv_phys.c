@@ -1236,13 +1236,16 @@ static qboolean SV_PushMoveLinear (edict_t *pusher, vec3_t move, float movetime)
 		else
 			riding = true;
 
-	// remove the onground flag for non-players
-		if (check->v.movetype != MOVETYPE_WALK)
-			if (!pr_checkextension.value || check->v.groundentity != pusher_prog) //unless they're already riding us (prevents grenade sound spam)
-			{
-				check->v.flags = (int)check->v.flags & ~FL_ONGROUND;
-				SV_PushCache_RefreshEdict (check);
-			}
+		// Let items fall when a pusher disappears (e.g. the shotgun in Gibtropolis).
+		// Keep settled grenades grounded so the pusher doesn't retrigger their bounce sound.
+		if (check->v.movetype != MOVETYPE_WALK &&
+			!(riding && pr_checkextension.value &&
+			  (check->v.movetype == MOVETYPE_BOUNCE ||
+			   (check->v.movetype == MOVETYPE_EXT_BOUNCEMISSILE && qcvm->brokenbouncemissile))))
+		{
+			check->v.flags = (int)check->v.flags & ~FL_ONGROUND;
+			SV_PushCache_RefreshEdict (check);
+		}
 
 		VectorCopy (check->v.origin, entorig);
 		VectorCopy (check->v.origin, moved_from[num_moved]);
