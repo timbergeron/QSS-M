@@ -693,6 +693,7 @@ static void CL_EntitiesDeltaed(void)
 			VectorCopy (ent->msg_angles[0], ent->msg_angles[1]);
 			VectorCopy (ent->msg_angles[0], ent->angles);
 			ent->forcelink = true;
+			ent->snapped = true;
 		}
 	}
 }
@@ -1997,6 +1998,7 @@ static void CL_ParseUpdate (unsigned int bits)
 		VectorCopy (ent->msg_angles[0], ent->msg_angles[1]);
 		VectorCopy (ent->msg_angles[0], ent->angles);
 		ent->forcelink = true;
+		ent->snapped = true;
 	}
 }
 

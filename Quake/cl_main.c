@@ -1694,22 +1694,52 @@ static qboolean CL_AttachEntity(entity_t *ent, float frac)
 
 /*
 ===============
+CL_ResetTrail - woods (ironwail) #pemission
+===============
+*/
+static void CL_ResetTrail(entity_t* ent)
+{
+	ent->traildelay = 1.f / 72.f;
+	VectorCopy(ent->origin, ent->trailorg);
+}
+
+/*
+===============
+CL_EntitySnappedOrStepJumped
+
+True when the entity's origin jumps this frame rather than moving: the parser
+snapped it, or a movestep update (forcelink, so never teleport-checked by
+CL_LerpEntity) moved it farther than a lerp would cover.
+===============
+*/
+static qboolean CL_EntitySnappedOrStepJumped(const entity_t* ent)
+{
+	int j;
+
+	if (ent->snapped)
+		return true;
+	if (!ent->forcelink || !(ent->lerpflags & LERP_MOVESTEP))
+		return false;
+	for (j = 0; j < 3; j++)
+		if (fabsf(ent->msg_origins[0][j] - ent->msg_origins[1][j]) > 100)	// same threshold as CL_LerpEntity
+			return true;
+	return false;
+}
+
+/*
+===============
 CL_RocketTrail - woods (ironwail) #pemission
 Rate-limiting wrapper over R_RocketTrail
 ===============
 */
-static void CL_RocketTrail(entity_t* ent, int type)
+static qboolean CL_RocketTrail(entity_t* ent, int type)
 {
-	if (!(ent->lerpflags & LERP_RESETMOVE) && !ent->forcelink)
-	{
-		ent->traildelay -= cl.time - cl.oldtime;
-		if (ent->traildelay > 0.f)
-			return;
-		R_RocketTrail(ent->trailorg, ent->origin, type);
-	}
-
-	ent->traildelay = 1.f / 72.f;
-	VectorCopy(ent->origin, ent->trailorg);
+	ent->traildelay -= cl.time - cl.oldtime;
+	if (ent->traildelay > 0.f)
+		return true;
+	R_RocketTrail(ent->trailorg, ent->origin, type);
+	CL_ResetTrail(ent);
+	return true;
 }
 
 
@@ -2475,6 +2505,7 @@ void CL_RelinkEntities (void)
 	float		frametime;
 	int			modelflags;
 	qboolean	hidden_viewentity;
+	qboolean	jumped, classic_trail;
 	qmodel_t	*model; // woods #r2g
 
 // determine partial update time
@@ -2572,11 +2603,21 @@ void CL_RelinkEntities (void)
 
 		{
 			qboolean predicted = false;
+			// a jump this frame: a new, reappearing or rewound entity (snapped), or a teleport.
+			// Not forcelink alone: movestep entities get it on every update, and CL_LerpEntity
+			// then skips its teleport check, so test their update delta here. LERP_RESETMOVE
+			// can't serve either: only alias drawing clears it, so it lingers.
+			jumped = CL_EntitySnappedOrStepJumped (ent);
 			if (CL_LerpEntity(ent, ent->origin, ent->angles, frac, &predicted))
+			{
 				ent->lerpflags |= LERP_RESETMOVE;
+				if (!predicted)
+					jumped = true;
+			}
 			if (i == cl.viewentity)
 				PMCL_SetLegacyGlobals(ent, predicted);
 		}
+		classic_trail = false;
 
 		if (ent->netstate.tagentity)
 		if (!CL_AttachEntity(ent, frac))
@@ -2591,8 +2632,17 @@ void CL_RelinkEntities (void)
 		{
 			PScript_DelinkTrailstate(&ent->trailstate);
 			PScript_DelinkTrailstate(&ent->emitstate);
-			ent->forcelink = false;
+			CL_ResetTrail(ent);
+			ent->forcelink = ent->snapped = false;
 			continue;
+		}
+
+		// scripted trails and effects run from oldorg: don't streak them across a jump,
+		// and drop the trail state so a beam trail doesn't reconnect to its old endpoint
+		if (jumped)
+		{
+			VectorCopy (ent->origin, oldorg);
+			PScript_DelinkTrailstate(&ent->trailstate);
 		}
 
 // rotate binary objects locally
@@ -2602,6 +2652,11 @@ void CL_RelinkEntities (void)
 			if (cl_bobbing.value) // woods (joequake #weaponbob)
 				ent->origin[2] += sin(bobjrotate / 90 * M_PI) * 5 + 5;
 		}
+
+		// classic trails restart wherever the entity jumped to (after the bob offset, so the
+		// next segment starts on the drawn origin). from ironwail ff8a8f4
+		if (jumped)
+			CL_ResetTrail(ent);
 
 		if (ent->effects & EF_BRIGHTFIELD) // woods add ef_brightfield support
 			if (PScript_RunParticleEffectTypeString(oldorg, NULL, frametime, "EF_BRIGHTFIELD") && !CL_DemoSeekActive())
@@ -2733,27 +2788,27 @@ void CL_RelinkEntities (void)
 			if (modelflags & EF_GIB)
 		{
 			if (PScript_EntParticleTrail(oldorg, ent, "TR_BLOOD"))
-				CL_RocketTrail(ent, 2); // woods(ironwail) #pemission
+				classic_trail = CL_RocketTrail(ent, 2); // woods(ironwail) #pemission
 		}
 		else if (modelflags & EF_ZOMGIB)
 		{
 			if (PScript_EntParticleTrail(oldorg, ent, "TR_SLIGHTBLOOD"))
-				CL_RocketTrail(ent, 4); // woods(ironwail) #pemission
+				classic_trail = CL_RocketTrail(ent, 4); // woods(ironwail) #pemission
 		}
 		else if (modelflags & EF_TRACER)
 		{
 			if (PScript_EntParticleTrail(oldorg, ent, "TR_WIZSPIKE"))
-				CL_RocketTrail(ent, 3); // woods(ironwail) #pemission
+				classic_trail = CL_RocketTrail(ent, 3); // woods(ironwail) #pemission
 		}
 		else if (modelflags & EF_TRACER2)
 		{
 			if (PScript_EntParticleTrail(oldorg, ent, "TR_KNIGHTSPIKE"))
-				CL_RocketTrail(ent, 5); // woods(ironwail) #pemission
+				classic_trail = CL_RocketTrail(ent, 5); // woods(ironwail) #pemission
 		}
 		else if (modelflags & EF_ROCKET)
 		{
 			if (PScript_EntParticleTrail(oldorg, ent, "TR_ROCKET"))
-				CL_RocketTrail(ent, 0); // woods(ironwail) #pemission
+				classic_trail = CL_RocketTrail(ent, 0); // woods(ironwail) #pemission
 			if (r_rocketlight.value) // woods eliminate rocket light #rocketlight
 			{
 				dl = CL_AllocDlight (i);
@@ -2765,15 +2820,21 @@ void CL_RelinkEntities (void)
 		else if (modelflags & EF_GRENADE)
 		{
 			if (PScript_EntParticleTrail(oldorg, ent, "TR_GRENADE"))
-				CL_RocketTrail(ent, 1); // woods(ironwail) #pemission
+				classic_trail = CL_RocketTrail(ent, 1); // woods(ironwail) #pemission
 		}
 		else if (modelflags & EF_TRACER3)
 		{
 			if (PScript_EntParticleTrail(oldorg, ent, "TR_VORESPIKE"))
-				CL_RocketTrail(ent, 6); // woods(ironwail) #pemission
+				classic_trail = CL_RocketTrail(ent, 6); // woods(ironwail) #pemission
 		}
 
-		ent->forcelink = false;
+		// keep the trail start current while no classic trail runs, so an entity that walks
+		// somewhere and then switches to a trail model (a gibbed head) doesn't streak from
+		// where it last trailed or spawned
+		if (!classic_trail)
+			CL_ResetTrail(ent);
+
+		ent->forcelink = ent->snapped = false;
 
 #ifdef PSET_SCRIPT
 		if (ent->netstate.emiteffectnum > 0)

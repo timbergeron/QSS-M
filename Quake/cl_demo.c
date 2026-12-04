@@ -274,6 +274,7 @@ static void CL_DemoRewindApplyEntity(const demoentitystate_t *src, entity_t *ent
 	ent->skinnum = src->skinnum;
 	ent->lerpflags = src->lerpflags;
 	ent->forcelink = src->forcelink;
+	ent->snapped = true;	// a rewind relocates everything
 	ent->alpha = ent->netstate.alpha;
 	ent->eflags = ent->netstate.eflags;
 

@@ -100,6 +100,7 @@ typedef struct aliaslight_cache_s
 typedef struct entity_s
 {
 	qboolean				forcelink;		// model changed
+	qboolean				snapped;		// placed with no lerp from its previous spot (new, reappeared, rewound); cleared by CL_RelinkEntities
 
 	int						update_type;
 	int						csqc_scene_key; // addentity identity for removeentity
