@@ -4352,6 +4352,36 @@ static void R_DrawItemTimers (void)
 }
 #endif
 
+static qboolean R_SelectRogueAliasModels (void)
+{
+	qboolean changed = false;
+	int i;
+
+	for (i = 0; i < cl_numvisedicts; ++i)
+	{
+		entity_t *ent = cl_visedicts[i];
+		qmodel_t *model = ent->model;
+		qmodel_t *replacement;
+		if (!model || model->rogue_original || model->type != mod_alias || model->needload)
+			continue;
+		replacement = Mod_RogueMD5ForSkin (model, ent->skinnum);
+		if (!!replacement != !!(ent->lerpflags & LERP_ROGUE_MD5))
+		{
+			// The previous pose and lighting sample came from a different mesh.
+			ent->lerpflags ^= LERP_ROGUE_MD5;
+			ent->lerpflags |= LERP_RESETANIM;
+			ent->aliaslightcache.valid = false;
+			ent->shadow_state = 0;
+		}
+		if (replacement)
+		{
+			ent->model = replacement;
+			changed = true;
+		}
+	}
+	return changed;
+}
+
 /*
 ================
 R_RenderScene
@@ -4359,11 +4389,15 @@ R_RenderScene
 */
 void R_RenderScene (void)
 {
+	qboolean rogue_models;
 	currententity = &r_worldentity;
 	R_SetupScene (); //johnfitz -- this does everything that should be done once per call to RenderScene
 	if (!r_teleport_view && !skyroom_drawing)
 		R_TeleportPrepare ();
 
+	// Use one mesh for all passes of this view, including shadows and outlines.
+	// Restore the precached model before returning to client or QuakeC code.
+	rogue_models = rogue && R_SelectRogueAliasModels ();
 	Fog_EnableGFog (); //johnfitz
 
 	if (r_refdef.drawworld)
@@ -4444,7 +4478,7 @@ void R_RenderScene (void)
 	Fog_DisableGFog (); //johnfitz
 
 	if (r_teleport_view)
-		return;
+		goto restore_models;
 
 	if (gl_laserpoint.value)
 		LaserSight (); // woods #laser
@@ -4460,6 +4494,18 @@ void R_RenderScene (void)
 
 	TP_DrawLocsWithWirePoints(); // woods #locext
 	LOC_ShowLocs(); // woods #locext
+
+restore_models:
+	if (rogue_models)
+	{
+		int i;
+		for (i = 0; i < cl_numvisedicts; ++i)
+		{
+			entity_t *ent = cl_visedicts[i];
+			if (ent->model && ent->model->rogue_original)
+				ent->model = ent->model->rogue_original;
+		}
+	}
 }
 
 static GLuint r_warpscale_texture, r_warpscale_fbo;

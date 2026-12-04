@@ -35,7 +35,7 @@ static void Mod_LoadSpriteModel (qmodel_t *mod, void *buffer);
 static void Mod_LoadBrushModel (qmodel_t *mod, void *buffer);
 static void Mod_LoadAliasModel (qmodel_t *mod, void *buffer, int pvtype);
 qboolean Mod_LoadMD3Model (qmodel_t *mod, void *buffer, size_t file_size);
-void Mod_LoadMD5MeshModel (qmodel_t *mod, void *buffer);
+void Mod_LoadMD5MeshModel (qmodel_t *mod, const void *buffer);
 void Mod_LoadIQMModel (qmodel_t *mod, const void *buffer);
 static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash);
 static void Q1BSPX_Reset (void);
@@ -546,6 +546,13 @@ void Mod_ResetAll (void)
 
 	for (i=0 , mod=mod_known ; i<mod_numknown ; i++, mod++)
 	{
+		if (mod->rogue_md5)
+		{
+			if (mod->rogue_md5->cache.data)
+				Cache_Free (&mod->rogue_md5->cache);
+			TexMgr_FreeTexturesForOwner (mod->rogue_md5);
+			Z_Free (mod->rogue_md5);
+		}
 		TexMgr_FreeTexturesForOwner (mod); //includes any Mod_ClearAll() kept for a later load
 		if (!mod->needload) //otherwise Mod_ClearAll() did the rest already
 		{
@@ -651,11 +658,18 @@ unsigned int mod_load_calls;
 
 static qboolean mod_quiet_miss;	// set by Mod_TryForName while retrying a known miss
 
+static qboolean Mod_IsMD5Mesh (const byte *buf, qofs_t len)
+{
+	return len >= 4 && !memcmp (buf, "MD5V", 4);
+}
+
 static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 {
 	byte	*buf;
+	byte	*rogue_md5 = NULL;
 	int	mod_type;
 	qofs_t model_filelen = 0;
+	size_t rogue_md5_len = 0;
 	double	t_start, t_read, t_done;
 	qboolean profile;
 
@@ -681,12 +695,24 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 //
 	if (*mod->name == '*')
 		buf = NULL;
+	else if (mod->rogue_original)
+	{
+		COM_StripExtension (mod->name, diskname, sizeof(diskname));
+		COM_AddExtension (diskname, ".md5mesh", sizeof(diskname));
+		buf = COM_LoadMallocFile (diskname, &mod->path_id);
+		if (buf && (!Mod_IsMD5Mesh (buf, com_filesize) || !com_last_searchpath->gamedir ||
+			q_strcasecmp (com_last_searchpath->gamedir, GAMENAME)))
+		{
+			free (buf);
+			buf = NULL;
+		}
+		model_filelen = com_filesize;
+	}
 	else
 	{
 		const char *exts = r_replacemodels.string;
 		char *e;
 		char newname[MAX_QPATH];
-		unsigned int origpathid;
 		buf = NULL;
 		q_strlcpy(newname, mod->name, sizeof(newname));
 		e = (char*)COM_FileGetExtension(newname);
@@ -696,15 +722,33 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 			buf = COM_LoadMallocFile (newname, & mod->path_id);
 			if (buf)
 			{
+				const searchpath_t *replacement = com_last_searchpath;
+				const searchpath_t *original;
 				model_filelen = com_filesize;
-				if (COM_FileExists(mod->name, &origpathid))
-					if (origpathid > mod->path_id)
+				original = COM_FileSearchPath (mod->name);
+				if (original && original->path_id > mod->path_id)
+				{
+					// Rogue reuses base-game models with extra skins. Keep the MDL
+					// and allow the id1 MD5 when it has the requested skin.
+					if (!rogue_md5 && rogue && !isDedicated && original->gamedir && replacement->gamedir &&
+						!q_strcasecmp (original->gamedir, "rogue") &&
+						!q_strcasecmp (replacement->gamedir, GAMENAME) &&
+						!q_strcasecmp (COM_FileGetExtension (mod->name), "mdl") &&
+						!q_strcasecmp (e, "md5mesh") && Mod_IsMD5Mesh (buf, model_filelen))
 					{
-						Con_DPrintf("Ignoring %s from lower priority path\n", newname);
-						free (buf);
-						buf = NULL;
-						continue;
+						rogue_md5 = buf;
+						rogue_md5_len = (size_t)model_filelen;
 					}
+					else
+					{
+						Con_DPrintf ("Ignoring %s from lower priority path\n", newname);
+						free (buf);
+					}
+					buf = NULL;
+					continue;
+				}
+				free (rogue_md5);
+				rogue_md5 = NULL;
 				memcpy(diskname, newname, sizeof(newname));
 				break;
 			}
@@ -717,8 +761,10 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 				model_filelen = com_filesize;
 		}
 	}
+	mod->rogue_md5_enabled = false;
 	if (!buf)
 	{
+		free (rogue_md5);
 		if (crash)
 			Host_Error ("Mod_LoadModel: %s not found", mod->name); //johnfitz -- was "Mod_NumForName"
 		else if (mod->name[0] == '*' && (mod->name[1] < '0' || mod->name[1] > '9'))
@@ -738,7 +784,10 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 	}
 	com_filesize = model_filelen;
 	t_read = profile ? Sys_DoubleTime () : 0;
-	FMod_CheckModel (mod->name, buf, (model_filelen > 0) ? (size_t)model_filelen : 0);
+	mod_type = model_filelen >= 4 ? (buf[0] | (buf[1] << 8) | (buf[2] << 16) | (buf[3] << 24)) : 0;
+	if (!mod->rogue_original)
+		FMod_CheckModelPair (mod->name, buf, (size_t)model_filelen,
+			mod_type == IDPOLYHEADER ? rogue_md5 : NULL, rogue_md5_len);
 
 //
 // allocate a new model
@@ -759,6 +808,7 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 	{
 		Con_Warning("%s is too small to be a model\n", mod->name);
 		free (buf);
+		free (rogue_md5);
 		Q1BSPX_Reset();
 		mod->type = mod_ext_invalid;
 		mod->flags = 0;
@@ -766,11 +816,11 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 		return mod;
 	}
 
-	mod_type = (buf[0] | (buf[1] << 8) | (buf[2] << 16) | (buf[3] << 24));
 	switch (mod_type)
 	{
 	case IDPOLYHEADER:
 		Mod_LoadAliasModel (mod, buf, PV_QUAKE1);
+		mod->rogue_md5_enabled = rogue_md5 && mod->type == mod_alias;
 		break;
 	case (('M'<<0)+('D'<<8)+('1'<<16)+('6'<<24)):	//QF 16bit variation
 		Mod_LoadAliasModel (mod, buf, PV_QUAKEFORGE);
@@ -829,6 +879,7 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 	 * recording the mode of this load. Alias and sprite loaders use it too. */
 	mod->retain_signature = Mod_RetainSignature ();
 	free (buf);
+	free (rogue_md5);
 	Q1BSPX_Reset ();
 	free (mod_bsp_realigned); // woods #bsprealign
 	mod_bsp_realigned = NULL;
@@ -854,6 +905,40 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 	}
 
 	return mod;
+}
+
+qmodel_t *Mod_RogueMD5ForSkin (qmodel_t *mod, int skin)
+{
+	qmodel_t *replacement;
+	aliashdr_t *hdr, *surface;
+
+	if (!mod->rogue_md5_enabled || skin < 0)
+		return NULL;
+	if (!mod->rogue_md5)
+	{
+		mod->rogue_md5 = Z_Malloc (sizeof(*replacement));
+		q_strlcpy (mod->rogue_md5->name, mod->name, sizeof(mod->name));
+		mod->rogue_md5->rogue_original = mod;
+		mod->rogue_md5->needload = true;
+	}
+	replacement = mod->rogue_md5;
+	if (!(hdr = Cache_Check (&replacement->cache)))
+	{
+		Mod_LoadModel (replacement, false);
+		hdr = replacement->cache.data;
+		if (!hdr)
+			return NULL;
+	}
+	for (surface = hdr; ; surface = (aliashdr_t *)((byte *)surface + surface->nextsurface))
+	{
+		if (skin >= surface->numskins)
+			return NULL;
+		if (!surface->nextsurface)
+			break;
+	}
+	if (!replacement->meshvbo && !replacement->meshvboptr)
+		GLMesh_LoadVertexBuffer (replacement, hdr);
+	return replacement;
 }
 
 // Recent Mod_TryForName failures. QC commonly re-issues setmodel/precache
@@ -5868,6 +5953,7 @@ visdone:
 			q_snprintf (name, sizeof(name), "*%i", i+1);
 			loadmodel = Mod_FindName (name);
 			*loadmodel = *mod;
+			loadmodel->rogue_md5 = NULL;
 			strcpy (loadmodel->name, name);
 			mod = loadmodel;
 
@@ -7627,6 +7713,20 @@ void Mod_ReloadLighting (void)
 	scr_disabled_for_loading = saved_loading;
 }
 
+static void Mod_InvalidateRogueMD5 (qmodel_t *replacement)
+{
+	qboolean had_vbo = replacement->meshvbo || replacement->meshindexesvbo;
+
+	GLMesh_DeleteVertexBuffer (replacement);
+	if (had_vbo)
+		GL_ClearBufferBindings ();
+	if (replacement->cache.data)
+		Cache_Free (&replacement->cache);
+	else
+		TexMgr_FreeTexturesForOwner (replacement);
+	replacement->needload = true;
+}
+
 static void Mod_RefreshReplacementModels (void)
 {
 	int i, count = 0;
@@ -7634,11 +7734,17 @@ static void Mod_RefreshReplacementModels (void)
 	/* Snapshot before reloading: allocating one model can evict another.
 	 * Keep unrelated cached sounds alive while changing model formats. */
 	for (i = 0; i < mod_numknown; i++)
-		if (mod_known[i].type == mod_alias && mod_known[i].cache.data)
+	{
+		qmodel_t *mod = &mod_known[i];
+		if (mod->rogue_md5)
+			Mod_InvalidateRogueMD5 (mod->rogue_md5);
+		if (mod->type == mod_alias && (mod->cache.data || mod->rogue_md5_enabled))
 		{
-			reload[count++] = &mod_known[i];
-			Cache_Free (&mod_known[i].cache);
+			reload[count++] = mod;
+			if (mod->cache.data)
+				Cache_Free (&mod->cache);
 		}
+	}
 	Wheel_ClearIcons ();
 	for (i = 0; i < count; i++)
 		Mod_Extradata (reload[i]);
@@ -7719,6 +7825,9 @@ void Mod_ReloadTextures (void)
 		for (i = 0; i < mod_numknown; i++)
 		{
 			qmodel_t *mod = &mod_known[i];
+			qmodel_t *replacement = mod->rogue_md5;
+			if (replacement && (policy_changed || replacement->retain_signature != mode))
+				Mod_InvalidateRogueMD5 (replacement);
 			if (mod->needload)
 				continue;
 			if (refresh_brushes && mod->type == mod_brush && mod->name[0] != '*' && mod != cl.worldmodel)

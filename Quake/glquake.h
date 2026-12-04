@@ -636,6 +636,7 @@ void GL_DeleteBModelVertexBuffer (void);
 void GL_BuildBModelVertexBuffer (void);
 void GLMesh_LoadVertexBuffers (void);
 void GLMesh_DeleteVertexBuffers (void);
+void GLMesh_DeleteVertexBuffer (qmodel_t *m);
 void GLMesh_LoadVertexBuffer (qmodel_t *m, aliashdr_t *hdr);
 void R_ClearCachedDynamicLights (void);
 void R_RebuildAllLightmaps (void);

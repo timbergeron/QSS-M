@@ -471,10 +471,12 @@ static const char *FMod_VariantLabel (const char *name, const void *buf, const s
 	return NULL;
 }
 
-void FMod_CheckModel (const char *name, const void *buf, const size_t len)
+void FMod_CheckModelPair (const char *name, const void *buf, size_t len,
+	const void *replacement, size_t replacement_len)
 {
 	int i;
 	qboolean modified, relevent, teamfortress;
+	const char *variant;
 
 	if (!name || !buf || !len)
 		return;
@@ -496,6 +498,14 @@ void FMod_CheckModel (const char *name, const void *buf, const size_t len)
 		return;
 
 	modified = FMod_IsModelModified (name, check_models[i].flags, buf, len);
+	variant = modified ? FMod_VariantLabel (name, buf, len) : NULL;
+	if (replacement && FMod_IsModelModified (name, check_models[i].flags, replacement, replacement_len))
+	{
+		// If both files differ from the original, report the model without a
+		// label that would describe just one of the files.
+		variant = modified ? NULL : FMod_VariantLabel (name, replacement, replacement_len);
+		modified = true;
+	}
 
 	if (check_models[i].checked && !check_models[i].modified && modified) {
 		if (!fmod_warn_time || (float) realtime - fmod_warn_time >= 3.0f) {
@@ -506,7 +516,12 @@ void FMod_CheckModel (const char *name, const void *buf, const size_t len)
 
 	check_models[i].modified = modified;
 	check_models[i].checked = true;
-	check_models[i].variant = modified ? FMod_VariantLabel (name, buf, len) : NULL;
+	check_models[i].variant = variant;
+}
+
+void FMod_CheckModel (const char *name, const void *buf, const size_t len)
+{
+	FMod_CheckModelPair (name, buf, len, NULL, 0);
 }
 
 void FMod_Init (void)
