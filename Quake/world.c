@@ -24,6 +24,13 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 
+// QSS's finer area-node split (depth 9, stops under 500 units) is faster on huge maps,
+// but it links large pushers higher in the tree, which changes the order SV_ClipToLinks
+// visits them. When a startsolid trace is involved that changes the result: the rune in
+// mge2m2 and the gold key in pun4 drop through their lifts and softlock the map.
+// 0 = vanilla depth (like vkQuake and ironwail), 1 = QSS split. Applies from the next map load.
+cvar_t sv_fte_createareanode = {"sv_fte_createareanode", "0", CVAR_NONE};
+
 /*
 
 entities never clip against themselves, or their owner
@@ -222,7 +229,8 @@ areanode_t *SV_CreateAreaNode (int depth, vec3_t mins, vec3_t maxs)
 	else
 		anode->axis = 1;
 
-	if (depth == MAX_AREA_DEPTH || size[anode->axis] < 500)
+	if (sv_fte_createareanode.value > 0.0f ?
+		(depth == MAX_AREA_DEPTH || size[anode->axis] < 500) : depth == VANILLA_AREA_DEPTH)
 	{
 		anode->axis = -1;
 		anode->children[0] = anode->children[1] = NULL;

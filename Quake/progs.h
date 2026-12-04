@@ -497,6 +497,7 @@ typedef struct areanode_s
 	link_t	trigger_edicts;
 	link_t	solid_edicts;
 } areanode_t;
+#define VANILLA_AREA_DEPTH 4	// original Quake; the deeper split below changes trace visit order
 #define MAX_AREA_DEPTH 9
 #define AREA_NODES (2<<MAX_AREA_DEPTH)
 
