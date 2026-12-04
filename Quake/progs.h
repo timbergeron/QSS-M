@@ -470,6 +470,7 @@ struct pr_extfields_s
 	QCEXTFIELD(SendEntity,				".float(entity to, float changedflags)")			/*function*/	\
 	QCEXTFIELD(SendFlags,				".float")			/*float. :( */	\
 	QCEXTFIELD(pvsflags,				".float")			/*float*/	\
+	QCEXTFIELD(viewpvsflags,			".float")			/*float, on a client: VIEWPVS_* widening of what it is sent*/	\
 	//end of list
 
 #define QCEXTFIELD(n,t) int n;

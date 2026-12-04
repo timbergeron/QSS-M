@@ -110,6 +110,9 @@ static qboolean sv_reclaiming_names;	// woods #dupnames - recursion guard
 cvar_t	sv_defaultmap = {"sv_defaultmap","start", CVAR_ARCHIVE}; // woods #mapchangeprotect (R00k) 
 cvar_t	sv_mapcrc = {"sv_mapcrc", "0", CVAR_ARCHIVE|CVAR_SERVERINFO}; // woods #mapcrc
 cvar_t	sv_nopunchangle = {"sv_nopunchangle", "0"};
+// woods #observervis -- who gets what visibility (see SV_ClientFatPVS)
+cvar_t	sv_observer_vis = {"sv_observer_vis", "1"};	// honour QC .viewpvsflags (0 = every client gets player visibility)
+cvar_t	sv_external_vis_players = {"sv_external_vis_players", "2"};	// players use an external .vis: 0 never, 1 always, 2 except in deathmatch
 
 int				sv_protocol = PROTOCOL_RMQ;//spike -- enough maps need this now that we can probably afford incompatibility with engines that still don't support 999 (vanilla was already broken) -- PROTOCOL_FITZQUAKE; //johnfitz
 unsigned int	sv_protocol_pext1 = PEXT1_SUPPORTED_SERVER; //spike
@@ -1524,6 +1527,7 @@ void SV_BuildEntityState(client_t *client, edict_t *ent, entity_state_t *state)
 byte *SV_FatPVS (vec3_t org, qmodel_t *worldmodel);
 static byte *SV_ClientFatPVS (client_t *client, vec3_t org, qmodel_t *worldmodel);
 static unsigned int SV_ClientFatPVSSerial (void);
+static int SV_ClientViewPVSFlags (client_t *client);
 static void SVFTE_BuildSnapshotForClient (client_t *client)
 {
 	unsigned int	e, i;
@@ -1559,11 +1563,15 @@ static void SVFTE_BuildSnapshotForClient (client_t *client)
 	int iscsqc;
 	qboolean cancsqc = fld_sendentity >= 0 && fld_sendflags >= 0 && client->csqcactive;
 	unsigned int *pendingcsqc;
+	qboolean ignorepvs;
 
 // find the client's PVS
 	VectorAdd (clent->v.origin, clent->v.view_ofs, org);
 	pvs = SV_ClientFatPVS (client, org, vm->worldmodel);
 	pvs_serial = SV_ClientFatPVSSerial ();
+	// woods #observervis -- VIEWPVS_IGNOREPVS skips the spatial test outright, so
+	// entities with no leafs (model-less CSQC SendEntity ones) are sent too
+	ignorepvs = (SV_ClientViewPVSFlags (client) & VIEWPVS_IGNOREPVS) != 0;
 
 	if (maxentities > (unsigned int)vm->num_edicts)
 		maxentities = (unsigned int)vm->num_edicts;
@@ -1640,7 +1648,7 @@ invisible:
 				else if (val->edict)
 					goto invisible;
 			}
-			switch((fld_pvsflags >= 0 ? (int)((eval_t *)((float *)&ent->v + fld_pvsflags))->_float : 0) & PVSF_MODE_MASK)
+			switch(ignorepvs ? PVSF_IGNOREPVS : (fld_pvsflags >= 0 ? (int)((eval_t *)((float *)&ent->v + fld_pvsflags))->_float : 0) & PVSF_MODE_MASK)
 			{
 			case PVSF_NOTRACECHECK:	//we don't do trace checks anyway, oh well.
 			case PVSF_NORMALPVS:
@@ -2046,6 +2054,8 @@ void SV_Init (void)
 	Cvar_SetCompletion (&sv_defaultmap, &Extralevels_Completion_f); // woods #iwtabcomplete
 	Cvar_RegisterVariable (&sv_mapcrc); // Map CRC handshake feature
 	Cvar_RegisterVariable (&sv_nopunchangle);
+	Cvar_RegisterVariable (&sv_observer_vis);
+	Cvar_RegisterVariable (&sv_external_vis_players);
 
 	if (isDedicated)
 		sv_public.string = "1";
@@ -3153,6 +3163,304 @@ void SV_SetupSkyRoom(char *value)
 }
 
 
+/*
+=============================================================================
+
+OBSERVER VISIBILITY -- woods #observervis
+
+Original maps (dm3...) are not watervised, so a player above water is never
+sent the entities below it, even when a vised client map shows clear water.
+That is part of how those maps are played. QC can widen it for observers by
+setting .viewpvsflags (VIEWPVS_*) on their client edict:
+
+- a valid external .vis that replaced the map's vis is used for them when it
+  opens no liquid they did not ask for, while players keep the BSP's own vis
+  (sv_external_vis_players);
+- otherwise (and for asked-for liquids that table does not open) the PVS is widened across liquid surfaces: air and liquid leafs
+  are linked where opposite-facing liquid faces on one plane overlap (each
+  face is only in the leafs on its own side), and a leaf visible in the
+  player PVS adds the PVS of the leaf on the other side. One crossing only:
+  an unvised liquid leaf sees its whole connected body (tunnels included), so
+  chaining crossings would flood the rest of the map.
+
+=============================================================================
+*/
+
+typedef struct
+{
+	int a, b;		// world leaf indices on either side of a liquid surface, a < b
+	int liquid;		// VIEWPVS_* bit
+	int seen;		// 1: the map's vis table already sees across, 2: the BSP's own table does
+} sv_liquidlink_t;
+
+typedef struct
+{
+	msurface_t *surf;
+	int leaf;
+} sv_liquidface_t;
+
+static struct
+{
+	qmodel_t *model;
+	int generation;
+	qboolean built;
+	sv_liquidlink_t *links;
+	int numlinks;
+	int extopens;	// liquids the external .vis sees through and the BSP's own vis does not
+	byte *merged;	// scratch: leafs whose PVS this widening already merged
+	int merged_bytes;
+} sv_liquid;
+
+static int SV_LiquidSurfaceBit (int flags)
+{
+	if (!(flags & SURF_DRAWTURB))
+		return 0;
+	if (flags & SURF_DRAWTELE)
+		return VIEWPVS_TELE;
+	if (flags & SURF_DRAWLAVA)
+		return VIEWPVS_LAVA;
+	if (flags & SURF_DRAWSLIME)
+		return VIEWPVS_SLIME;
+	if (flags & SURF_DRAWWATER)
+		return VIEWPVS_WATER;
+	return 0;
+}
+
+static int SV_LiquidFaceCompare (const void *pa, const void *pb)
+{
+	const sv_liquidface_t *a = (const sv_liquidface_t *)pa;
+	const sv_liquidface_t *b = (const sv_liquidface_t *)pb;
+	uintptr_t x = (uintptr_t)a->surf->plane, y = (uintptr_t)b->surf->plane;
+	if (x != y)
+		return x < y ? -1 : 1;
+	return a->leaf - b->leaf;
+}
+
+static int SV_LiquidLinkCompare (const void *pa, const void *pb)
+{
+	const sv_liquidlink_t *a = (const sv_liquidlink_t *)pa;
+	const sv_liquidlink_t *b = (const sv_liquidlink_t *)pb;
+	if (a->a != b->a)
+		return a->a - b->a;
+	if (a->b != b->b)
+		return a->b - b->b;
+	return a->liquid - b->liquid;
+}
+
+// opposite faces of one liquid boundary: same plane, other side, overlapping.
+// Neighbouring tiles of a subdivided surface share only an edge, so the
+// in-plane axes need real overlap; only the flat (plane) axis gets slack.
+static qboolean SV_LiquidFacesMeet (const msurface_t *s1, const msurface_t *s2)
+{
+	int k;
+	if ((s1->flags & SURF_PLANEBACK) == (s2->flags & SURF_PLANEBACK))
+		return false;
+	if (SV_LiquidSurfaceBit (s1->flags) != SV_LiquidSurfaceBit (s2->flags))
+		return false;
+	for (k = 0; k < 3; k++)
+	{
+		qboolean flat = s1->maxs[k] - s1->mins[k] < 0.5f && s2->maxs[k] - s2->mins[k] < 0.5f;
+		if (flat)
+		{
+			if (s1->mins[k] > s2->maxs[k] + 0.5f || s2->mins[k] > s1->maxs[k] + 0.5f)
+				return false;
+		}
+		else if (s1->mins[k] >= s2->maxs[k] - 0.1f || s2->mins[k] >= s1->maxs[k] - 0.1f)
+			return false;
+	}
+	return true;
+}
+
+static qboolean SV_PVSHasLeaf (const byte *pvs, int leafnum)
+{
+	return (pvs[(leafnum - 1) >> 3] & (1 << ((leafnum - 1) & 7))) != 0;
+}
+
+static void SV_BuildLiquidLinks (qmodel_t *wm)
+{
+	sv_liquidface_t *faces = NULL;
+	sv_liquidlink_t *links = NULL;
+	int numfaces = 0, maxfaces = 0, numlinks = 0, maxlinks = 0;
+	int i, j, k, m, out;
+
+	free (sv_liquid.links);
+	free (sv_liquid.merged);
+	memset (&sv_liquid, 0, sizeof(sv_liquid));
+	sv_liquid.model = wm;
+	sv_liquid.generation = mod_generation;
+	sv_liquid.built = true;
+
+	for (i = 1; i <= wm->numleafs; i++)	// world visleafs are 1..numleafs
+	{
+		mleaf_t *leaf = &wm->leafs[i];
+		if (leaf->contents == CONTENTS_SOLID || leaf->contents == CONTENTS_SKY)
+			continue;
+		for (j = 0; j < leaf->nummarksurfaces; j++)
+		{
+			msurface_t *surf = leaf->firstmarksurface[j];
+			if (!surf || !surf->plane || !SV_LiquidSurfaceBit (surf->flags))
+				continue;
+			if (numfaces == maxfaces)
+			{
+				maxfaces = maxfaces ? maxfaces * 2 : 256;
+				faces = (sv_liquidface_t *) realloc (faces, maxfaces * sizeof(*faces));
+				if (!faces)
+					Sys_Error ("SV_BuildLiquidLinks: out of memory");
+			}
+			faces[numfaces].surf = surf;
+			faces[numfaces].leaf = i;
+			numfaces++;
+		}
+	}
+
+	if (numfaces > 1)
+		qsort (faces, numfaces, sizeof(*faces), SV_LiquidFaceCompare);
+	for (i = 0; i < numfaces; i = j)
+	{
+		for (j = i + 1; j < numfaces && faces[j].surf->plane == faces[i].surf->plane; j++)
+			;
+		for (k = i; k < j; k++)
+		{
+			for (m = k + 1; m < j; m++)
+			{
+				const sv_liquidface_t *f1 = &faces[k], *f2 = &faces[m];
+				if (f1->leaf == f2->leaf ||
+					wm->leafs[f1->leaf].contents == wm->leafs[f2->leaf].contents ||
+					!SV_LiquidFacesMeet (f1->surf, f2->surf))
+					continue;
+				if (numlinks == maxlinks)
+				{
+					maxlinks = maxlinks ? maxlinks * 2 : 64;
+					links = (sv_liquidlink_t *) realloc (links, maxlinks * sizeof(*links));
+					if (!links)
+						Sys_Error ("SV_BuildLiquidLinks: out of memory");
+				}
+				links[numlinks].a = q_min (f1->leaf, f2->leaf);
+				links[numlinks].b = q_max (f1->leaf, f2->leaf);
+				links[numlinks].liquid = SV_LiquidSurfaceBit (f1->surf->flags);
+				numlinks++;
+			}
+		}
+	}
+	free (faces);
+
+	if (numlinks > 1)
+		qsort (links, numlinks, sizeof(*links), SV_LiquidLinkCompare);
+	// drop duplicates; note which vis tables already see across each crossing
+	for (i = 0, out = 0; i < numlinks; i++)
+	{
+		int table;
+		if (out && !SV_LiquidLinkCompare (&links[i], &links[out - 1]))
+			continue;
+		links[i].seen = 0;
+		for (table = 0; table < 2; table++)
+		{
+			qboolean bspvis = table == 1;
+			if (SV_PVSHasLeaf (Mod_LeafPVSTable (&wm->leafs[links[i].a], wm, bspvis), links[i].b) &&
+				SV_PVSHasLeaf (Mod_LeafPVSTable (&wm->leafs[links[i].b], wm, bspvis), links[i].a))
+				links[i].seen |= 1 << table;
+		}
+		if (wm->bspvis_leafs && (links[i].seen & 1) && !(links[i].seen & 2))
+			sv_liquid.extopens |= links[i].liquid;
+		links[out++] = links[i];
+	}
+	numlinks = out;
+
+	sv_liquid.links = links;
+	sv_liquid.numlinks = numlinks;
+	Con_DPrintf ("%s: %d liquid crossings for observer visibility (external .vis opens %d)\n",
+		wm->name, numlinks, sv_liquid.extopens);
+}
+
+static void SV_EnsureLiquidLinks (qmodel_t *wm)
+{
+	if (!sv_liquid.built || sv_liquid.model != wm || sv_liquid.generation != mod_generation)
+		SV_BuildLiquidLinks (wm);
+}
+
+// out starts as base | extra; neither is modified. Rows come from the bspvis
+// table; crossings any merged table (seenmask, liquidlink seen bits) already
+// sees across add nothing.
+static void SV_WidenPVSAcrossLiquids (const byte *base, const byte *extra, byte *out, int bytes, qmodel_t *wm, int liquids, qboolean bspvis, int seenmask)
+{
+	int i, side, j;
+
+	SV_EnsureLiquidLinks (wm);
+	if (!sv_liquid.numlinks)
+		return;
+
+	if (sv_liquid.merged_bytes < bytes)
+	{
+		sv_liquid.merged = (byte *) realloc (sv_liquid.merged, bytes);
+		if (!sv_liquid.merged)
+			Sys_Error ("SV_WidenPVSAcrossLiquids: realloc() failed on %d bytes", bytes);
+		sv_liquid.merged_bytes = bytes;
+	}
+	memset (sv_liquid.merged, 0, bytes);
+
+	for (i = 0; i < sv_liquid.numlinks; i++)
+	{
+		const sv_liquidlink_t *l = &sv_liquid.links[i];
+		if (!(l->liquid & liquids) || (l->seen & seenmask))
+			continue;
+		for (side = 0; side < 2; side++)
+		{
+			int from = side ? l->b : l->a;
+			int to = side ? l->a : l->b;
+			byte *row;
+			if (!(SV_PVSHasLeaf (base, from) || (extra && SV_PVSHasLeaf (extra, from))) ||
+				SV_PVSHasLeaf (sv_liquid.merged, to))
+				continue;
+			sv_liquid.merged[(to - 1) >> 3] |= 1 << ((to - 1) & 7);
+			row = Mod_LeafPVSTable (&wm->leafs[to], wm, bspvis);
+			for (j = 0; j < bytes - 3; j += 4)
+				*(uint32_t *)&out[j] |= *(uint32_t *)&row[j];
+			out[(to - 1) >> 3] |= 1 << ((to - 1) & 7);
+		}
+	}
+}
+
+static int SV_ClientViewPVSFlags (client_t *client)
+{
+	eval_t *val;
+	if (!sv_observer_vis.value || !client->edict)
+		return 0;
+	val = GetEdictFieldValue (client->edict, sv.qcvm.extfields.viewpvsflags);
+	// range check before converting: QC can store anything, NaN included
+	if (!val || !(val->_float > 0.0f && val->_float < (float)(VIEWPVS_ALL + 1)))
+		return 0;
+	return (int)val->_float & VIEWPVS_ALL;
+}
+
+// The vis table players get (true: the BSP's own, when an external .vis
+// replaced it). Every client's PVS starts from it, so observer flags only ever
+// add: a separately computed external table can also close sightlines the
+// BSP's own vis keeps. *extratable (-1 none, else a bspvis value) is a table
+// whose PVS an observer also merges; *widen the liquids to widen across.
+static qboolean SV_ClientVisTable (int viewflags, qmodel_t *worldmodel, int *widen, int *extratable)
+{
+	int liquids = viewflags & VIEWPVS_LIQUIDS;
+	qboolean playerbsp;
+
+	*widen = liquids;
+	*extratable = -1;
+	if (!worldmodel->bspvis_leafs)
+		return false;	// no external .vis replaced it; one table only
+	if (sv_external_vis_players.value >= 2)
+		playerbsp = deathmatch.value != 0;
+	else
+		playerbsp = sv_external_vis_players.value == 0;
+	if (playerbsp && liquids)
+	{
+		// the external table is exact, but only usable if it opens nothing the
+		// observer did not ask for (e.g. water when only teleporters were)
+		SV_EnsureLiquidLinks (worldmodel);
+		if ((liquids & sv_liquid.extopens) == sv_liquid.extopens)
+			*extratable = 0;
+	}
+	return playerbsp;
+}
+
 // Slot-owned storage survives client_t resets without leaking allocations.
 // Model generation and leaf membership determine validity, including slot reuse.
 #define FATPVS_MAX_KEY_LEAFS 64
@@ -3165,8 +3473,21 @@ typedef struct
 	int numkeyleafs;
 	qmodel_t *keymodel;
 	int keygeneration;
+	qboolean keybspvis;
 	qboolean keyvalid;
 	unsigned int pvs_serial;
+	// woods #observervis -- base pvs widened across liquid surfaces
+	byte *liq_pvs;
+	int liq_capacity;
+	unsigned int liq_base_serial;
+	unsigned int liq_extra_serial;	// 0 when no extra table was merged
+	int liq_flags;
+	unsigned int liq_pvs_serial;
+	qboolean liq_keyvalid;
+	// woods #observervis -- everything visible (VIEWPVS_IGNOREPVS)
+	byte *all_pvs;
+	int all_bytes;
+	unsigned int all_pvs_serial;
 	byte *sky_pvs;
 	int sky_capacity;
 	mleaf_t *sky_keyleafs[FATPVS_MAX_KEY_LEAFS];
@@ -3192,8 +3513,9 @@ static unsigned int SV_NextFatPVSSerial (void)
 
 static fatpvs_cache_t fatpvs_cache; // renderer and general QC visibility queries
 static fatpvs_cache_t client_fatpvs[MAX_SCOREBOARD];
+static fatpvs_cache_t client_fatpvs_extra[MAX_SCOREBOARD];	// woods #observervis -- observers' second vis table
 
-static qboolean SV_AddToFatPVS (vec3_t org, mnode_t *node, qmodel_t *worldmodel, byte *out, int bytes)
+static qboolean SV_AddToFatPVS (vec3_t org, mnode_t *node, qmodel_t *worldmodel, byte *out, int bytes, qboolean bspvis)
 {
 	qboolean any = false;
 	while (1)
@@ -3205,7 +3527,7 @@ static qboolean SV_AddToFatPVS (vec3_t org, mnode_t *node, qmodel_t *worldmodel,
 			if (node->contents != CONTENTS_SOLID)
 			{
 				int i;
-				byte *pvs = Mod_LeafPVS ((mleaf_t *)node, worldmodel);
+				byte *pvs = Mod_LeafPVSTable ((mleaf_t *)node, worldmodel, bspvis);
 				for (i = 0; i < bytes - 3; i += 4)
 					*(uint32_t *)&out[i] |= *(uint32_t *)&pvs[i];
 				any = true;
@@ -3220,7 +3542,7 @@ static qboolean SV_AddToFatPVS (vec3_t org, mnode_t *node, qmodel_t *worldmodel,
 			node = node->children[1];
 		else
 		{
-			any |= SV_AddToFatPVS (org, node->children[0], worldmodel, out, bytes);
+			any |= SV_AddToFatPVS (org, node->children[0], worldmodel, out, bytes, bspvis);
 			node = node->children[1];
 		}
 	}
@@ -3279,7 +3601,7 @@ Calculates a PVS that is the inclusive or of all leafs within 8 pixels of the
 given point.
 =============
 */
-static byte *SV_FatPVSForCache (fatpvs_cache_t *cache, vec3_t org, qmodel_t *worldmodel)
+static byte *SV_FatPVSForCache (fatpvs_cache_t *cache, vec3_t org, qmodel_t *worldmodel, qboolean bspvis)
 {
 	mleaf_t *leafs[FATPVS_MAX_KEY_LEAFS];
 	int i, numleafs;
@@ -3298,6 +3620,7 @@ static byte *SV_FatPVSForCache (fatpvs_cache_t *cache, vec3_t org, qmodel_t *wor
 	numleafs = SV_FindFatPVSLeafs (org, worldmodel->nodes, leafs, 0);
 	if (cache->keyvalid && numleafs >= 0 && numleafs == cache->numkeyleafs &&
 		worldmodel == cache->keymodel && mod_generation == cache->keygeneration &&
+		bspvis == cache->keybspvis &&
 		!memcmp (leafs, cache->keyleafs, numleafs * sizeof(leafs[0])))
 		return cache->pvs;
 
@@ -3306,7 +3629,7 @@ static byte *SV_FatPVSForCache (fatpvs_cache_t *cache, vec3_t org, qmodel_t *wor
 	{
 		for (i = 0; i < numleafs; i++)
 		{
-			byte *pvs = Mod_LeafPVS (leafs[i], worldmodel);
+			byte *pvs = Mod_LeafPVSTable (leafs[i], worldmodel, bspvis);
 			int j;
 			for (j = 0; j < cache->bytes - 3; j += 4)
 				*(uint32_t *)&cache->pvs[j] |= *(uint32_t *)&pvs[j];
@@ -3314,7 +3637,7 @@ static byte *SV_FatPVSForCache (fatpvs_cache_t *cache, vec3_t org, qmodel_t *wor
 		any = numleafs > 0;
 	}
 	else
-		any = SV_AddToFatPVS (org, worldmodel->nodes, worldmodel, cache->pvs, cache->bytes);
+		any = SV_AddToFatPVS (org, worldmodel->nodes, worldmodel, cache->pvs, cache->bytes, bspvis);
 	if (!any)
 		memset (cache->pvs, 0xff, cache->bytes);
 
@@ -3326,36 +3649,100 @@ static byte *SV_FatPVSForCache (fatpvs_cache_t *cache, vec3_t org, qmodel_t *wor
 		cache->numkeyleafs = numleafs;
 		cache->keymodel = worldmodel;
 		cache->keygeneration = mod_generation;
+		cache->keybspvis = bspvis;
 	}
 	return cache->pvs;
 }
 
 byte *SV_FatPVS (vec3_t org, qmodel_t *worldmodel)
 {
-	return SV_FatPVSForCache (&fatpvs_cache, org, worldmodel);
+	return SV_FatPVSForCache (&fatpvs_cache, org, worldmodel, false);
 }
 
-static byte *SV_ClientFatPVS (client_t *client, vec3_t org, qmodel_t *worldmodel)
+static byte *SV_ClientFatPVSFlags (client_t *client, vec3_t org, qmodel_t *worldmodel, int viewflags)
 {
 	fatpvs_cache_t *cache = &client_fatpvs[client - svs.clients];
-	byte *pvs = SV_FatPVSForCache (cache, org, worldmodel);
+	int liquids, extratable;
+	qboolean bspvis = SV_ClientVisTable (viewflags, worldmodel, &liquids, &extratable);
+	byte *pvs, *extra = NULL;
+	unsigned int serial, extraserial = 0;
 	mleaf_t *skyleafs[FATPVS_MAX_KEY_LEAFS];
 	int numskyleafs, i;
 	vec3_t skyorg;
 
+	if (viewflags & VIEWPVS_IGNOREPVS)
+	{
+		int bytes = (worldmodel->numleafs + 31) / 8;
+		if (!cache->all_pvs || cache->all_bytes != bytes)
+		{
+			cache->all_pvs = (byte *) realloc (cache->all_pvs, bytes);
+			if (!cache->all_pvs)
+				Sys_Error ("SV_ClientFatPVS: realloc() failed on %d bytes", bytes);
+			memset (cache->all_pvs, 0xff, bytes);
+			cache->all_bytes = bytes;
+			cache->all_pvs_serial = SV_NextFatPVSSerial ();
+		}
+		sv_client_fatpvs_serial = cache->all_pvs_serial;
+		return cache->all_pvs;
+	}
+
+	pvs = SV_FatPVSForCache (cache, org, worldmodel, bspvis);
+	serial = cache->pvs_serial;
+
+	if (extratable >= 0)
+	{
+		fatpvs_cache_t *xcache = &client_fatpvs_extra[client - svs.clients];
+		extra = SV_FatPVSForCache (xcache, org, worldmodel, extratable != 0);
+		extraserial = xcache->pvs_serial;
+	}
+
+	// observer: player PVS | extra table, widened across the asked-for liquids
+	// no merged table already sees through
+	if (liquids)
+	{
+		if (!(cache->liq_keyvalid && cache->liq_base_serial == serial &&
+			cache->liq_extra_serial == extraserial &&
+			cache->liq_flags == liquids && cache->liq_capacity >= cache->bytes))
+		{
+			if (cache->liq_capacity < cache->bytes)
+			{
+				cache->liq_capacity = cache->bytes;
+				cache->liq_pvs = (byte *) realloc (cache->liq_pvs, cache->liq_capacity);
+				if (!cache->liq_pvs)
+					Sys_Error ("SV_ClientFatPVS: realloc() failed on %d bytes", cache->liq_capacity);
+			}
+			int seenmask = (bspvis ? 2 : 1) | (extra ? (extratable ? 2 : 1) : 0);
+			memcpy (cache->liq_pvs, pvs, cache->bytes);
+			if (extra)
+			{
+				int j;
+				for (j = 0; j < cache->bytes - 3; j += 4)
+					*(uint32_t *)&cache->liq_pvs[j] |= *(uint32_t *)&extra[j];
+			}
+			SV_WidenPVSAcrossLiquids (pvs, extra, cache->liq_pvs, cache->bytes, worldmodel, liquids, bspvis, seenmask);
+			cache->liq_base_serial = serial;
+			cache->liq_extra_serial = extraserial;
+			cache->liq_flags = liquids;
+			cache->liq_pvs_serial = SV_NextFatPVSSerial ();
+			cache->liq_keyvalid = true;
+		}
+		pvs = cache->liq_pvs;
+		serial = cache->liq_pvs_serial;
+	}
+
 	if (!sv.skyroom_pos_known)
 	{
-		sv_client_fatpvs_serial = cache->pvs_serial;
+		sv_client_fatpvs_serial = serial;
 		return pvs;
 	}
 
-	// The union must not change the cached base, or a previous skyroom view
+	// The union must not change the layer below, or a previous skyroom view
 	// can leak into subsequent snapshots. Cache the merged result per client
-	// keyed on (base pvs_serial, skyroom leaf set) so stationary skyroom
+	// keyed on (below serial, skyroom leaf set) so stationary skyroom
 	// snapshots keep a stable serial without rebuilding box-PVS bitsets.
 	VectorMA (sv.skyroom_pos, sv.skyroom_pos[3], org, skyorg);
 	numskyleafs = SV_FindFatPVSLeafs (skyorg, worldmodel->nodes, skyleafs, 0);
-	if (cache->sky_keyvalid && cache->sky_base_serial == cache->pvs_serial &&
+	if (cache->sky_keyvalid && cache->sky_base_serial == serial &&
 		cache->sky_capacity >= cache->bytes &&
 		numskyleafs >= 0 && numskyleafs == cache->sky_numkeyleafs &&
 		!memcmp (skyleafs, cache->sky_keyleafs, numskyleafs * sizeof(skyleafs[0])))
@@ -3376,24 +3763,29 @@ static byte *SV_ClientFatPVS (client_t *client, vec3_t org, qmodel_t *worldmodel
 	{
 		for (i = 0; i < numskyleafs; i++)
 		{
-			byte *spvs = Mod_LeafPVS (skyleafs[i], worldmodel);
+			byte *spvs = Mod_LeafPVSTable (skyleafs[i], worldmodel, bspvis);
 			int j;
 			for (j = 0; j < cache->bytes - 3; j += 4)
 				*(uint32_t *)&cache->sky_pvs[j] |= *(uint32_t *)&spvs[j];
 		}
 		memcpy (cache->sky_keyleafs, skyleafs, numskyleafs * sizeof(skyleafs[0]));
 		cache->sky_numkeyleafs = numskyleafs;
-		cache->sky_base_serial = cache->pvs_serial;
+		cache->sky_base_serial = serial;
 		cache->sky_keyvalid = true;
 	}
 	else
 	{
-		SV_AddToFatPVS (skyorg, worldmodel->nodes, worldmodel, cache->sky_pvs, cache->bytes);
+		SV_AddToFatPVS (skyorg, worldmodel->nodes, worldmodel, cache->sky_pvs, cache->bytes, bspvis);
 		cache->sky_keyvalid = false;
 	}
 	cache->sky_pvs_serial = SV_NextFatPVSSerial ();
 	sv_client_fatpvs_serial = cache->sky_pvs_serial;
 	return cache->sky_pvs;
+}
+
+static byte *SV_ClientFatPVS (client_t *client, vec3_t org, qmodel_t *worldmodel)
+{
+	return SV_ClientFatPVSFlags (client, org, worldmodel, SV_ClientViewPVSFlags (client));
 }
 
 /*
@@ -3408,6 +3800,15 @@ qboolean SV_EdictInPVS (edict_t* test, byte* pvs)
 		if (pvs[test->leafnums[i] >> 3] & (1 << (test->leafnums[i] & 7)))
 			return true;
 	return false;
+}
+
+// What this client may see from its eye, under the same player/observer
+// policy as its entity updates. For MULTICAST_PVS.
+byte *SV_ClientViewPVS (client_t *client, qmodel_t *worldmodel)
+{
+	vec3_t org;
+	VectorAdd (client->edict->v.origin, client->edict->v.view_ofs, org);
+	return SV_ClientFatPVS (client, org, worldmodel);
 }
 
 //=============================================================================
@@ -3432,6 +3833,7 @@ void SV_WriteEntitiesToClient (client_t *client, sizebuf_t *msg)
 	int maxsize = msg->maxsize;
 	unsigned int effects;
 	int scale = ENTSCALE_DEFAULT;
+	qboolean ignorepvs;
 
 	//try to avoid sounds getting lost. flickering entities are weird, but missing sounds+particles are just eerie.
 	maxsize -= client->datagram.cursize;
@@ -3446,6 +3848,7 @@ void SV_WriteEntitiesToClient (client_t *client, sizebuf_t *msg)
 	VectorAdd (clent->v.origin, clent->v.view_ofs, org);
 	pvs = SV_ClientFatPVS (client, org, qcvm->worldmodel);
 	pvs_serial = sv_client_fatpvs_serial;
+	ignorepvs = (SV_ClientViewPVSFlags (client) & VIEWPVS_IGNOREPVS) != 0;	// woods #observervis
 
 // send over all entities (excpet the client) that touch the pvs
 	ent = NEXT_EDICT(qcvm->edicts);
@@ -3473,7 +3876,9 @@ void SV_WriteEntitiesToClient (client_t *client, sizebuf_t *msg)
 			if ((unsigned int)ent->v.modelindex >= client->limit_models)
 				continue;
 
-			// ignore if not touching a PV leaf
+			// ignore if not touching a PV leaf (woods #observervis -- unless VIEWPVS_IGNOREPVS)
+			if (!ignorepvs)
+			{
 			for (i=0 ; i < ent->num_leafs ; i++)
 				if (pvs[ent->leafnums[i] >> 3] & (1 << (ent->leafnums[i]&7) ))
 					break;
@@ -3487,6 +3892,7 @@ void SV_WriteEntitiesToClient (client_t *client, sizebuf_t *msg)
 			// woods #pvsoverflow -- on overflow, fall back to testing the whole box against the pvs
 			if (i == ent->num_leafs && (ent->num_leafs < MAX_ENT_LEAFS || !SV_BoxInPVSWithSerial(ent->v.absmin, ent->v.absmax, pvs, pvs_serial, qcvm->worldmodel, qcvm->worldmodel->nodes)))
 				continue;		// not visible
+			}
 		}
 
 		val = GetEdictFieldValue(ent, qcvm->extfields.nodrawtoclient);

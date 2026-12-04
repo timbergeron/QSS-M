@@ -582,6 +582,13 @@ typedef struct qmodel_s
 
 	byte		*visdata;
 	int			visdata_size;
+	// When an external .vis replaced visdata, the BSP's own visibility is kept
+	// here (one compressed row per leaf, NULL = sees everything) so a server
+	// can still apply the map's original vis to players. NULL otherwise.
+	byte		*bspvisdata;
+	int			bspvisdata_size;
+	byte		**bspvis_leafs;
+	int			bspvis_numleafs;	// entries in bspvis_leafs (all leafs, not just visleafs)
 	void		*lightgrid;
 	byte		*lightdata;
 	byte		*lightdata_owned;	// live replacement; only the parent model frees it
@@ -686,6 +693,7 @@ qboolean Mod_FindExternalEntFile (const char *bspname, unsigned int entcrc, char
 mleaf_t *Mod_PointInLeaf (vec3_t p, qmodel_t *model);
 mleaf_t *Mod_PointInLeafMargin (vec3_t p, qmodel_t *model, float *margin);
 byte	*Mod_LeafPVS (mleaf_t *leaf, qmodel_t *model);
+byte	*Mod_LeafPVSTable (mleaf_t *leaf, qmodel_t *model, qboolean bspvis);
 byte	*Mod_NoVisPVS (qmodel_t *model);
 
 void Mod_SetExtraFlags (qmodel_t *mod);

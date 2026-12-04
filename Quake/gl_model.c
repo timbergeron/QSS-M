@@ -327,7 +327,7 @@ static void Mod_DecompressVis_VisError (qmodel_t *model, const char *reason)
 	Con_DPrintf ("Mod_DecompressVis: %s on model \"%s\"\n", reason, model->name);
 }
 
-static byte *Mod_DecompressVis (const byte *in, qmodel_t *model, int numvisleafs)
+static byte *Mod_DecompressVisFrom (const byte *in, const byte *visbase, int vissize, qmodel_t *model, int numvisleafs)
 {
 	int			c;
 	byte		*out;
@@ -350,10 +350,10 @@ static byte *Mod_DecompressVis (const byte *in, qmodel_t *model, int numvisleafs
 	if (padded > row)
 		memset (outend, 0, padded - row);
 
-	if (in && model->visdata && model->visdata_size > 0)
+	if (in && visbase && vissize > 0)
 	{
-		inend = model->visdata + model->visdata_size;
-		if (in < model->visdata || in >= inend)
+		inend = visbase + vissize;
+		if (in < visbase || in >= inend)
 		{
 			Mod_DecompressVis_VisError (model, "input offset out of range");
 			in = NULL;
@@ -411,11 +411,38 @@ static byte *Mod_DecompressVis (const byte *in, qmodel_t *model, int numvisleafs
 	return mod_decompressed;
 }
 
+static byte *Mod_DecompressVis (const byte *in, qmodel_t *model, int numvisleafs)
+{
+	return Mod_DecompressVisFrom (in, model->visdata, model->visdata_size, model, numvisleafs);
+}
+
 byte *Mod_LeafPVS (mleaf_t *leaf, qmodel_t *model)
 {
 	if (leaf == model->leafs)
 		return Mod_NoVisPVS (model);
 	return Mod_DecompressVis (leaf->compressed_vis, model, model->numleafs);
+}
+
+/*
+=================
+Mod_LeafPVSTable
+
+bspvis selects the BSP's own visibility when an external .vis replaced it;
+without a replacement both tables are the same. Shares Mod_LeafPVS's buffer.
+=================
+*/
+byte *Mod_LeafPVSTable (mleaf_t *leaf, qmodel_t *model, qboolean bspvis)
+{
+	int idx;
+
+	if (!bspvis || !model->bspvis_leafs || leaf == model->leafs)
+		return Mod_LeafPVS (leaf, model);
+	// world visleafs are 1..numleafs once loading finished; the table covers them
+	idx = (int)(leaf - model->leafs);
+	if (idx < 1 || idx >= model->bspvis_numleafs)
+		return Mod_NoVisPVS (model);
+	return Mod_DecompressVisFrom (model->bspvis_leafs[idx], model->bspvisdata,
+		model->bspvisdata_size, model, model->numleafs);
 }
 
 byte *Mod_NoVisPVS (qmodel_t *model)
@@ -5206,6 +5233,39 @@ done:
 
 /*
 =================
+Mod_KeepBSPVisibility
+
+An external .vis replaced the map's visibility. Keep the BSP's own rows too,
+so a server can give players the original (e.g. non-watervised) visibility
+while observers get the external one. The leaf lumps were validated to match.
+=================
+*/
+static void Mod_KeepBSPVisibility (const lump_t *vislump, const lump_t *leaflump)
+{
+	const dsleaf_t *in = (const dsleaf_t *)(mod_base + leaflump->fileofs);
+	int i, count = leaflump->filelen / (int)sizeof(*in);
+
+	// A BSP without vis sees everything; the external .vis is the only
+	// culling there, so keep it for everyone rather than "restoring" none.
+	if (vislump->filelen <= 0 || count != loadmodel->numleafs)
+		return;
+	loadmodel->bspvisdata_size = vislump->filelen;
+	loadmodel->bspvisdata = (byte *) Hunk_AllocNameNoFill (vislump->filelen, loadname);
+	memcpy (loadmodel->bspvisdata, mod_base + vislump->fileofs, vislump->filelen);
+	loadmodel->bspvis_numleafs = count;
+	loadmodel->bspvis_leafs = (byte **) Hunk_AllocName (count * sizeof(byte *), loadname);
+	for (i = 0; i < count; i++)
+	{
+		int visofs = LittleLong (in[i].visofs);
+		if (visofs < 0 || !loadmodel->bspvisdata || visofs >= loadmodel->bspvisdata_size)
+			loadmodel->bspvis_leafs[i] = NULL;
+		else
+			loadmodel->bspvis_leafs[i] = loadmodel->bspvisdata + visofs;
+	}
+}
+
+/*
+=================
 Mod_LoadBrushModel
 =================
 */
@@ -5807,6 +5867,10 @@ static void Mod_LoadBrushModel (qmodel_t *mod, void *buffer)
 			mod->name, (t_geom-t0)*1000.0, (t_tex-t_geom)*1000.0, (t_light-t_tex)*1000.0, (t_faces-t_light)*1000.0);
 	}
 
+	loadmodel->bspvisdata = NULL;
+	loadmodel->bspvisdata_size = 0;
+	loadmodel->bspvis_leafs = NULL;
+	loadmodel->bspvis_numleafs = 0;
 	if (mod->bspversion == BSPVERSION && external_vis.value/* && sv.modelname[0] && !q_strcasecmp(loadname, sv.name)*/) // woods allow vis load online
 	{
 		fshandle_t fvis;
@@ -5818,6 +5882,7 @@ static void Mod_LoadBrushModel (qmodel_t *mod, void *buffer)
 			FS_fclose(&fvis);
 			if (valid) {
 				Con_DPrintf("found valid external .vis file for map\n");
+				Mod_KeepBSPVisibility (&header->lumps[LUMP_VISIBILITY], &header->lumps[LUMP_LEAFS]);
 				goto visdone;
 			}
 		}

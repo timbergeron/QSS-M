@@ -80,6 +80,26 @@ static struct { int skyroom_pos_known; float skyroom_pos[4]; } sv;
 static byte rows[MAXLEAFS][MAXLEAFS / 8 + 8];
 static int leafpvs_calls;
 static byte *Mod_LeafPVS (mleaf_t *leaf, qmodel_t *model) { (void)model; leafpvs_calls++; return rows[leaf->id]; }
+/* observer visibility policy hooks (the policy itself lives outside the cache code) */
+#define VIEWPVS_LIQUIDS 15
+#define VIEWPVS_IGNOREPVS 16
+static int test_viewflags, widen_calls, test_playerbsp, test_extratable = -1;
+/* the second table ("the BSP's own") disagrees with rows both ways, like a
+   separately computed external .vis can */
+static byte alt_row[MAXLEAFS / 8 + 8];
+static byte *Mod_LeafPVSTable (mleaf_t *leaf, qmodel_t *model, qboolean bspvis)
+{
+	byte *r = Mod_LeafPVS(leaf, model); int k;
+	if (!bspvis) return r;
+	for (k = 0; k < (int)sizeof(alt_row); k++) alt_row[k] = r[k] ^ 0x5a;
+	return alt_row;
+}
+static int SV_ClientViewPVSFlags (client_t *client) { (void)client; return test_viewflags; }
+static qboolean SV_ClientVisTable (int viewflags, qmodel_t *model, int *widen, int *extratable)
+{ (void)model; *widen = viewflags & VIEWPVS_LIQUIDS; *extratable = *widen ? test_extratable : -1; return test_playerbsp; }
+/* stand-in widening: adds leaf 8 (bit 7) when water is asked for, leaf 7 for slime */
+static void SV_WidenPVSAcrossLiquids (const byte *base, const byte *extra, byte *out, int bytes, qmodel_t *wm, int liquids, qboolean bspvis, int seenmask)
+{ (void)base; (void)extra; (void)bytes; (void)wm; (void)bspvis; (void)seenmask; widen_calls++; if (liquids & 1) out[0] |= 0x80; if (liquids & 2) out[0] |= 0x40; }
 '''
 source += "\n#define CLIENT_PVS(slot,org,model) SV_ClientFatPVS(&clients[slot],org,model)\n"
 source += fatpvs + "\n" + margin + "\n" + slack + "\n" + entleaf + "\n"
@@ -233,7 +253,7 @@ int main (void)
 			byte scratch[MAXLEAFS/8+8], base[MAXLEAFS/8+8];
 			memcpy(base, SV_FatPVS(org,&world), fatbytes);
 			memcpy(scratch,base,fatbytes);
-			SV_AddToFatPVS(sky, world.nodes, &world, scratch, fatbytes);
+			SV_AddToFatPVS(sky, world.nodes, &world, scratch, fatbytes, false);
 			ref_fatpvs(org,&world); ref_add(sky,world.nodes);
 			CHECK(!memcmp(scratch,ref,fatbytes), "skyroom scratch must equal base union sky");
 			before=leafpvs_calls;
@@ -316,6 +336,54 @@ int main (void)
 		fill_rows();mod_generation++;
 		CHECK(!memcmp(CLIENT_PVS(1,views[1],&split),ref_fatpvs(views[1],&split),4),"client cache reload");
 
+		/* Observer layers: liquid widening goes into its own buffer keyed on
+		   (base serial, flags); the player base must never pick it up. */
+		{
+			byte want[8]; unsigned int base_serial, liq_serial; byte *got;
+			memcpy(want,ref_fatpvs(views[0],&split),4); want[0]|=0x80;
+			CLIENT_PVS(0,views[0],&split); base_serial=sv_client_fatpvs_serial;
+			test_viewflags=1; widen_calls=0;
+			got=CLIENT_PVS(0,views[0],&split); liq_serial=sv_client_fatpvs_serial;
+			CHECK(!memcmp(got,want,4),"observer gets base plus widened leafs");
+			CHECK(liq_serial!=base_serial,"widened PVS needs its own serial");
+			CHECK(!memcmp(CLIENT_PVS(0,views[0],&split),want,4) && widen_calls==1,"unchanged flags reuse the widened PVS");
+			test_viewflags=2;
+			got=CLIENT_PVS(0,views[0],&split);
+			CHECK(widen_calls==2 && sv_client_fatpvs_serial!=liq_serial,"changed flags rebuild with a new serial");
+			CHECK(!(got[0]&0x80) || (ref_fatpvs(views[0],&split)[0]&0x80),"old flags' leafs must not linger");
+			test_viewflags=0;
+			CHECK(!memcmp(CLIENT_PVS(0,views[0],&split),ref_fatpvs(views[0],&split),4),"joining a team restores player visibility");
+			CHECK(sv_client_fatpvs_serial==base_serial,"player base cache kept intact under widening");
+			test_viewflags=VIEWPVS_IGNOREPVS;
+			got=CLIENT_PVS(0,views[0],&split);
+			CHECK(got[0]==0xff&&got[1]==0xff&&got[2]==0xff&&got[3]==0xff,"ignorepvs sees everything");
+			test_viewflags=0;
+			CHECK(!memcmp(CLIENT_PVS(0,views[0],&split),ref_fatpvs(views[0],&split),4),"leaving ignorepvs restores player visibility");
+
+			/* Players on the BSP's own table, observers merging the external
+			   one: whatever the tables disagree on, an observer must keep every
+			   leaf the player sees at the same viewpoint, and get the external
+			   table's leafs on top. */
+			{
+				byte player[8], ext[8]; int v, k;
+				for (v = 0; v < 2; v++) {
+					test_playerbsp=1; test_extratable=0; test_viewflags=0;
+					memcpy(player,CLIENT_PVS(0,views[v],&split),4);
+					memcpy(ext,ref_fatpvs(views[v],&split),4);
+					CHECK(memcmp(player,ext,4),"stub tables must disagree");
+					test_viewflags=1|8;
+					got=CLIENT_PVS(0,views[v],&split);
+					for (k = 0; k < 4; k++) {
+						CHECK((got[k]&player[k])==player[k],"observer keeps every leaf the player sees");
+						CHECK((got[k]&ext[k])==ext[k],"observer gets the external table's leafs");
+					}
+					test_viewflags=0;
+					CHECK(!memcmp(CLIENT_PVS(0,views[v],&split),player,4),"player base untouched by the observer union");
+				}
+				test_playerbsp=0; test_extratable=-1;
+			}
+		}
+
 	}
 
 	/* ---- view-contents leafs ---- */
@@ -370,7 +438,7 @@ int main (void)
 		CHECK(reuse > total / 4, "small moves should reuse the leaf");
 		CHECK(reuse < total, "large moves must walk again");
 	}
-	puts("PASS: fat PVS merges, leaf-set reuse, skyroom merges, reloads, overflow; point-in-leaf margins and cached view-contents leafs on random trees");
+	puts("PASS: fat PVS merges, leaf-set reuse, skyroom merges, observer widening layers, reloads, overflow; point-in-leaf margins and cached view-contents leafs on random trees");
 	return 0;
 }
 '''

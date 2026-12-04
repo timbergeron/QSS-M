@@ -33,6 +33,7 @@ source = r'''
 typedef enum { false, true } qboolean;
 typedef unsigned char byte;
 #define Q_memcpy memcpy
+#define Q_strlen strlen
 #define Con_Printf printf
 static void fatal(const char *message, ...) {
     fprintf(stderr, "%s\n", message);
@@ -46,12 +47,13 @@ source += "\n" + re.search(r"^#define MAX_SIGNON_BUFFERS .*$", server_h, re.M)[0
 source += "\n" + re.search(r"^#define SIGNON_SIZE\s+.*$", server, re.M)[0]
 source += "\n" + re.search(r"typedef enum multicast_e.*?} multicast_t;", extensions, re.S)[0]
 source += r'''
-enum { ss_loading, ss_active, svc_updatefrags };
+enum { ss_loading, ss_active, svc_updatefrags, svc_stufftext = 9 };
 typedef struct { int unused; } mleaf_t;
-typedef struct { mleaf_t *leafs; } model_t;
+typedef struct { mleaf_t *leafs; int numleafs; } model_t;
 typedef struct { struct { float origin[3], frags; } v; } edict_t;
 typedef struct {
-    qboolean active, pextknown, knowntoqc;
+    qboolean active, pextknown, knowntoqc, spawned;
+    qboolean forceunderwater, sent_forceunderwater;
     unsigned int protocol_pext2;
     int old_frags;
     edict_t *edict;
@@ -66,11 +68,18 @@ static struct { int maxclients; client_t *clients; } svs;
 static struct { model_t *worldmodel; } vm, *qcvm = &vm;
 static client_t *host_client;
 /* No visibility queries should occur for INIT/ALL_R. */
+/* PVS scenarios opt in by setting test_leaf/test_pvs. */
+static mleaf_t *test_leaf;
+static byte *test_pvs;
 static mleaf_t *Mod_PointInLeaf(float *org, model_t *model) {
-    (void)org; (void)model; fatal("unexpected visibility query"); return NULL;
+    (void)org; (void)model;
+    if (!test_leaf) fatal("unexpected visibility query");
+    return test_leaf;
 }
-static byte *Mod_LeafPVS(mleaf_t *leaf, model_t *model) {
-    (void)leaf; (void)model; fatal("unexpected visibility query"); return NULL;
+static byte *SV_ClientViewPVS(client_t *client, model_t *model) {
+    (void)model;
+    if (!test_pvs) fatal("unexpected visibility query");
+    return test_pvs + (client - svs.clients) * 4;
 }
 static void *Hunk_AllocName(size_t size, const char *name) {
     (void)name;
@@ -81,12 +90,13 @@ static void *Hunk_AllocName(size_t size, const char *name) {
 '''
 for declaration in (
     "void SZ_Clear (", "void *SZ_GetSpace (", "void SZ_Write (",
-    "void MSG_WriteByte (", "void MSG_WriteShort (",
+    "void MSG_WriteByte (", "void MSG_WriteShort (", "void MSG_WriteString (",
 ):
     source += function(common, declaration)
 source += function(server, "static void SV_AddSignonBuffer (void)\n{")
 source += function(server, "void SV_ReserveSignonSpace (int numbytes)\n{")
 source += function(extensions, "static void PF_multicast_internal(")
+source += function(extensions, "static void PF_multicast_pvs(")
 source += function(extensions, "static void SV_Multicast(multicast_t to, float *org, int msg_entity, unsigned int requireext2)\n{")
 source += function(server, "void SV_UpdateToReliableMessages (void)\n{")
 source += r'''
@@ -113,6 +123,25 @@ int main(int argc, char **argv) {
         clients[i].protocol_pext2 = i == 1 ? 0 : 1;
         clients[i].edict = &edicts[i];
         clients[i].message = (sizebuf_t){.data=messages[i], .maxsize=64};
+    }
+    if (scenario >= 5) {
+        /* Two visleafs; client 0's view PVS holds leaf 1, client 1's is empty. */
+        mleaf_t leafs[4] = {{0}};
+        model_t world = {.leafs=leafs, .numleafs=2};
+        byte rows[3][4] = {{1}};
+        float origin[3] = {0};
+        vm.worldmodel = &world;
+        test_pvs = rows[0];
+        test_leaf = scenario == 5 ? &leafs[3] : &leafs[1];
+        SV_Multicast(MULTICAST_PVS_R, origin, 0, 0);
+        assert(sv.multicast.cursize == 0);
+        expect_payload(&clients[0].message);
+        if (scenario == 5) /* Out-of-range leaf: reach everyone, like leaf 0. */
+            expect_payload(&clients[1].message);
+        else /* In-range leaf: per-client view PVS filters. */
+            assert(clients[1].message.cursize == 0);
+        assert(clients[2].message.cursize == 0);
+        return 0;
     }
     SV_AddSignonBuffer();
     sv.state = scenario == 4 ? ss_loading : ss_active;
@@ -169,6 +198,7 @@ with tempfile.TemporaryDirectory(prefix="qssm-multicast-init-") as tmp:
     for scenario, name in enumerate((
         "late-join retention", "single delivery", "extension filtering",
         "buffer rollover", "loading-time init",
+        "pvs out-of-range leaf", "pvs view filter",
     )):
         result = subprocess.run([str(path / "multicast"), str(scenario)],
                                 capture_output=True, text=True)

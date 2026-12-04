@@ -426,6 +426,17 @@ static inline void SV_PushCache_RefreshEdict (const edict_t *ent)
 #define PVSF_MODE_MASK		0x3
 #define PVSF_NOREMOVE		0x80
 
+// .viewpvsflags on a client edict (QSSM_SV_VIEWPVSFLAGS): what the server lets
+// that client see past the map's player visibility, e.g. for observers.
+#define VIEWPVS_WATER		0x1		// see entities through water
+#define VIEWPVS_SLIME		0x2
+#define VIEWPVS_LAVA		0x4
+#define VIEWPVS_TELE		0x8
+#define VIEWPVS_LIQUIDS		(VIEWPVS_WATER|VIEWPVS_SLIME|VIEWPVS_LAVA|VIEWPVS_TELE)
+#define VIEWPVS_IGNOREPVS	0x10	// send every entity regardless of visibility
+#define VIEWPVS_ALL			(VIEWPVS_LIQUIDS|VIEWPVS_IGNOREPVS)
+byte *SV_ClientViewPVS (struct client_s *client, struct qmodel_s *worldmodel);
+
 //============================================================================
 
 extern	cvar_t	teamplay;

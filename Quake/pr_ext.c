@@ -5924,6 +5924,33 @@ static void PF_multicast_internal(qboolean reliable, byte *pvs, unsigned int req
 		}
 	}
 }
+//MULTICAST_PVS: each client by its own view PVS, so players and observers
+//(and an external .vis kept from players) get events exactly as they get entities.
+static void PF_multicast_pvs(qboolean reliable, const float *org, unsigned int requireext2)
+{
+	unsigned int i;
+	mleaf_t *leaf = Mod_PointInLeaf((float *)org, qcvm->worldmodel);
+	int cluster = (int)(leaf - qcvm->worldmodel->leafs) - 1;	//pvs is 1-based, leaf 0 is discarded.
+
+	for (i = 0; i < (unsigned int)svs.maxclients; i++)
+	{
+		byte *pvs;
+		if (!svs.clients[i].active || !svs.clients[i].edict)
+			continue;
+		if (requireext2 && !(svs.clients[i].protocol_pext2 & requireext2))
+			continue;
+		if (cluster >= 0 && cluster < qcvm->worldmodel->numleafs)	//out-of-range leafs reach everyone, like leaf 0
+		{
+			pvs = SV_ClientViewPVS(&svs.clients[i], qcvm->worldmodel);
+			if (!(pvs[cluster>>3] & (1<<(cluster&7))))
+				continue;
+		}
+		if (reliable)
+			SZ_Write(&svs.clients[i].message, sv.multicast.data, sv.multicast.cursize);
+		else
+			SZ_Write(&svs.clients[i].datagram, sv.multicast.data, sv.multicast.cursize);
+	}
+}
 //FIXME: shouldn't really be using pext2, but we don't track the earlier extensions, and it should be safe enough.
 static void SV_Multicast(multicast_t to, float *org, int msg_entity, unsigned int requireext2)
 {
@@ -5953,7 +5980,7 @@ static void SV_Multicast(multicast_t to, float *org, int msg_entity, unsigned in
 		break;
 	case MULTICAST_PVS_R:
 	case MULTICAST_PVS_U:
-		PF_multicast_internal(to==MULTICAST_PVS_R, Mod_LeafPVS(Mod_PointInLeaf(org, qcvm->worldmodel), qcvm->worldmodel), requireext2);
+		PF_multicast_pvs(to==MULTICAST_PVS_R, org, requireext2);
 		break;
 	case MULTICAST_ONE_R:
 	case MULTICAST_ONE_U:
@@ -13290,6 +13317,7 @@ static const qcextension_t qcextensions[] =
 	{"FTE_TE_STANDARDEFFECTBUILTINS",	NULL,	NULL,	QCEVM_SS|QCEVM_CS},
 	//FTE_MVD_PLAYERSTATS: not advertised, getplayerstat only reports the local view player (no mvd playback).
 	{"KRIMZON_SV_PARSECLIENTCOMMAND"},
+	{"QSSM_SV_VIEWPVSFLAGS",	NULL,	NULL,	QCEVM_SS},	//.float viewpvsflags on a client widens what it is sent (observers seeing through liquids).
 	{"ZQ_QC_STRINGS",			PR_NotQEX},
 };
 
@@ -14427,6 +14455,14 @@ void PR_DumpPlatform_f(void)
 	fprintf(f, "const float STAT_USER = 32;			/* Custom user stats start here (lower values are reserved for engine use). */\n");
 	fprintf(f, "const float STAT_QSSM_WHEEL_WEAPONS = %i;	/* QSS-M opt-in EV_INTEGER clientstat for canonical weapon wheel ownership bits. */\n", STAT_QSSM_WHEEL_WEAPONS);
 	fprintf(f, "const float STAT_QSSM_WHEEL_ACTIVE = %i;	/* QSS-M opt-in EV_INTEGER clientstat for the current weapon in canonical wheel bits. */\n", STAT_QSSM_WHEEL_ACTIVE);
+	if (targs & SS)
+	{
+		fprintf(f, "const float VIEWPVS_WATER = %i;	/* QSSM_SV_VIEWPVSFLAGS: set in a client's .viewpvsflags to send it entities seen through water (observers). */\n", VIEWPVS_WATER);
+		fprintf(f, "const float VIEWPVS_SLIME = %i;\n", VIEWPVS_SLIME);
+		fprintf(f, "const float VIEWPVS_LAVA = %i;\n", VIEWPVS_LAVA);
+		fprintf(f, "const float VIEWPVS_TELE = %i;\n", VIEWPVS_TELE);
+		fprintf(f, "const float VIEWPVS_IGNOREPVS = %i;	/* send this client every entity regardless of visibility. */\n", VIEWPVS_IGNOREPVS);
+	}
 	//these can be used for both custom stats and for reflection
 	fprintf(f, "const float EV_VOID = %i;\n", ev_void);
 	fprintf(f, "const float EV_STRING = %i;\n", ev_string);
