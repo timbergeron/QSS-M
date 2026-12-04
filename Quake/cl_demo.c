@@ -2402,6 +2402,7 @@ void CL_StopPlayback (void)
 	cls.demofilestart = 0; // woods (iw) #democontrols
 	cls.state = ca_disconnected;
 	cl.forceunderwater = false;
+	R_ClearMapDlights ();
 
 	VEC_CLEAR(demo_rewind.frames); // woods (iw) #democontrols
 	VEC_CLEAR(demo_rewind.frame_events); // woods (iw) #democontrols

@@ -1979,6 +1979,7 @@ void R_SetupView (void)
 
 	// Need to do those early because we now update dynamic light maps during R_MarkSurfaces
 	R_AnimateLight ();
+	R_UpdateMapDlights ();
 	if (dynamic_was_enabled && !r_dynamic.value)
 		R_ClearCachedDynamicLights ();
 	dynamic_was_enabled = r_dynamic.value != 0;

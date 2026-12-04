@@ -392,6 +392,7 @@ void CL_ClearState (void)
 
 // clear other arrays
 	memset (cl_dlights, 0, sizeof(cl_dlights));
+	R_ClearMapDlights ();
 	memset (cl_lightstyle, 0, sizeof(cl_lightstyle));
 	memset (cl_temp_entities, 0, sizeof(cl_temp_entities));
 	memset (cl_beams, 0, sizeof(cl_beams));
@@ -954,6 +955,7 @@ static void CL_DisconnectInternal(const char *transferhost)
 	cl.intermission = 0;
 	cl.forceunderwater = false;
 	cl.worldmodel = NULL;
+	R_ClearMapDlights ();
 	cl.sendprespawn = false;
 	memset(lastconnected, '\0', sizeof(lastconnected)); // woods #identify+
 	cl.matchinp = 0; // woods
@@ -1364,7 +1366,7 @@ static dlight_t *CL_InitDlight (dlight_t *dl, int key)
 
 static qboolean CL_DlightExpired (const dlight_t *dl)
 {
-	return dl->die < cl.time || (dl->spawn > cl.time && cl.protocol_pext2 && cls.demoplayback);
+	return dl->map_intensity > 0 || dl->die < cl.time || (dl->spawn > cl.time && cl.protocol_pext2 && cls.demoplayback);
 }
 
 dlight_t *CL_AllocDlight (int key)

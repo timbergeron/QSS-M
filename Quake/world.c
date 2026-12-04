@@ -1568,6 +1568,27 @@ qboolean SV_SlowRecursiveHullCheck (hull_t *hull, int num, float p1f, float p2f,
 }
 
 
+static int SV_TraceHullFast (const hull_t *hull, const vec3_t start, const vec3_t end, trace_t *trace, unsigned int hitcontents)
+{
+	struct rhtctx_s ctx;
+	VectorCopy (start, ctx.start);
+	VectorCopy (end, ctx.end);
+	ctx.clipnodes = hull->clipnodes;
+	ctx.planes = hull->planes;
+	ctx.hitcontents = hitcontents;
+	return Q1BSP_RecursiveHullTrace (&ctx, hull->firstclipnode, 0, 1, ctx.start, ctx.end, trace);
+}
+
+qboolean SV_HullLineClear (const hull_t *hull, const vec3_t start, const vec3_t end)
+{
+	trace_t trace = {0};
+	if (!hull || !hull->clipnodes || !hull->planes)
+		return false;
+	trace.allsolid = true;
+	trace.fraction = 1;
+	return SV_TraceHullFast (hull, start, end, &trace, CONTENTMASK_FROMQ1(CONTENTS_SOLID)) == rht_empty && !trace.startsolid;
+}
+
 /*
 ==================
 SV_RecursiveHullCheck
@@ -1597,15 +1618,7 @@ qboolean SV_RecursiveHullCheck (hull_t *hull, vec3_t p1, vec3_t p2, trace_t *tra
 		return true;
 	}
 	else
-	{
-		struct rhtctx_s ctx;
-		VectorCopy(p1, ctx.start);
-		VectorCopy(p2, ctx.end);
-		ctx.clipnodes = hull->clipnodes;
-		ctx.planes = hull->planes;
-		ctx.hitcontents = hitcontents;
-		return Q1BSP_RecursiveHullTrace(&ctx, hull->firstclipnode, 0, 1, p1, p2, trace) != rht_impact;
-	}
+		return SV_TraceHullFast (hull, p1, p2, trace, hitcontents) != rht_impact;
 }
 
 static qboolean SV_PointOnTraceSurface (const qmodel_t *model, const msurface_t *surface, const vec3_t point)

@@ -545,6 +545,11 @@ extern int lightmap_count;	//allocated lightmaps
 // must call this AFTER R_BuildLightMap writes the staging bytes, never before.
 void R_LightmapMarkDirtyRect (struct lightmap_s *lm, int light_s, int light_t, int smax, int tmax);
 float R_DlightStyleScale (const dlight_t *light);
+void R_ClearMapDlights (void);
+void R_ParseMapDlights (void);
+void R_UpdateMapDlights (void);
+qboolean R_DlightTouchesSurface (const dlight_t *light, const vec3_t origin, const vec3_t cone_dir, const msurface_t *surf);
+float R_MapDlightFalloff (const dlight_t *light, const vec3_t delta, float distance);
 
 extern qboolean r_drawflat_cheatsafe, r_fullbright_cheatsafe, r_lightmap_cheatsafe, r_drawworld_cheatsafe; //johnfitz
 
@@ -592,7 +597,7 @@ qboolean R_CullModelForEntityTransform (entity_t *e, const vec3_t origin, const 
 void R_RotateForEntity (vec3_t origin, vec3_t angles, entity_t *e);
 void R_ApplyEntityRotation (const vec3_t angles, const entity_t *e);
 void R_EntityAxisToLocal (const entity_t *e, vec3_t point);
-void R_MarkLights (dlight_t *light, vec3_t lightorg, int framecount, int num, mnode_t *node);
+void R_MarkLights (const dlight_t *light, const vec3_t lightorg, const vec3_t cone_dir, int framecount, int num, mnode_t *node);
 
 void R_InitParticles (void);
 void R_DrawParticles (qboolean opaque);

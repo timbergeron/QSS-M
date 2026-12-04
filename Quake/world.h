@@ -109,6 +109,7 @@ void PR_SetTraceGlobals (const trace_t *trace, qboolean pointtrace);
 // passedict is explicitly excluded from clipping checks (normally NULL)
 
 qboolean SV_RecursiveHullCheck (hull_t *hull, vec3_t p1, vec3_t p2, trace_t *trace, unsigned int hitcontents);
+qboolean SV_HullLineClear (const hull_t *hull, const vec3_t start, const vec3_t end);
 
 qmodel_t *PR_CSQC_GetModel(int idx);
 #endif	/* _QUAKE_WORLD_H */

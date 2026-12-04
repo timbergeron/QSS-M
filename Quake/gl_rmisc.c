@@ -929,6 +929,7 @@ static void R_NewMap_Load (void)
 	RNEWMAP_MARK("sky");
 	Fog_NewMap (); //johnfitz -- global fog in worldspawn
 	R_ParseWorldspawn (); //ericw -- wateralpha, lavaalpha, telealpha, slimealpha in worldspawn
+	R_ParseMapDlights ();
 	CShift_ParseWorldspawn (); //infin -- cshiftwater, cshiftslime, cshiftlava in worldspawn // woods tag
 	RNEWMAP_MARK("worldspawn");
 
