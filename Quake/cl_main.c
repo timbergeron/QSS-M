@@ -366,6 +366,7 @@ static qboolean cl_ctfpug_any_swapped = false;
 
 void CL_ClearState (void)
 {
+	SCR_CenterPrintClear ();	// covers disconnect -> playdemo; a plain disconnect keeps a kick reason readable
 	memset (&cl_csqcstatus, 0, sizeof (cl_csqcstatus));	// cl_status mustn't show the last server's csqc during signon
 	cl_ctfpug_any_swapped = false;
 	CL_Translate_MapChanged();

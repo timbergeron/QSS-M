@@ -7020,6 +7020,7 @@ static void COM_Game_f (void)
 		Host_Modvote_Reset();
 		Host_ShutdownServer(true);
 		Host_ClearMemory (); // woods -- clear allocated mem on game switches
+		SCR_CenterPrintClear ();	// a centerprint frozen behind the menu would show over the new game's demos
 
 		//Write config file
 		//fixme -- writing configs without reloading when switching between many mods is SERIOUSLY dangerous. ignore if no 'exec default.cfg' commands were used?

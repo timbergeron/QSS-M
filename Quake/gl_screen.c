@@ -257,6 +257,23 @@ extern qboolean WordFilter_Check(const char* text, char* dest_buffer, size_t buf
 
 /*
 ==============
+SCR_CenterPrintClear
+
+Drop the centerprint's text along with its timer: intermission and finale drawing
+ignore the timer, so leftover text could show if a new finale's message never
+reaches SCR_CenterPrint (CSQC consumed it). from vkQuake 1e11785
+==============
+*/
+void SCR_CenterPrintClear (void)
+{
+	scr_centertime_off = 0;
+	scr_centerstring[0] = 0;
+	scr_center_lines = 0;
+	scr_center_maxcols = 0;
+}
+
+/*
+==============
 SCR_GetCenterPrintWrapLimit -- woods (ironwail) #centerprintwrap
 
 Returns the maximum number of chars to be printed on a single line.
