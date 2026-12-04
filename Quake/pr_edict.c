@@ -125,6 +125,14 @@ void ED_Free (edict_t *ed)
 {
 	extern edict_t *bbox_focus;
 
+	// freeing it again would restart its reuse delay and wipe nothing; e.g. walking up to
+	// the E1M1 gate in start.bsp, where an onlyregistered trigger killtargets itself
+	if (ed->free)
+	{
+		Con_DPrintf ("ED_Free: edict %i is already free\n", NUM_FOR_EDICT (ed));
+		return;
+	}
+
 	if (ed == bbox_focus)
 		bbox_focus = NULL;
 
