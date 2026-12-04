@@ -459,7 +459,7 @@ void GLMesh_LoadVertexBuffers (void)
 	}
 }
 
-static void GLMesh_DeleteVertexBuffer (qmodel_t *m)
+void GLMesh_DeleteVertexBuffer (qmodel_t *m)
 {
 	if (m->meshvbo)
 		GL_DeleteBuffersFunc (1, &m->meshvbo);

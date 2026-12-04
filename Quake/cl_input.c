@@ -388,7 +388,7 @@ qboolean CL_InCutscene (void)
 	// Scripted cameras hide the weapon and set the angle on each snapshot.
 	// Use the server's weapon model, independent of viewmodel drawing.
 	return cls.state == ca_connected && !cls.demoplayback && cl.setangle_hist_count > 0 &&
-		cl.last_setangle_mtime == cl.mtime[0] && !CL_ViewWeaponModel ();
+		cl.last_setangle_mtime == cl.mtime[0] && !(cl.items & IT_INVISIBILITY) && !CL_ViewWeaponModel ();
 }
 
 /*

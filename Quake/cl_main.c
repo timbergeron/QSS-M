@@ -392,6 +392,7 @@ void CL_ClearState (void)
 
 // clear other arrays
 	memset (cl_dlights, 0, sizeof(cl_dlights));
+	R_ClearMapDlights ();
 	memset (cl_lightstyle, 0, sizeof(cl_lightstyle));
 	memset (cl_temp_entities, 0, sizeof(cl_temp_entities));
 	memset (cl_beams, 0, sizeof(cl_beams));
@@ -954,6 +955,7 @@ static void CL_DisconnectInternal(const char *transferhost)
 	cl.intermission = 0;
 	cl.forceunderwater = false;
 	cl.worldmodel = NULL;
+	R_ClearMapDlights ();
 	cl.sendprespawn = false;
 	memset(lastconnected, '\0', sizeof(lastconnected)); // woods #identify+
 	cl.matchinp = 0; // woods
@@ -2454,7 +2456,8 @@ static void CL_InterpolateViewAngles (float frac)
 	// Alkaline keeps the weapon visible and sends setangle while straightening
 	// the view after an instant teleport. Interpolate its roll while drawing
 	// the current local aim, so interpolation doesn't pull that aim backward.
-	if ((cl.mviewangles[0][ROLL] || cl.mviewangles[1][ROLL]) && CL_ViewWeaponModel ())
+	if (!cl.eyecam && cl.observer[0] != 'y' &&
+		(cl.mviewangles[0][ROLL] || cl.mviewangles[1][ROLL]) && CL_ViewWeaponModel ())
 	{
 		cl.lerpangles[PITCH] = cl.viewangles[PITCH];
 		cl.lerpangles[YAW] = cl.viewangles[YAW];

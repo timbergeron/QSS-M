@@ -67,6 +67,9 @@ int main(void)
     assert(!CL_InCutscene());
     cl.mtime[0] = cl.last_setangle_mtime = 5;
     cl.setangle_hist_count = 1;
+    cl.items = IT_INVISIBILITY;
+    assert(!CL_InCutscene());
+    cl.items = 0;
     assert(CL_InCutscene());
     in_left.state = 6;  // taps should be consumed while control is locked
     in_lookup.state = 6;
@@ -110,6 +113,10 @@ int main(void)
     VectorCopy(cl.setangle_hist[1].angles, cl.mviewangles[1]);
     VectorCopy(cl.setangle_hist[2].angles, cl.mviewangles[0]);
     assert(!CL_InCutscene());
+    cl.eyecam = true;
+    CL_InterpolateViewAngles(.5f);
+    assert(cl.lerpangles[PITCH] == 11 && cl.lerpangles[YAW] == 48);
+    cl.eyecam = false;
     for (int cubic = 0; cubic <= 1; cubic++)
     {
         cl_smoothcam_cubic.value = (float)cubic;

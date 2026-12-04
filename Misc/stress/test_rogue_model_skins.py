@@ -99,8 +99,10 @@ def render_case(engine, base, paks, case):
               'playdemo fixture'] + ['wait'] * 72
     if case == 'video-restart':
         config += ['vid_unlock', 'vid_restart'] + ['wait'] * 10
-    if case == 'live-disable':
+    if case in ('live-disable', 'live-toggle-client-arrays'):
         config += ['r_replacemodels ""'] + ['wait'] * 10
+    if case == 'live-toggle-client-arrays':
+        config += ['r_replacemodels md5mesh'] + ['wait'] * 10
     if case == 'gamedir-reload':
         config += ['game id1', 'wait', 'game rogue', 'wait',
                    'r_replacemodels md5mesh', 'playdemo fixture'] + ['wait'] * 72
@@ -111,7 +113,7 @@ def render_case(engine, base, paks, case):
             '-width', '320', '-height', '240']
     if game.name != 'rogue':
         args += ['-game', game.name]
-    if case == 'client-arrays':
+    if case in ('client-arrays', 'live-toggle-client-arrays'):
         args += ['-novbo']
     args += ['+exec', 'fixture.cfg']
     result = subprocess.run(args, timeout=45, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -154,6 +156,7 @@ def main():
         'client-arrays': ('blue', 'magenta'),
         'disabled': ('blue', 'blue'),
         'live-disable': ('blue', 'blue'),
+        'live-toggle-client-arrays': ('blue', 'magenta'),
         'gamedir-reload': ('blue', 'magenta'),
         'higher-mdl': ('blue', 'blue'),
         'higher-md5': ('green', 'green'),

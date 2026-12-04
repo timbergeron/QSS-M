@@ -1582,6 +1582,8 @@ static int SV_TraceHullFast (const hull_t *hull, const vec3_t start, const vec3_
 qboolean SV_HullLineClear (const hull_t *hull, const vec3_t start, const vec3_t end)
 {
 	trace_t trace = {0};
+	if (!hull || !hull->clipnodes || !hull->planes)
+		return false;
 	trace.allsolid = true;
 	trace.fraction = 1;
 	return SV_TraceHullFast (hull, start, end, &trace, CONTENTMASK_FROMQ1(CONTENTS_SOLID)) == rht_empty && !trace.startsolid;

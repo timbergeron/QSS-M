@@ -144,6 +144,20 @@ typedef struct
 static map_dlight_t map_dlights[MAX_DLIGHTS];
 static int num_map_dlights;
 
+static void R_ClearMapDlightSlots (void)
+{
+	for (int i = 0; i < MAX_DLIGHTS; i++)
+		if (cl_dlights[i].map_intensity > 0)
+			memset (&cl_dlights[i], 0, sizeof(cl_dlights[i]));
+}
+
+void R_ClearMapDlights (void)
+{
+	if (num_map_dlights)
+		R_ClearMapDlightSlots ();
+	num_map_dlights = 0;
+}
+
 static const char *R_ReadMapDlightEntity (const char *data, map_dlight_t *ent)
 {
 	char key[64];
@@ -233,12 +247,12 @@ static const char *R_ReadMapDlightEntity (const char *data, map_dlight_t *ent)
 
 void R_ParseMapDlights (void)
 {
-	const char *data = cl.worldmodel->entities;
+	const char *data = cl.worldmodel ? cl.worldmodel->entities : NULL;
 	const qboolean coop = cl.gametype == GAME_COOP && cl.maxclients > 1;
 	qboolean any_targets = false;
 	map_dlight_t ent;
 
-	num_map_dlights = 0;
+	R_ClearMapDlights ();
 	if (!data || !strstr(data, "dynamiclight"))
 		return;
 	while (data && (data = R_ReadMapDlightEntity(data, &ent)) != NULL)
@@ -295,17 +309,29 @@ void R_ParseMapDlights (void)
 		Con_DPrintf ("Loaded %d rerelease dynamiclight entities\n", num_map_dlights);
 }
 
+static void R_SetMapDlightSlot (int slot, const map_dlight_t *map, float fade)
+{
+	cl_dlights[slot] = map->light;
+	cl_dlights[slot].map_intensity *= fade;
+	cl_dlights[slot].die = cl.time;
+	cl_dlights[slot].spawn = cl.mtime[0];
+}
+
+static qboolean R_MapDlightSlotFree (int slot)
+{
+	return !cl_dlights[slot].radius || cl_dlights[slot].die < cl.time;
+}
+
 void R_UpdateMapDlights (void)
 {
-	int slot = MAX_DLIGHTS - 1;
+	struct { int index; float fade; } displaced[MAX_DLIGHTS];
+	int count = 0, slot = MAX_DLIGHTS - 1;
 
 	if (!num_map_dlights)
 		return;
-	for (int i = 0; i < MAX_DLIGHTS; i++)
-		if (cl_dlights[i].map_intensity > 0)
-			memset (&cl_dlights[i], 0, sizeof(cl_dlights[i]));
+	R_ClearMapDlightSlots ();
 
-	if (!r_refdef.drawworld || !r_dynamic.value || gl_flashblend.value)
+	if (!cl.worldmodel || !r_refdef.drawworld || !r_dynamic.value || gl_flashblend.value)
 		return;
 	for (int i = 0; i < num_map_dlights; i++)
 	{
@@ -323,28 +349,78 @@ void R_UpdateMapDlights (void)
 		}
 		if (R_DlightStyleScale(&map->light) <= 0)
 			continue;
-		while (slot >= 0 && cl_dlights[slot].radius && cl_dlights[slot].die >= cl.time)
+		int preferred = MAX_DLIGHTS - 1 - i;
+		if (R_MapDlightSlotFree (preferred))
+			R_SetMapDlightSlot (preferred, map, fade);
+		else
+		{
+			displaced[count].index = i;
+			displaced[count++].fade = fade;
+		}
+	}
+	// Place overflow after all visible lights have claimed their preferred slots.
+	for (int i = 0; i < count; i++)
+	{
+		while (slot >= 0 && !R_MapDlightSlotFree (slot))
 			slot--;
 		if (slot < 0)
 			break;
-		cl_dlights[slot] = map->light;
-		cl_dlights[slot].map_intensity *= fade;
-		cl_dlights[slot].die = cl.time;
-		cl_dlights[slot].spawn = cl.mtime[0];
-		slot--;
+		R_SetMapDlightSlot (slot--, &map_dlights[displaced[i].index], displaced[i].fade);
 	}
 }
 
-qboolean R_MapDlightTouchesSurface (const dlight_t *light, const vec3_t origin, const msurface_t *surf)
+static qboolean R_MapDlightTouchesSurface (const dlight_t *light, const vec3_t origin, const vec3_t cone_dir,
+	const msurface_t *surf, float side)
 {
 	vec3_t delta;
-	float side = DotProduct(origin, surf->plane->normal) - surf->plane->dist;
 
 	if ((surf->flags & SURF_PLANEBACK) ? side >= 0 : side <= 0)
 		return false;
 	for (int i = 0; i < 3; i++)
 		delta[i] = origin[i] - CLAMP(surf->mins[i], origin[i], surf->maxs[i]);
-	return DotProduct(delta, delta) < light->radius * light->radius;
+	if (DotProduct(delta, delta) >= light->radius * light->radius)
+		return false;
+	if (cone_dir && light->cone_cos > -1)
+	{
+		vec3_t extent;
+		for (int i = 0; i < 3; i++)
+		{
+			extent[i] = (surf->maxs[i] - surf->mins[i]) * 0.5f;
+			delta[i] = surf->mins[i] + extent[i] - origin[i];
+		}
+		// The face fits inside its bounding sphere. Reject it only if the
+		// sphere lies entirely outside the cone in the axial cross-section.
+		float axial = DotProduct(delta, cone_dir);
+		float radial = sqrtf(q_max(0.f, DotProduct(delta, delta) - axial * axial));
+		float sine = sqrtf(q_max(0.f, 1.f - light->cone_cos * light->cone_cos));
+		if (radial * light->cone_cos - axial * sine > VectorLength(extent) + DIST_EPSILON)
+			return false;
+	}
+	return true;
+}
+
+qboolean R_DlightTouchesSurface (const dlight_t *light, const vec3_t origin, const vec3_t cone_dir,
+	const msurface_t *surf)
+{
+	float facedist = DotProduct(origin, surf->plane->normal) - surf->plane->dist;
+	float maxdist = light->radius * light->radius;
+	vec3_t impact;
+	float l;
+	int s, t;
+
+	if (facedist * facedist >= maxdist)
+		return false;
+	if (light->map_intensity > 0)
+		return R_MapDlightTouchesSurface (light, origin, cone_dir, surf, facedist);
+
+	VectorMA (origin, -facedist, surf->plane->normal, impact);
+	l = DotProduct (impact, surf->lmvecs[0]) + surf->lmvecs[0][3];
+	s = l;
+	s = l - CLAMP(0, s, surf->extents[0]);
+	l = DotProduct (impact, surf->lmvecs[1]) + surf->lmvecs[1][3];
+	t = l;
+	t = l - CLAMP(0, t, surf->extents[1]);
+	return s*s + t*t + facedist*facedist < maxdist;
 }
 
 // Rerelease falloff. The cone angle is measured from its axis to the edge.
@@ -578,14 +654,12 @@ DYNAMIC LIGHTS
 R_MarkLights -- johnfitz -- rewritten to use LordHavoc's lighting speedup
 =============
 */
-void R_MarkLights (dlight_t *light, vec3_t lightorg, int framecount, int num, mnode_t *node)
+void R_MarkLights (const dlight_t *light, const vec3_t lightorg, const vec3_t cone_dir, int framecount, int num, mnode_t *node)
 {
 	mplane_t	*splitplane;
 	msurface_t	*surf;
-	vec3_t		impact;
-	float		dist, facedist, l, maxdist;
+	float		dist;
 	unsigned int i;
-	int			 j, s, t;
 
 start:
 
@@ -617,8 +691,6 @@ start:
 		goto start;
 	}
 
-	maxdist = light->radius*light->radius;
-
 	if (!cl.worldmodel) // woods
 	{
 		Con_DPrintf("cl.worldmodel is null in R_MarkLights\n");
@@ -644,24 +716,8 @@ start:
 					(long)(surf - cl.worldmodel->surfaces));
 				continue;           /* skip this surface, process the rest */
 			}
-			
-			facedist = DotProduct(lightorg, surf->plane->normal)
-				- surf->plane->dist;
-			if (facedist * facedist >= maxdist)
-				continue;
-			
-			for (j=0 ; j<3 ; j++)
-				impact[j] = lightorg[j] - surf->plane->normal[j]*facedist;
-			// clamp center of light to corner and check brightness
-			l = DotProduct (impact, surf->lmvecs[0]) + surf->lmvecs[0][3];
-			s = l;if (s < 0) s = 0;else if (s > surf->extents[0]) s = surf->extents[0];
-			s = l - s;
-			l = DotProduct (impact, surf->lmvecs[1]) + surf->lmvecs[1][3];
-			t = l;if (t < 0) t = 0;else if (t > surf->extents[1]) t = surf->extents[1];
-			t = l - t;
-			// compare to minimum light
-			if (light->map_intensity > 0 ? R_MapDlightTouchesSurface(light, lightorg, surf) :
-				(s*s+t*t+facedist*facedist) < maxdist)
+
+			if (R_DlightTouchesSurface (light, lightorg, cone_dir, surf))
 			{
 				if (surf->dlightframe != framecount) // not dynamic until now
 				{
@@ -674,9 +730,9 @@ start:
 	}
 
 	if (node->children[0]->contents >= 0)
-		R_MarkLights (light, lightorg, framecount, num, node->children[0]);
+		R_MarkLights (light, lightorg, cone_dir, framecount, num, node->children[0]);
 	if (node->children[1]->contents >= 0)
-		R_MarkLights (light, lightorg, framecount, num, node->children[1]);
+		R_MarkLights (light, lightorg, cone_dir, framecount, num, node->children[1]);
 }
 
 /*
@@ -691,7 +747,7 @@ void R_PushDlights (void)
 
 	if (gl_flashblend.value)
 		return;
-	if (!r_refdef.drawworld)
+	if (!cl.worldmodel || !r_refdef.drawworld)
 		return;
 	l = cl_dlights;
 
@@ -705,7 +761,7 @@ void R_PushDlights (void)
 
 		if (l->die < cl.time || !l->radius || R_DlightStyleScale(l) <= 0.0f)
 			continue;
-		R_MarkLights (l, l->origin, r_framecount, i, cl.worldmodel->nodes);
+		R_MarkLights (l, l->origin, l->cone_dir, r_framecount, i, cl.worldmodel->nodes);
 	}
 }
 

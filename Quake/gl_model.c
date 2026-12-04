@@ -550,6 +550,7 @@ void Mod_ResetAll (void)
 		{
 			if (mod->rogue_md5->cache.data)
 				Cache_Free (&mod->rogue_md5->cache);
+			TexMgr_FreeTexturesForOwner (mod->rogue_md5);
 			Z_Free (mod->rogue_md5);
 		}
 		TexMgr_FreeTexturesForOwner (mod); //includes any Mod_ClearAll() kept for a later load
@@ -7714,8 +7715,15 @@ void Mod_ReloadLighting (void)
 
 static void Mod_InvalidateRogueMD5 (qmodel_t *replacement)
 {
+	qboolean had_vbo = replacement->meshvbo || replacement->meshindexesvbo;
+
+	GLMesh_DeleteVertexBuffer (replacement);
+	if (had_vbo)
+		GL_ClearBufferBindings ();
 	if (replacement->cache.data)
 		Cache_Free (&replacement->cache);
+	else
+		TexMgr_FreeTexturesForOwner (replacement);
 	replacement->needload = true;
 }
 

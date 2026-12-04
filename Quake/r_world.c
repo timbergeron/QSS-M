@@ -8561,6 +8561,7 @@ static void RSceneCache_AddTeleportSurface(struct rscenecache_s *cache, msurface
 // alone. Moving a light by one unit changes a texel by at most one light level,
 // so smaller drifts accumulate until they cross that and are then rebuilt.
 #define RSCENECACHE_DLIGHT_EPSILON 1.0f
+#define RSCENECACHE_MAP_INTENSITY_EPSILON 0.01f
 static struct
 {
 	qboolean valid;
@@ -8604,7 +8605,8 @@ static qboolean RSceneCache_DlightsMatchLastJob (const struct rscenecache_s *cac
 		if (DotProduct (delta, delta) > eps * eps ||
 			fabs (cur->radius - old->radius) > eps ||
 			cur->minlight != old->minlight ||
-			cur->map_intensity != old->map_intensity ||
+			((cur->map_intensity > 0) != (old->map_intensity > 0)) ||
+			fabsf (cur->map_intensity - old->map_intensity) > RSCENECACHE_MAP_INTENSITY_EPSILON ||
 			cur->cone_cos != old->cone_cos ||
 			!VectorCompare (cur->cone_dir, old->cone_dir) ||
 			!VectorCompare (cur->color, old->color))
@@ -8779,10 +8781,8 @@ static void RSceneCache_MarkDlightSurfs (qmodel_t *model, dlight_t *light, vec3_
 {
 	mplane_t	*splitplane;
 	msurface_t	*surf;
-	vec3_t		impact;
-	float		dist, facedist, l, maxdist;
+	float		dist;
 	unsigned int i;
-	int			 j, s, t;
 
 start:
 
@@ -8814,8 +8814,6 @@ start:
 		goto start;
 	}
 
-	maxdist = light->radius*light->radius;
-
 	if (node->firstsurface >= 0 &&
 		node->firstsurface + node->numsurfaces <= (unsigned int)model->numsurfaces)
 	{
@@ -8831,23 +8829,7 @@ start:
 				|| surf->plane >= model->planes + model->numplanes)
 				continue;           /* skip this surface, process the rest */
 
-			facedist = DotProduct(lightorg, surf->plane->normal)
-				- surf->plane->dist;
-			if (facedist * facedist >= maxdist)
-				continue;
-
-			for (j=0 ; j<3 ; j++)
-				impact[j] = lightorg[j] - surf->plane->normal[j]*facedist;
-			// clamp center of light to corner and check brightness
-			l = DotProduct (impact, surf->lmvecs[0]) + surf->lmvecs[0][3];
-			s = l;if (s < 0) s = 0;else if (s > surf->extents[0]) s = surf->extents[0];
-			s = l - s;
-			l = DotProduct (impact, surf->lmvecs[1]) + surf->lmvecs[1][3];
-			t = l;if (t < 0) t = 0;else if (t > surf->extents[1]) t = surf->extents[1];
-			t = l - t;
-			// compare to minimum light
-			if (light->map_intensity > 0 ? R_MapDlightTouchesSurface(light, lightorg, surf) :
-				(s*s+t*t+facedist*facedist) < maxdist)
+			if (R_DlightTouchesSurface (light, lightorg, light->cone_dir, surf))
 			{
 				if (surf->dlightframe != framecount) // not dynamic until now
 				{
