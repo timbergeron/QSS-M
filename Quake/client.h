@@ -726,6 +726,7 @@ void CL_FlushLagMoves (void); // woods #pqlag -- send everything still queued (l
 void CL_ResetLagMoves (void); // woods #pqlag -- discard the queue (disconnect)
 int  CL_ReadFromServer (void);
 void CL_SysinfoFrame (void);
+qboolean CL_InCutscene (void);
 void CL_AdjustAngles (void);
 void CL_BaseMove (usercmd_t *cmd, qboolean isfinal);
 void CL_FinishMove(usercmd_t *cmd, qboolean isfinal);

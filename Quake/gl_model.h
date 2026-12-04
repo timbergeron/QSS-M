@@ -622,6 +622,9 @@ typedef struct qmodel_s
 	byte		*meshvboptr;		//for non-vbo fallback.
 	GLuint		 meshindexesvbo;
 	byte		*meshindexesvboptr;	//for non-ebo fallback.
+	struct qmodel_s	*rogue_md5;		// separate render model for shared Rogue skins
+	struct qmodel_s	*rogue_original;	// original MDL for a render model
+	qboolean	rogue_md5_enabled;
 
 //
 // additional model data
@@ -671,6 +674,7 @@ extern int	mod_generation;	// bumped whenever model data may be freed or replace
 qmodel_t *Mod_ForName (const char *name, qboolean crash);
 qmodel_t *Mod_TryForName (const char *name);
 void	Mod_ForEachModel(void(*callback)(qmodel_t *mod));
+qmodel_t *Mod_RogueMD5ForSkin (qmodel_t *mod, int skin);
 void Mod_ReloadTextures (void);
 void Mod_TexturePolicyChanged (cvar_t *var);
 void Mod_ReloadLighting (void);

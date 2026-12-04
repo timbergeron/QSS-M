@@ -459,6 +459,27 @@ void GLMesh_LoadVertexBuffers (void)
 	}
 }
 
+static void GLMesh_DeleteVertexBuffer (qmodel_t *m)
+{
+	if (m->meshvbo)
+		GL_DeleteBuffersFunc (1, &m->meshvbo);
+	m->meshvbo = 0;
+	free (m->meshvboptr);
+	m->meshvboptr = NULL;
+
+	if (m->meshindexesvbo)
+		GL_DeleteBuffersFunc (1, &m->meshindexesvbo);
+	m->meshindexesvbo = 0;
+	free (m->meshindexesvboptr);
+	m->meshindexesvboptr = NULL;
+}
+
+static void GLMesh_DeleteRogueVertexBuffer (qmodel_t *m)
+{
+	if (m->rogue_md5)
+		GLMesh_DeleteVertexBuffer (m->rogue_md5);
+}
+
 /*
 ================
 GLMesh_DeleteVertexBuffers
@@ -470,7 +491,9 @@ void GLMesh_DeleteVertexBuffers (void)
 {
 	int j;
 	qmodel_t *m;
-	
+
+	// The two representations share a precache slot, but own separate meshes.
+	Mod_ForEachModel (GLMesh_DeleteRogueVertexBuffer);
 	if (!gl_vbo_able)
 		return;
 
@@ -479,17 +502,7 @@ void GLMesh_DeleteVertexBuffers (void)
 		if (!(m = cl.model_precache[j])) break;
 		if (m->type != mod_alias) continue;
 
-		if (m->meshvbo)
-			GL_DeleteBuffersFunc (1, &m->meshvbo);
-		m->meshvbo = 0;
-		free(m->meshvboptr);
-		m->meshvboptr = NULL;
-
-		if (m->meshindexesvbo)
-			GL_DeleteBuffersFunc (1, &m->meshindexesvbo);
-		m->meshindexesvbo = 0;
-		free(m->meshindexesvboptr);
-		m->meshindexesvboptr = NULL;
+		GLMesh_DeleteVertexBuffer (m);
 	}
 
 	GL_ClearBufferBindings ();

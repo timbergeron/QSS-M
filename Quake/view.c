@@ -230,12 +230,8 @@ cvar_t	v_centerspeed = {"v_centerspeed","500", CVAR_NONE};
 
 void V_StartPitchDrift (void)
 {
-#if 1
-	if (cl.laststop == cl.time)
-	{
+	if (cl.laststop == cl.time || CL_InCutscene ())
 		return;		// something else is keeping it from drifting
-	}
-#endif
 	cl.lastcenterstart = cl.time;
 	if (cl.nodrift || !cl.pitchvel)
 	{
@@ -275,6 +271,13 @@ lookspring is non 0, or when
 void V_DriftPitch (void)
 {
 	float		delta, move;
+
+	if (CL_InCutscene ())
+	{
+		V_StopPitchDrift ();
+		cl.driftmove = 0;
+		return;
+	}
 
 	if (noclip_anglehack || !cl.onground || cls.demoplayback )
 	//FIXME: noclip_anglehack is set on the server, so in a nonlocal game this won't work.
@@ -484,6 +487,12 @@ V_cshift_f
 */
 void V_cshift_f (void)
 {
+	if (Cmd_Argc () != 5)
+	{
+		Con_Printf ("usage: v_cshift <red> <green> <blue> <percent>\n");
+		return;
+	}
+
 	cshift_empty.destcolor[0] = atoi(Cmd_Argv(1));
 	cshift_empty.destcolor[1] = atoi(Cmd_Argv(2));
 	cshift_empty.destcolor[2] = atoi(Cmd_Argv(3));

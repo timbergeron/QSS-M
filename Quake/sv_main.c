@@ -1964,6 +1964,7 @@ void SV_Init (void)
 	extern	cvar_t	sv_nostep;
 	extern	cvar_t	sv_freezenonclients;
 	extern	cvar_t	sv_gameplayfix_spawnbeforethinks;
+	extern	cvar_t	sv_gameplayfix_sameframeedicts;
 	extern	cvar_t	sv_gameplayfix_bouncedownslopes;
 	extern	cvar_t	sv_gameplayfix_elevators;
 	extern	cvar_t	sv_gameplayfix_fishcount;
@@ -2014,6 +2015,7 @@ void SV_Init (void)
 	Cvar_RegisterVariable (&sv_nostep);
 	Cvar_RegisterVariable (&sv_freezenonclients);
 	Cvar_RegisterVariable (&sv_gameplayfix_spawnbeforethinks);
+	Cvar_RegisterVariable (&sv_gameplayfix_sameframeedicts);
 	Cvar_RegisterVariable (&sv_gameplayfix_bouncedownslopes);
 	Cvar_RegisterVariable (&sv_gameplayfix_elevators);
 	Cvar_RegisterVariable (&sv_gameplayfix_fishcount);

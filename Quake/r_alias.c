@@ -858,7 +858,7 @@ void GLAlias_WarmMapShaders (void)
 	{
 		qmodel_t *m = pass ? cl.model_precache_csqc[i] : cl.model_precache[i];
 
-		if (m && !m->needload && m->type == mod_alias && m->hasskeletal)
+		if (m && !m->needload && m->type == mod_alias && (m->hasskeletal || m->rogue_md5_enabled))
 		{
 			GLAlias_EnsureSkeletalShader ();
 			return;

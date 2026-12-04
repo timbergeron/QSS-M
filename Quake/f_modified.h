@@ -26,6 +26,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 void FMod_Init (void);
 void FMod_CheckModel (const char *name, const void *buf, const size_t len);
+void FMod_CheckModelPair (const char *name, const void *buf, size_t len,
+	const void *replacement, size_t replacement_len);
 char *FMod_Response_Text(void);
 
 #endif /* F_MODIFIED_H */
