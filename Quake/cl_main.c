@@ -952,6 +952,7 @@ static void CL_DisconnectInternal(const char *transferhost)
 	memset(&cls.download, 0, sizeof(cls.download));
 	cls.download.percent = -1.0f;
 	cl.intermission = 0;
+	cl.forceunderwater = false;
 	cl.worldmodel = NULL;
 	cl.sendprespawn = false;
 	memset(lastconnected, '\0', sizeof(lastconnected)); // woods #identify+
@@ -8773,6 +8774,14 @@ static void CL_Status_f (void)
 	CL_StatusGamedir ();
 }
 
+static void CL_ServerExtension_Water_f (void)
+{
+	const char *value = Cmd_Argv (1);
+
+	if (Cmd_Argc () == 2 && (value[0] == '0' || value[0] == '1') && !value[1])
+		cl.forceunderwater = value[0] == '1';
+}
+
 /*
 =================
 CL_Init
@@ -8905,6 +8914,8 @@ void CL_Init (void)
 	//spike -- userinfo stuff
 	Cmd_AddCommand_ServerCommand ("fui", CL_ServerExtension_FullUserinfo_f);
 	Cmd_AddCommand_ServerCommand ("ui", CL_ServerExtension_UserinfoUpdate_f);
+
+	Cmd_AddCommand_ServerCommand ("v_water", CL_ServerExtension_Water_f);
 
 	//spike -- add stubs to mute various invalid stuffcmds
 	Cmd_AddCommand_ServerCommand ("paknames", CL_ServerExtension_Ignore_f); //package names in use by the server (including gamedir+extension)

@@ -2049,7 +2049,8 @@ void R_SetupView (void)
 	water_warp = false;
 	if ((int)r_waterwarp.value > 0)
 	{
-		if (viewcontents == CONTENTS_WATER || viewcontents == CONTENTS_SLIME || viewcontents == CONTENTS_LAVA)
+		if (viewcontents == CONTENTS_WATER || viewcontents == CONTENTS_SLIME || viewcontents == CONTENTS_LAVA ||
+			(r_refdef.drawworld && cl.forceunderwater))
 		{
 			if ((int)r_waterwarp.value == 1 && R_WarpScaleView_EnsureShader ())
 			{

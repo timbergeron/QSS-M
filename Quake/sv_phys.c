@@ -1501,30 +1501,10 @@ static qboolean SV_ContentsIsFluid (int cont)
 	return cont <= CONTENTS_WATER && cont >= CONTENTS_SKY;
 }
 
-qboolean SV_CheckWater (edict_t *ent)
+static void SV_UpdateWaterLevel (edict_t *ent)
 {
 	vec3_t	point;
 	int		cont;
-	trace_t tr;
-
-	//Spike -- FTE_ENT_SKIN_CONTENTS -- check if we're on a ladder, and if so fire a trace forwards to ensure its a valid ladder instead of a random volume
-	tr = SV_Move(ent->v.origin, ent->v.mins, ent->v.maxs, ent->v.origin, MOVE_HITALLCONTENTS, ent);
-	if (tr.contents == CONTENTS_LADDER)
-	{
-		vec3_t flatforward;
-		flatforward[0] = cos((M_PI/180)*ent->v.angles[1]);
-		flatforward[1] = sin((M_PI/180)*ent->v.angles[1]);
-		flatforward[2] = 0;
-		VectorMA (ent->v.origin, 24, flatforward, point);
-
-		tr = SV_Move(ent->v.origin, ent->v.mins, ent->v.maxs, point, 0, ent);
-		if (tr.fraction < 1)
-			ent->onladder = true;
-		else
-			ent->onladder = false;
-	}
-	else
-		ent->onladder = false;
 
 	point[0] = ent->v.origin[0];
 	point[1] = ent->v.origin[1];
@@ -1549,7 +1529,29 @@ qboolean SV_CheckWater (edict_t *ent)
 				ent->v.waterlevel = 3;
 		}
 	}
+}
 
+qboolean SV_CheckWater (edict_t *ent)
+{
+	trace_t tr;
+
+	//Spike -- FTE_ENT_SKIN_CONTENTS -- check if we're on a ladder, and if so fire a trace forwards to ensure its a valid ladder instead of a random volume
+	tr = SV_Move(ent->v.origin, ent->v.mins, ent->v.maxs, ent->v.origin, MOVE_HITALLCONTENTS, ent);
+	if (tr.contents == CONTENTS_LADDER)
+	{
+		vec3_t flatforward, point;
+		flatforward[0] = cos((M_PI/180)*ent->v.angles[1]);
+		flatforward[1] = sin((M_PI/180)*ent->v.angles[1]);
+		flatforward[2] = 0;
+		VectorMA (ent->v.origin, 24, flatforward, point);
+
+		tr = SV_Move(ent->v.origin, ent->v.mins, ent->v.maxs, point, 0, ent);
+		ent->onladder = tr.fraction < 1;
+	}
+	else
+		ent->onladder = false;
+
+	SV_UpdateWaterLevel (ent);
 	return ent->v.waterlevel > 1;
 }
 
@@ -1746,6 +1748,25 @@ void SV_WalkMove (edict_t *ent)
 }
 
 
+void SV_RunPlayerPostThink (client_t *client)
+{
+	edict_t *ent = client->edict;
+	qboolean wasunderwater;
+
+	// A dead or flying client can still have last frame's QuakeC waterlevel.
+	// Sample BSP contents again so PostThink can renew or clear its override.
+	// This also refreshes watertype before PlayerPostThink reads it.
+	if (client->forceunderwater && ent->v.movetype != MOVETYPE_WALK && ent->v.waterlevel >= 3)
+		SV_UpdateWaterLevel (ent);
+	wasunderwater = ent->v.waterlevel >= 3;
+
+	pr_global_struct->self = EDICT_TO_PROG(ent);
+	PR_ExecuteProgram (pr_global_struct->PlayerPostThink);
+
+	// Alkaline's liquid brushes can set waterlevel in PlayerPostThink.
+	client->forceunderwater = !wasunderwater && ent->v.waterlevel >= 3;
+}
+
 /*
 ================
 SV_Physics_Client
@@ -1841,8 +1862,7 @@ void SV_Physics_Client (edict_t	*ent, int num)
 	SV_LinkEdict (ent, true);
 
 	pr_global_struct->time = qcvm->time;
-	pr_global_struct->self = EDICT_TO_PROG(ent);
-	PR_ExecuteProgram (pr_global_struct->PlayerPostThink);
+	SV_RunPlayerPostThink (&svs.clients[num-1]);
 
 	Host_GiveInfiniteAmmoRefill (&svs.clients[num-1], ent);
 }

@@ -334,6 +334,7 @@ typedef struct
 	qboolean	paused;			// send over by server
 	qboolean	onground;
 	qboolean	inwater;
+	qboolean	forceunderwater;	// QuakeC liquid brushes can submerge the player in an empty leaf.
 
 	int			intermission;	// don't change view angle, full screen, etc
 	int			completed_time;	// latched at intermission start

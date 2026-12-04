@@ -2488,6 +2488,8 @@ void SV_SendServerinfo (client_t *client)
 	client->spawned = false;		// need prespawn, spawn, etc
 	client->spawnprepared = false;
 	client->signon_phase = CLIENT_SIGNON_NONE;
+	client->forceunderwater = false;
+	client->sent_forceunderwater = false;
 
 	//assume some safe defaults if we early out.
 	client->limit_unreliable = 1024;
@@ -4201,6 +4203,14 @@ void SV_UpdateToReliableMessages (void)
 		if (!client->active || !client->pextknown) //don't let it see random reliables before it sees the svc_serverdata packet.
 			continue;
 		SZ_Write (&client->message, sv.reliable_datagram.data, sv.reliable_datagram.cursize);
+
+		if (client->spawned && client->forceunderwater != client->sent_forceunderwater &&
+			client->message.maxsize - client->message.cursize >= (int)(1 + sizeof("//v_water 1\n")))
+		{
+			MSG_WriteByte (&client->message, svc_stufftext);
+			MSG_WriteString (&client->message, client->forceunderwater ? "//v_water 1\n" : "//v_water 0\n");
+			client->sent_forceunderwater = client->forceunderwater;
+		}
 	}
 
 	SZ_Clear (&sv.reliable_datagram);
