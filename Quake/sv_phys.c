@@ -48,6 +48,7 @@ cvar_t	sv_maxvelocity = {"sv_maxvelocity","2000",CVAR_NONE};
 cvar_t	sv_nostep = {"sv_nostep","0",CVAR_NONE};
 cvar_t	sv_freezenonclients = {"sv_freezenonclients","0",CVAR_NONE};
 cvar_t	sv_gameplayfix_spawnbeforethinks = {"sv_gameplayfix_spawnbeforethinks","0",CVAR_NONE};
+cvar_t	sv_gameplayfix_sameframeedicts = {"sv_gameplayfix_sameframeedicts","0",CVAR_NONE};
 cvar_t	sv_gameplayfix_bouncedownslopes = {"sv_gameplayfix_bouncedownslopes","0",CVAR_NONE};	//fixes grenades making horrible noises on slopes.
 cvar_t	sv_gameplayfix_elevators = {"sv_gameplayfix_elevators","2",CVAR_ARCHIVE};	//0=off; 1=clients only; 2=all entities.
 cvar_t	sv_gameplayfix_fishcount = {"sv_gameplayfix_fishcount","1",CVAR_NONE};
@@ -2210,7 +2211,8 @@ SV_Physics
 void SV_Physics (double frametime)
 {
 	int	i;
-	int	entity_cap; // For sv_freezenonclients 
+	int	fixed_entity_cap;
+	const int *entity_cap = &fixed_entity_cap;
 	edict_t	*ent;
 	eval_t *val;
 
@@ -2264,11 +2266,15 @@ void SV_Physics (double frametime)
 // treat each object in turn
 //
 	ent = qcvm->edicts;
+	fixed_entity_cap = qcvm->num_edicts;
 
-	if (sv_freezenonclients.value && qcvm == &sv.qcvm)
-		entity_cap = svs.maxclients + 1; // Only run physics on clients and the world
-	else
-		entity_cap = qcvm->num_edicts;
+	if (qcvm == &sv.qcvm)
+	{
+		if (sv_freezenonclients.value)
+			fixed_entity_cap = svs.maxclients + 1; // Only run physics on clients and the world
+		else if (sv_gameplayfix_sameframeedicts.value)
+			entity_cap = &qcvm->num_edicts;
+	}
 
 	{
 		qcvm_t *const vm = qcvm;
@@ -2280,7 +2286,7 @@ void SV_Physics (double frametime)
 		const double vm_time = vm->time;
 		const double think_limit = vm_time + vm->frametime;
 
-	for (i=0 ; i<entity_cap ; i++, ent = (edict_t *)((byte *)ent + edict_size))
+	for (i=0 ; i<*entity_cap ; i++, ent = (edict_t *)((byte *)ent + edict_size))
 	{
 		vec3_t oldorigin, oldangles;
 		int movechain = 0;
