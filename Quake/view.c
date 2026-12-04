@@ -484,6 +484,13 @@ V_cshift_f
 */
 void V_cshift_f (void)
 {
+	if (Cmd_Argc () != 5)
+	{
+		if (!Cmd_IsUntrusted ())
+			Con_Printf ("usage: v_cshift <red> <green> <blue> <percent>\n");
+		return;
+	}
+
 	cshift_empty.destcolor[0] = atoi(Cmd_Argv(1));
 	cshift_empty.destcolor[1] = atoi(Cmd_Argv(2));
 	cshift_empty.destcolor[2] = atoi(Cmd_Argv(3));
