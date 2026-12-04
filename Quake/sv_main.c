@@ -4229,11 +4229,50 @@ SV_WriteClientdataToMessage
 
 ==================
 */
+/*
+==================
+SV_ActiveWeapon
+
+The QC .weapon as an int, validated once for every clientdata representation: a
+float outside int's range (or NaN) converted to an integer type is undefined, so
+such a value goes out as 0.
+==================
+*/
+static int SV_ActiveWeapon (const edict_t *ent)
+{
+	float value = ent->v.weapon;
+
+	if (!(value > -2147483648.f && value < 2147483648.f))
+		return 0;
+	return (int)value;
+}
+
+/*
+==================
+SV_WriteWholeActiveWeapon
+
+Alkaline 1.1 stores the active weapon as bit flags past the clientdata byte (its
+CSQC HUD lost the axe), so resend a value the byte truncated as a full stat. Only
+standard_quake truncates: the expansion packs send a bit index that round-trips,
+and PREDINFO clients get full stats from SVFTE_WriteStats instead.
+==================
+*/
+static void SV_WriteWholeActiveWeapon (int weapon, sizebuf_t *msg)
+{
+	if ((weapon & ~0xff) == 0 || msg->cursize + 6 > msg->maxsize)
+		return;
+
+	MSG_WriteByte (msg, svc_updatestat);
+	MSG_WriteByte (msg, STAT_ACTIVEWEAPON);
+	MSG_WriteLong (msg, weapon);
+}
+
 void SV_WriteClientdataToMessage (client_t *client, sizebuf_t *msg)
 {
 	edict_t	*ent = client->edict;
 	int		bits;
 	int		i;
+	int		activeweapon;
 	unsigned int	items;
 	eval_t	*val;
 	unsigned int		weaponmodelindex = SV_ModelIndex(PR_GetString(ent->v.weaponmodel));
@@ -4347,16 +4386,17 @@ void SV_WriteClientdataToMessage (client_t *client, sizebuf_t *msg)
 	MSG_WriteByte (msg, ent->v.ammo_rockets);
 	MSG_WriteByte (msg, ent->v.ammo_cells);
 
+	activeweapon = SV_ActiveWeapon (ent);
 	if (standard_quake)
 	{
-		MSG_WriteByte (msg, ent->v.weapon);
+		MSG_WriteByte (msg, activeweapon);
 	}
 	else
 	{
 		int weapon = 0;
 		for(i=0;i<32;i++)
 		{
-			if ( ((int)ent->v.weapon) & (1<<i) )
+			if ( activeweapon & (1u<<i) )
 			{
 				weapon = i;
 				break;
@@ -4385,6 +4425,9 @@ void SV_WriteClientdataToMessage (client_t *client, sizebuf_t *msg)
 	if (bits & SU_WEAPONALPHA)
 		MSG_WriteByte (msg, ent->alpha); //for now, weaponalpha = client entity alpha
 	//johnfitz
+
+	if (standard_quake)
+		SV_WriteWholeActiveWeapon (activeweapon, msg);
 }
 
 
