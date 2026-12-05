@@ -1476,6 +1476,37 @@ static void VID_RestoreWindowedFallback (int width, int height)
 
 /*
 ================
+VID_ReassertExclusiveMode
+
+SDL 3.4 on Windows: a WM_DISPLAYCHANGE that arrives after the exclusive mode
+change has returned makes SDL re-read the display and reset its current mode
+to the desktop mode, while the screen stays at the exclusive one. Leaving
+fullscreen then sees nothing to restore, so the desktop keeps the game's
+resolution and the window is centered on it, title bar off-screen. Setting
+the window's exclusive mode again lets SDL record it before we leave.
+================
+*/
+static void VID_ReassertExclusiveMode (void)
+{
+#if defined(_WIN32)
+	const SDL_DisplayMode *exclusive = SDL_GetWindowFullscreenMode (draw_context);
+	const SDL_DisplayMode *current = SDL_GetCurrentDisplayMode (SDL_GetDisplayForWindow (draw_context));
+	SDL_DisplayMode mode;
+
+	if (!exclusive || !current || (current->w == exclusive->w && current->h == exclusive->h &&
+		current->refresh_rate == exclusive->refresh_rate))
+		return;
+
+	mode = *exclusive;
+	Con_DPrintf ("SDL lost the exclusive mode (reports %dx%d, window is %dx%d); setting it again\n",
+		current->w, current->h, mode.w, mode.h);
+	if (SDL_SetWindowFullscreenMode (draw_context, &mode))
+		SDL_SyncWindow (draw_context);
+#endif
+}
+
+/*
+================
 VID_SetMode
 ================
 */
@@ -1547,7 +1578,10 @@ static qboolean VID_SetMode (int width, int height, int refreshrate, int bpp, qb
 	if (VID_GetFullscreen ())
 	{
 		char error[256] = "";
-		const qboolean left = SDL_SetWindowFullscreen (draw_context, false);
+		qboolean left;
+
+		VID_ReassertExclusiveMode ();
+		left = SDL_SetWindowFullscreen (draw_context, false);
 
 		if (!left)
 			q_strlcpy (error, SDL_GetError(), sizeof(error));
