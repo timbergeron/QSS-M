@@ -120,6 +120,7 @@ static void VID_MenuMouse(int cx, int cy); // woods #mousemenu
 
 static void ClearAllStates (void);
 static void GL_Init (void);
+static void GL_CheckSwapControl (void);
 static void GL_SetupState (void); //johnfitz
 
 void FXAA_Shutdown(void); // woods #fxaa
@@ -1741,17 +1742,32 @@ void VID_OnResize (int width, int height)
 
 /*
 ===================
-VID_Restart -- johnfitz -- change video modes on the fly
+VID_RestartMode -- johnfitz -- change video modes on the fly
+
+The window and GL context outlive every mode change (VID_SetMode creates them
+only once), so textures, shaders and buffers stay valid. A fast restart keeps
+them and only refreshes what depends on the window: size, gamma, grabs,
+cursors. Size-dependent render targets already follow vid.width/vid.height
+lazily, as they do during a live window resize. The full rebuild stays
+available as the plain vid_restart command. With nothing pending, only a
+forced restart (vid_restart full) does anything: it rebuilds every GL object
+and leaves the window alone, for recovering from driver trouble.
 ===================
 */
-static void VID_Restart (void)
+static void VID_RestartMode (qboolean rebuild_gl, qboolean force)
 {
 	int width, height, refreshrate, bpp;
-	qboolean fullscreen, validmode;
+	qboolean fullscreen, validmode, set_mode;
 	qboolean blocked_sound, scr_was_disabled;
+	double start = Sys_DoubleTime ();
 
-	if (vid_locked || !vid_changed)
+	if (vid_locked)
 		return;
+	set_mode = vid_changed;
+	if (!set_mode && !(force && gl_context))
+		return;
+	if (!set_mode)
+		rebuild_gl = true;
 
 	width = (int)vid_width.value;
 	height = (int)vid_height.value;
@@ -1764,7 +1780,7 @@ static void VID_Restart (void)
 //
 	// Refresh before using the closest-mode list, even if a display event is pending.
 	VID_OnDisplayChange ();
-	validmode = VID_ValidMode (width, height, refreshrate, bpp, fullscreen);
+	validmode = !set_mode || VID_ValidMode (width, height, refreshrate, bpp, fullscreen);
 	if (!validmode && fullscreen && !vid_desktopfullscreen.value)
 		validmode = VID_UseClosestFullscreenMode(&width, &height, &refreshrate, &bpp) &&
 			VID_ValidMode(width, height, refreshrate, bpp, fullscreen);
@@ -1787,6 +1803,16 @@ static void VID_Restart (void)
 	blocked_sound = S_BlockSound ();
 	SCR_ScreenshotShutdownGL ();
 	VID_Gamma_Restore ();
+
+	if (!gl_context)
+		rebuild_gl = true;
+	if (!rebuild_gl)
+	{
+		VID_SetMode (width, height, refreshrate, bpp, fullscreen);
+		GL_CheckSwapControl ();
+		VID_Gamma_Apply ();
+		goto window_state;
+	}
 
 // ericw -- OS X, SDL1: textures, VBO's invalid after mode change
 //          OS X, SDL2: still valid after mode change
@@ -1818,7 +1844,8 @@ static void VID_Restart (void)
 //
 // set new mode
 //
-	VID_SetMode (width, height, refreshrate, bpp, fullscreen);
+	if (set_mode)
+		VID_SetMode (width, height, refreshrate, bpp, fullscreen);
 
 	gl_alias_shaders_compiling_disconnected_restart = (cls.state == ca_disconnected);
 	GL_Init ();
@@ -1831,6 +1858,7 @@ static void VID_Restart (void)
 	Fog_SetupState ();
 	R_TeleportCreateShaders (); // connected restart: R_NewMap is not called here
 
+window_state:
 	//conwidth and conheight need to be recalculated
 	vid.conwidth = (scr_conwidth.value > 0) ? (int)scr_conwidth.value : (scr_conscale.value > 0) ? (int)(vid.width/scr_conscale.value) : vid.width;
 	vid.conwidth = CLAMP (320, vid.conwidth, vid.width);
@@ -1852,7 +1880,36 @@ static void VID_Restart (void)
 
 	scr_disabled_for_loading = scr_was_disabled;
 
-	PR_CSQC_RendererRestarted (false); // textures were purged and reloaded; let csqc re-create any it generated
+	if (rebuild_gl)
+		PR_CSQC_RendererRestarted (false); // textures were purged and reloaded; let csqc re-create any it generated
+
+	Con_DPrintf ("vid_restart: %s%s, %.1f ms\n", rebuild_gl ? "full" : "fast",
+		set_mode ? "" : " (no mode change)",
+		(Sys_DoubleTime () - start) * 1000.0);
+}
+
+/* Mode changes from the menu, vid_test and Alt-Enter keep the GL objects. */
+static void VID_Restart (void)
+{
+	VID_RestartMode (false, false);
+}
+
+/* "vid_restart" applies pending vid_* changes and rebuilds every GL object;
+   "vid_restart fast" applies them and keeps the GL objects; "vid_restart full"
+   rebuilds every GL object even with nothing pending. config.cfg ends with a
+   plain vid_restart, so the plain form must stay a no-op when nothing changed. */
+static void VID_Restart_f (void)
+{
+	const char *arg = Cmd_Argc () > 1 ? Cmd_Argv (1) : "";
+
+	if (!q_strcasecmp (arg, "fast"))
+		VID_RestartMode (false, false);
+	else if (!q_strcasecmp (arg, "full"))
+		VID_RestartMode (true, true);
+	else if (!*arg)
+		VID_RestartMode (true, false);
+	else
+		Con_Printf ("usage: vid_restart [fast | full]\n");
 }
 
 /*
@@ -2126,10 +2183,42 @@ static void GL_CheckFramebufferExtensions (void)
 	gl_msaa_able = GL_RenderbufferStorageMultisampleFunc && GL_BlitFramebufferFunc && GL_GetRenderbufferParameterivFunc;
 }
 
-static void GL_CheckExtensions (void)
+/*
+===============
+GL_CheckSwapControl
+
+VID_SetMode sets gl_swap_control from SDL_GL_SetSwapInterval; a driver can
+accept the interval yet report another, so read it back. Every video restart
+calls VID_SetMode, so the full and fast paths must both run this.
+===============
+*/
+static void GL_CheckSwapControl (void)
 {
 	int swap_control;
 
+	if (!gl_swap_control)
+	{
+		Con_Warning ("vertical sync not supported (SDL_GL_SetSwapInterval failed)\n");
+	}
+	else if (!SDL_GL_GetSwapInterval(&swap_control))
+	{
+		gl_swap_control = false;
+		Con_Warning ("vertical sync not supported (SDL_GL_GetSwapInterval failed)\n");
+	}
+	else if ((vid_vsync.value && swap_control != 1) || (!vid_vsync.value && swap_control != 0))
+	{
+		gl_swap_control = false;
+		Con_Warning ("vertical sync not supported (swap_control doesn't match vid_vsync)\n");
+	}
+	else
+	{
+		if (cls.state == ca_disconnected) // woods #supressvidmsgs
+			Con_Printf("FOUND: SDL_GL_SetSwapInterval\n");
+	}
+}
+
+static void GL_CheckExtensions (void)
+{
 	// ARB_vertex_buffer_object
 	//
 	if (COM_CheckParm("-novbo"))
@@ -2261,25 +2350,7 @@ static void GL_CheckExtensions (void)
 
 	// swap control
 	//
-	if (!gl_swap_control)
-	{
-		Con_Warning ("vertical sync not supported (SDL_GL_SetSwapInterval failed)\n");
-	}
-	else if (!SDL_GL_GetSwapInterval(&swap_control))
-	{
-		gl_swap_control = false;
-		Con_Warning ("vertical sync not supported (SDL_GL_GetSwapInterval failed)\n");
-	}
-	else if ((vid_vsync.value && swap_control != 1) || (!vid_vsync.value && swap_control != 0))
-	{
-		gl_swap_control = false;
-		Con_Warning ("vertical sync not supported (swap_control doesn't match vid_vsync)\n");
-	}
-	else
-	{
-		if (cls.state == ca_disconnected) // woods #supressvidmsgs
-			Con_Printf("FOUND: SDL_GL_SetSwapInterval\n");
-	}
+	GL_CheckSwapControl ();
 
 	// anisotropic filtering
 	//
@@ -3190,7 +3261,7 @@ void	VID_Init (void)
 	Cvar_SetCallback (&vid_fxaa, FXAA_VidFxaaChanged); // woods #fxaa
 
 	Cmd_AddCommand ("vid_unlock", VID_Unlock); //johnfitz
-	Cmd_AddCommand ("vid_restart", VID_Restart); //johnfitz
+	Cmd_AddCommand ("vid_restart", VID_Restart_f); //johnfitz
 	Cmd_AddCommand ("vid_test", VID_Test); //johnfitz
 	Cmd_AddCommand ("vid_apply", VID_Menu_Apply_f);
 	Cmd_AddCommand ("vid_describecurrentmode", VID_DescribeCurrentMode_f);
@@ -3200,6 +3271,15 @@ void	VID_Init (void)
 	/* Keep X11 first for the SDL3 cutover, with Wayland as the fallback.
 	   Default priority lets an explicit SDL_VIDEO_DRIVER still choose. */
 	SDL_SetHintWithPriority (SDL_HINT_VIDEO_DRIVER, "x11,wayland", SDL_HINT_DEFAULT);
+#endif
+#if defined(__APPLE__)
+	/* Spaces fullscreen plays the OS slide animation on every switch:
+	   Alt-Enter measured 649/778 ms in and out with it, 9/20 ms without.
+	   Affects only this process. -fullscreenspaces (or the
+	   SDL_VIDEO_MAC_FULLSCREEN_SPACES environment variable) brings it back,
+	   along with the title bar's fullscreen button. */
+	SDL_SetHintWithPriority (SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES,
+		COM_CheckParm ("-fullscreenspaces") ? "1" : "0", SDL_HINT_DEFAULT);
 #endif
 
 	if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
@@ -3406,7 +3486,7 @@ void	VID_Toggle (void)
 		Con_DPrintf ("SDL_SetWindowFullscreen failed, attempting VID_Restart\n");
 	vrestart:
 		Cvar_SetQuick (&vid_fullscreen, VID_GetFullscreen() ? "0" : "1");
-		Cbuf_AddText ("vid_restart\n");
+		Cbuf_AddText ("vid_restart fast\n");
 	}
 }
 
