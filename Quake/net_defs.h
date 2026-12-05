@@ -160,6 +160,10 @@ typedef struct qsocket_s
 	unsigned int	unreliableSendSequence;
 	int		sendMessageLength;
 	byte		sendMessage [NET_MAXMESSAGE];
+	double		reliable_srtt;		// smoothed reliable ACK RTT (0 until first sample)
+	double		reliable_rttvar;	// RTT mean deviation for adaptive RTO
+	unsigned int	reliable_resends;	// consecutive retransmits of current fragment
+	unsigned int	reliable_backoff;	// RTO doublings carried across fragments until a clean (Karn) ACK sample
 
 	unsigned int	receiveSequence;
 	unsigned int	unreliableReceiveSequence;

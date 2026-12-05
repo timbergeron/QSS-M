@@ -1399,6 +1399,51 @@ static void NET_Ban_f (void)
 #endif	// BAN_TEST
 
 
+#define NET_RTO_INITIAL	0.35
+#define NET_RTO_MIN		0.15
+#define NET_RTO_MAX		1.00
+
+static double Datagram_ReliableRTO (const qsocket_t *sock)
+{
+	double rto;
+	unsigned int shift;
+
+	if (sock->reliable_srtt > 0.0)
+		rto = sock->reliable_srtt + q_max (0.05, 4.0 * sock->reliable_rttvar);
+	else
+		rto = NET_RTO_INITIAL;
+
+	rto = CLAMP (NET_RTO_MIN, rto, NET_RTO_MAX);
+	// the backoff persists across fragments: Karn's rule discards ambiguous
+	// samples, so without it a link slower than the initial RTO would
+	// retransmit every fragment and never get a sample to fix the estimate
+	shift = q_min (sock->reliable_backoff, 3u);
+	while (shift--)
+		rto = q_min (rto * 2.0, NET_RTO_MAX);
+	return rto;
+}
+
+static void Datagram_RecordAckRTT (qsocket_t *sock)
+{
+	if (sock->reliable_resends == 0 && net_time >= sock->lastSendTime)
+	{
+		double sample = CLAMP (0.001, net_time - sock->lastSendTime, NET_RTO_MAX);
+		if (sock->reliable_srtt <= 0.0)
+		{
+			sock->reliable_srtt = sample;
+			sock->reliable_rttvar = sample * 0.5;
+		}
+		else
+		{
+			double err = fabs (sample - sock->reliable_srtt);
+			sock->reliable_rttvar = 0.75 * sock->reliable_rttvar + 0.25 * err;
+			sock->reliable_srtt = 0.875 * sock->reliable_srtt + 0.125 * sample;
+		}
+		sock->reliable_backoff = 0;
+	}
+	sock->reliable_resends = 0;
+}
+
 int Datagram_SendMessage (qsocket_t *sock, sizebuf_t *data)
 {
 	unsigned int	packetLen;
@@ -1449,6 +1494,7 @@ int Datagram_SendMessage (qsocket_t *sock, sizebuf_t *data)
 		return -1;
 
 	sock->lastSendTime = net_time;
+	sock->reliable_resends = 0;
 	packetsSent++;
 	return 1;
 }
@@ -1488,6 +1534,7 @@ static int SendMessageNext (qsocket_t *sock)
 		return -1;
 
 	sock->lastSendTime = net_time;
+	sock->reliable_resends = 0;
 	packetsSent++;
 	return 1;
 }
@@ -1523,10 +1570,17 @@ static int ReSendMessage (qsocket_t *sock)
 		if (ret == (int)packetLen)	// a resend that didn't go out isn't one
 			NetDiag_Resent ();
 	}
+	// back off even when the write failed: otherwise the deadline stays expired
+	// and the dedicated fast-IO wait would spin on it between ticks; the
+	// message timeout still drops a peer that never becomes reachable
+	sock->lastSendTime = net_time;
+	if (sock->reliable_resends < 16)
+		sock->reliable_resends++;
+	if (sock->reliable_backoff < 3)
+		sock->reliable_backoff++;
 	if (ret == -1)
 		return -1;
 
-	sock->lastSendTime = net_time;
 	packetsReSent++;
 	return 1;
 }
@@ -1707,6 +1761,7 @@ qboolean Datagram_ProcessPacket(unsigned int received_length, qsocket_t *sock)
 			Con_DPrintf("Duplicate ACK received\n");
 			return false;
 		}
+		Datagram_RecordAckRTT (sock);
 		sock->sendMessageLength -= sock->max_datagram;
 		if (sock->sendMessageLength > 0)
 		{
@@ -1848,12 +1903,12 @@ static void Datagram_MinPingFreeAll (void)
 }
 
 // Returns true if the packet in packetBuffer now belongs to the queue (or was dropped by it).
-static qboolean Datagram_MinPingHold (qsocket_t *s, int length)
+static qboolean Datagram_MinPingHoldPacket (qsocket_t *s, int length, qboolean force_hold)
 {
 	minping_packet_t *p;
 	double due;
 
-	if (s->minping_delay <= 0 && !s->minping_head)
+	if (!force_hold && s->minping_delay <= 0 && !s->minping_head)
 		return false;	// nothing held: process directly
 	if (s->minping_head && (s->minping_count >= MINPING_MAX_PACKETS ||
 		s->minping_bytes + length > MINPING_MAX_BYTES))
@@ -1881,6 +1936,11 @@ static qboolean Datagram_MinPingHold (qsocket_t *s, int length)
 	s->minping_count++;
 	s->minping_bytes += length;
 	return true;
+}
+
+static qboolean Datagram_MinPingHold (qsocket_t *s, int length)
+{
+	return Datagram_MinPingHoldPacket (s, length, false);
 }
 
 #define MINPING_MAX_SNAPSHOT 256
@@ -1933,13 +1993,142 @@ static void Datagram_MinPingRelease (void(*callback)(qsocket_t *))
 	}
 }
 
-void Datagram_GetAnyMessages(void(*callback)(qsocket_t *))
+static qboolean Datagram_IsSpawnedClientSocket (const qsocket_t *sock)
 {
-	qsocket_t *s;
+	int i;
+
+	if (!svs.clients)
+		return false;
+	for (i = 0; i < svs.maxclients; i++)
+	{
+		if (svs.clients[i].active && svs.clients[i].netconnection == sock)
+			return svs.clients[i].spawned;
+	}
+	return false;
+}
+
+// Between-tick poll modes: SIGNON defers non-ACK traffic from spawned clients
+// to the next tick; ACKONLY defers it for every client (changelevel harvest,
+// where all clients still carry the old map's state).
+#define DGRAM_POLL_NORMAL	0
+#define DGRAM_POLL_SIGNON	1
+#define DGRAM_POLL_ACKONLY	2
+
+static qboolean Datagram_PollDefersSocket (const qsocket_t *s, int mode)
+{
+	if (mode == DGRAM_POLL_ACKONLY)
+		return true;
+	return mode == DGRAM_POLL_SIGNON && Datagram_IsSpawnedClientSocket (s);
+}
+
+// ACKONLY polls run mid-changelevel: connectionless requests (connect, rcon,
+// status) and ICE traffic must not be dispatched there, so they're parked here
+// and replayed, in arrival order, by the next normal or signon poll.
+#define DGRAM_DEFER_MAX	64
+typedef struct dgram_deferred_s
+{
+	struct dgram_deferred_s	*next;
+	int		landriver;
+	struct qsockaddr addr;
+	int		length;
+	byte	data[1];
+} dgram_deferred_t;
+static dgram_deferred_t *dgram_deferred_head;
+static dgram_deferred_t *dgram_deferred_tail;
+static int dgram_deferred_count;
+
+static void Datagram_FreeDeferredPackets (void)
+{
+	dgram_deferred_t *p;
+
+	while ((p = dgram_deferred_head))
+	{
+		dgram_deferred_head = p->next;
+		free (p);
+	}
+	dgram_deferred_tail = NULL;
+	dgram_deferred_count = 0;
+}
+
+static void Datagram_DeferPacket (int length, const struct qsockaddr *addr)
+{
+	dgram_deferred_t *d;
+
+	if (dgram_deferred_count >= DGRAM_DEFER_MAX)
+		return;	// overflow: drop it, the sender retries like any lost UDP request
+	d = (dgram_deferred_t *) malloc (offsetof (dgram_deferred_t, data) + (size_t)length);
+	if (!d)
+		return;
+	d->next = NULL;
+	d->landriver = net_landriverlevel;
+	d->addr = *addr;
+	d->length = length;
+	memcpy (d->data, &packetBuffer, (size_t)length);
+	if (dgram_deferred_tail)
+		dgram_deferred_tail->next = d;
+	else
+		dgram_deferred_head = d;
+	dgram_deferred_tail = d;
+	dgram_deferred_count++;
+}
+
+static void Datagram_DispatchUnclaimedPacket (sys_socket_t *sock, struct qsockaddr *addr, int length, void(*callback)(qsocket_t *))
+{
+	if (BigLong(packetBuffer.length) & NETFLAG_CTL)
+	{
+		_Datagram_ServerControlPacket(*sock, addr, (byte *)&packetBuffer, length, PACKET_BUFFER_PARSE_CAPACITY);
+		//rcon can mess some stuff up...
+		*sock = dfunc.listeningSock;
+	}
+	else
+	{	//unmatched packet — try ICE (STUN/DTLS/SCTP)
+		byte leadbyte = ((byte *)&packetBuffer)[0];
+		if (leadbyte < 4 || (leadbyte >= 20 && leadbyte < 64))
+			NQICE_ProcessPacket((byte *)&packetBuffer, length, addr, callback);
+	}
+}
+
+static void Datagram_ReplayDeferredPackets (void(*callback)(qsocket_t *))
+{
+	int remaining = dgram_deferred_count;
+
+	// Pop and free each packet before dispatching: a replayed rcon command may
+	// longjmp via Host_Error/Host_EndGame or re-enter SV_SpawnServer (appending
+	// new deferred packets to the tail without clobbering in-progress entries).
+	while (remaining-- > 0 && dgram_deferred_head)
+	{
+		dgram_deferred_t *d = dgram_deferred_head;
+		int landriver = d->landriver;
+		struct qsockaddr addr = d->addr;
+		int length = d->length;
+
+		dgram_deferred_head = d->next;
+		if (!dgram_deferred_head)
+			dgram_deferred_tail = NULL;
+		dgram_deferred_count--;
+
+		memcpy (&packetBuffer, d->data, (size_t)length);
+		free (d);
+
+		net_landriverlevel = landriver;
+		if (net_landriverlevel < net_numlandrivers && dfunc.initialized && dfunc.listeningSock != INVALID_SOCKET)
+		{
+			sys_socket_t sock = dfunc.listeningSock;
+			Datagram_DispatchUnclaimedPacket (&sock, &addr, length, callback);
+		}
+	}
+}
+
+static void Datagram_GetAnyMessagesInternal (void(*callback)(qsocket_t *), int mode)
+{
+	qsocket_t *s, *next;
 	struct qsockaddr addr;
 	int length;
 
-	Datagram_MinPingRelease (callback);
+	if (mode != DGRAM_POLL_ACKONLY && dgram_deferred_count)
+		Datagram_ReplayDeferredPackets (callback);
+	if (mode == DGRAM_POLL_NORMAL)
+		Datagram_MinPingRelease (callback);
 
 	for (net_landriverlevel = 0; net_landriverlevel < net_numlandrivers; net_landriverlevel++)
 	{
@@ -1964,10 +2153,12 @@ void Datagram_GetAnyMessages(void(*callback)(qsocket_t *))
 
 			if (BigLong(packetBuffer.length) & NETFLAG_CTL)
 			{
-				_Datagram_ServerControlPacket(sock, &addr, (byte *)&packetBuffer, length, PACKET_BUFFER_PARSE_CAPACITY);
-
-				//rcon can mess some stuff up...
-				sock = dfunc.listeningSock;
+				if (mode == DGRAM_POLL_ACKONLY)
+				{
+					Datagram_DeferPacket (length, &addr);
+					continue;
+				}
+				Datagram_DispatchUnclaimedPacket (&sock, &addr, length, callback);
 				if (sock == INVALID_SOCKET)
 					break;
 				continue;
@@ -1976,7 +2167,7 @@ void Datagram_GetAnyMessages(void(*callback)(qsocket_t *))
 			//figure out which qsocket it was for
 			for (s = net_activeSockets; s; s = s->next)
 			{
-				if (s->driver != net_driverlevel)
+				if (s->driver != myDriverLevel)
 					continue;
 				if (s->disconnected)
 					continue;
@@ -1984,6 +2175,19 @@ void Datagram_GetAnyMessages(void(*callback)(qsocket_t *))
 					continue;
 				if (dfunc.AddrCompare(&addr, &s->addr) == 0)
 				{
+					if (Datagram_PollDefersSocket (s, mode))
+					{
+						unsigned int hdr = BigLong (packetBuffer.length);
+						unsigned int flags = hdr & (~NETFLAG_LENGTH_MASK);
+						// Between ticks, advance reliable ACKs immediately for spawned clients
+						// (unless sv_minping is active) while deferring gameplay/reliable payloads
+						// in FIFO order until the next normal server tick.
+						if (s->minping_delay <= 0 && (flags & NETFLAG_ACK))
+							Datagram_ProcessPacket (length, s);
+						else
+							Datagram_MinPingHoldPacket (s, length, true);
+						break;
+					}
 					//sv_minping: hold it back instead (keeps FIFO order with anything already held)
 					if (Datagram_MinPingHold(s, length))
 						break;
@@ -2000,19 +2204,26 @@ void Datagram_GetAnyMessages(void(*callback)(qsocket_t *))
 				}
 			}
 			if (!s)
-			{	//unmatched packet — try ICE (STUN/DTLS/SCTP)
-				byte leadbyte = ((byte *)&packetBuffer)[0];
-				if (leadbyte < 4 || (leadbyte >= 20 && leadbyte < 64))
-					NQICE_ProcessPacket((byte *)&packetBuffer, length, &addr, callback);
+			{
+				if (mode == DGRAM_POLL_ACKONLY)
+					Datagram_DeferPacket (length, &addr);
+				else
+				{
+					Datagram_DispatchUnclaimedPacket (&sock, &addr, length, callback);
+					if (sock == INVALID_SOCKET)
+						break;
+				}
 			}
 		}
 	}
 	// packets that arrived during this poll may already be due (delay 0 = flush)
-	Datagram_MinPingRelease (callback);
+	if (mode == DGRAM_POLL_NORMAL)
+		Datagram_MinPingRelease (callback);
 
-	for (s = net_activeSockets; s; s = s->next)
+	for (s = net_activeSockets; s; s = next)
 	{
-		if (s->driver != net_driverlevel)
+		next = s->next;
+		if (s->driver != myDriverLevel)
 			continue;
 		if (!s->isvirtual)
 			continue;
@@ -2020,8 +2231,11 @@ void Datagram_GetAnyMessages(void(*callback)(qsocket_t *))
 		if (s->sendNext)
 			SendMessageNext (s);
 		if (!s->canSend)
-			if ((net_time - s->lastSendTime) > 1.0)
+			if ((net_time - s->lastSendTime) > Datagram_ReliableRTO (s))
 				ReSendMessage (s);
+
+		if (Datagram_PollDefersSocket (s, mode))
+			continue;
 
 		if (net_time - s->lastMessageTime > ((!s->ackSequence)?net_connecttimeout.value:net_messagetimeout.value))
 		{	//timed out, kick them
@@ -2040,6 +2254,125 @@ void Datagram_GetAnyMessages(void(*callback)(qsocket_t *))
 	}
 }
 
+void Datagram_GetAnyMessages(void(*callback)(qsocket_t *))
+{
+	Datagram_GetAnyMessagesInternal (callback, DGRAM_POLL_NORMAL);
+}
+
+void Datagram_PumpSignonMessages(void(*callback)(qsocket_t *))
+{
+	Datagram_GetAnyMessagesInternal (callback, DGRAM_POLL_SIGNON);
+}
+
+void Datagram_PumpAcks(void(*callback)(qsocket_t *))
+{
+	Datagram_GetAnyMessagesInternal (callback, DGRAM_POLL_ACKONLY);
+}
+
+// True when an inter-tick wakeup would advance a reliable stream: a fragment
+// is ready to go, or more fragments are queued behind the one in flight.
+// A spawned client's lone in-flight fragment doesn't count; otherwise ordinary
+// stat/frag reliables would keep the dedicated loop waking on every movement
+// packet for no gain (its retransmit still runs at tick granularity).
+qboolean Datagram_HasPendingReliable (void)
+{
+	qsocket_t *s;
+
+	if (dgram_deferred_count > 0)
+		return true;
+
+	for (s = net_activeSockets; s; s = s->next)
+	{
+		if (s->driver != myDriverLevel || s->disconnected || !s->isvirtual)
+			continue;
+		if (s->sendNext)
+			return true;
+		if (!s->canSend && (s->sendMessageLength > s->max_datagram || !Datagram_IsSpawnedClientSocket (s)))
+			return true;
+	}
+	return false;
+}
+
+qboolean Datagram_WaitForServerActivity (double timeout_seconds)
+{
+	fd_set readfds;
+	struct timeval tv;
+	sys_socket_t maxfd = 0;
+	int sock_count = 0;
+	int i, selected;
+	qboolean rto_clamped = false;
+	qsocket_t *s;
+
+	if (timeout_seconds <= 0.0)
+		return false;
+	if (dgram_deferred_count > 0)
+		return true;
+
+	FD_ZERO (&readfds);
+	for (i = 0; i < net_numlandrivers; i++)
+	{
+		sys_socket_t sock;
+		if (!net_landrivers[i].initialized)
+			continue;
+		sock = net_landrivers[i].listeningSock;
+		if (sock == INVALID_SOCKET)
+			continue;
+#ifndef _WIN32
+		if (sock >= FD_SETSIZE)
+		{
+			sock_count = 0;
+			break;
+		}
+		if (sock > maxfd)
+			maxfd = sock;
+#endif
+		FD_SET (sock, &readfds);
+		sock_count++;
+	}
+
+	if (sock_count == 0)
+	{
+		SDL_DelayNS ((Uint64)ceil (timeout_seconds * 1000000000.0));
+		return false;
+	}
+
+	// Don't sleep past an in-flight reliable fragment's retransmit deadline.
+	for (s = net_activeSockets; s; s = s->next)
+	{
+		if (s->driver != myDriverLevel || s->disconnected || !s->isvirtual)
+			continue;
+		if (s->sendNext)
+			return true;
+		if (!s->canSend)
+		{
+			double due = (s->lastSendTime + Datagram_ReliableRTO (s)) - net_time;
+			if (due <= 0.0)
+				return true;
+			if (due < timeout_seconds)
+			{
+				timeout_seconds = due;
+				rto_clamped = true;
+			}
+		}
+	}
+
+	tv.tv_sec = (long)timeout_seconds;
+	tv.tv_usec = (int)((timeout_seconds - tv.tv_sec) * 1000000.0);
+	if (tv.tv_sec == 0 && tv.tv_usec <= 0)
+		tv.tv_usec = 1;
+
+#ifdef _WIN32
+	selected = selectsocket (0, &readfds, NULL, NULL, &tv);
+#else
+	selected = selectsocket ((int)(maxfd + 1), &readfds, NULL, NULL, &tv);
+#endif
+	if (selected > 0)
+		return true;
+	if (selected == 0 && rto_clamped)
+		return true;
+	return false;
+}
+
 int	Datagram_GetMessage (qsocket_t *sock)
 {
 	unsigned int	length;
@@ -2052,7 +2385,7 @@ int	Datagram_GetMessage (qsocket_t *sock)
 	unsigned int	rawlength;	// woods #netgraph
 
 	if (!sock->canSend)
-		if ((net_time - sock->lastSendTime) > 1.0)
+		if ((net_time - sock->lastSendTime) > Datagram_ReliableRTO (sock))
 			ReSendMessage (sock);
 
 	while (1)
@@ -2181,6 +2514,7 @@ int	Datagram_GetMessage (qsocket_t *sock)
 				Con_DPrintf("Duplicate ACK received\n");
 				continue;
 			}
+			Datagram_RecordAckRTT (sock);
 			sock->sendMessageLength -= sock->max_datagram;
 			if (sock->sendMessageLength > 0)
 			{
@@ -2742,6 +3076,7 @@ void Datagram_Shutdown (void)
 	NET_PortPingProbe_Shutdown();
 	Datagram_Listen(false);
 	Datagram_MinPingFreeAll();
+	Datagram_FreeDeferredPackets();
 
 //
 // shutdown the lan drivers
@@ -3241,12 +3576,14 @@ static void _Datagram_ServerControlPacket (sys_socket_t acceptsock, struct qsock
 		else if (!strcmp(password, rcon_password.string))
 		{
 			qcvm_t *oldvm = qcvm;
+			int saved_driverlevel = net_driverlevel;
 			Con_Redirect(Datagram_Rcon_Flush);
 			PR_SwitchQCVM(NULL);
 			Cmd_ExecuteString(MSG_ReadString(), src_command);
 			PR_SwitchQCVM(oldvm);
 			Con_Redirect(NULL);
 			net_landriverlevel = rcon_response_landriver;
+			net_driverlevel = saved_driverlevel;	// commands (map, changelevel...) may poll every driver
 			if (!sv.active)
 				Host_EndGame("Server shut down from rcon.");	//stuff got cleaned up that parent functions care about... like the socket.
 			return;

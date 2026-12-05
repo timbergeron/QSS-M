@@ -9316,7 +9316,12 @@ static void Host_Reconnect_Sv_f (void)
 	if ((cl_autodemo.value == 3 || cl_autodemo.value == 4) && cls.demorecording) // woods #autodemo
 		Cbuf_AddText("stop\n");
 
+	// servers that send "reconnect <map>" (QSS-M, FTE) name the next map:
+	// show its levelshot on the loading screen right away
+	if (Cmd_Argc () > 1 && *Cmd_Argv (1))
+		Mapshot_SetLoadingMap (Cmd_Argv (1));
 	SCR_BeginLoadingPlaque ();
+	CL_ConnectTimingBegin ();
 	cl.protocol_dpdownload = false;
 	cls.signon = 0;		// need new connection messages
 }
@@ -13240,14 +13245,14 @@ int Host_DistributeChunkDownloadAllowance(int *allowances, int maxclients)
 	if (rate <= 0)
 	{
 		svs.download_chunkcredit = 0.0;
-		svs.download_chunkcredit_time = realtime;
+		svs.download_chunkcredit_time = Sys_DoubleTime ();
 		if (!any_queued)
 			return 0;
 		available_chunks = DL_MAX_CHUNK_BURST;
 	}
 	else
 	{
-		double burst, elapsed;
+		double burst, elapsed, now;
 
 		if (!(rate >= 1.0))
 			rate = 1.0;
@@ -13255,17 +13260,20 @@ int Host_DistributeChunkDownloadAllowance(int *allowances, int maxclients)
 		if (!any_chunked)
 		{
 			svs.download_chunkcredit = 0.0;
-			svs.download_chunkcredit_time = realtime;
+			svs.download_chunkcredit_time = Sys_DoubleTime ();
 			return 0;
 		}
 		/* Up to 100 ms of shared credit, bounded between one chunk and the
 		 * server-wide per-tick burst ceiling. */
 		burst = CLAMP((double)DL_CHUNK_PACKET_SIZE, rate * 0.1,
 			(double)DL_MAX_CHUNK_BURST * DL_CHUNK_PACKET_SIZE);
-		if (svs.download_chunkcredit_time <= 0.0 || realtime < svs.download_chunkcredit_time)
-			svs.download_chunkcredit_time = realtime;
-		elapsed = CLAMP(0.0, realtime - svs.download_chunkcredit_time, 0.1);
-		svs.download_chunkcredit_time = realtime;
+		/* wall clock, not realtime: inter-tick dedicated pumps call this
+		 * between frames, and realtime only advances once per frame */
+		now = Sys_DoubleTime ();
+		if (svs.download_chunkcredit_time <= 0.0 || now < svs.download_chunkcredit_time)
+			svs.download_chunkcredit_time = now;
+		elapsed = CLAMP(0.0, now - svs.download_chunkcredit_time, 0.1);
+		svs.download_chunkcredit_time = now;
 		svs.download_chunkcredit = q_min(burst, svs.download_chunkcredit + elapsed * rate);
 		if (!any_queued)
 			return 0;

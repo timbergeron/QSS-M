@@ -30,8 +30,8 @@ static struct {int active;} sv={1};
 typedef struct {int active;void *netconnection;int sendsignon;} client_t;
 static client_t clients[16];
 static struct {int maxclients;client_t *clients;} svs={16,clients};
-static int isDedicated=1,ticks,waits,quit;
-static double now,work,oversleep,quit_at,maxsleep,lastgap;
+static int isDedicated=1,ticks,waits,quit,fastio,pumps;
+static double now,work,oversleep,quit_at,maxsleep,lastgap,packet_at;
 static jmp_buf done;
 static double Sys_DoubleTime(void){return now;}
 static int Sys_HasDedicatedQuitRequest(void){return quit_at>0 && now>=quit_at;}
@@ -41,9 +41,17 @@ static void SDL_Delay(unsigned ms){delay(ms/1000.0);}
 static int coarse_slop;
 static void SDL_DelayNS(Uint64 ns){delay(ns/1e9);if(coarse_slop)now+=.001;}
 static void SDL_DelayPrecise(Uint64 ns){assert(ns<=2000001);delay(ns/1e9);}
+static qboolean SV_NeedsDedicatedFastIO(void){return fastio;}
+static qboolean NET_WaitForServerActivity(double seconds){
+ if(packet_at>0 && packet_at>=now && packet_at<=now+seconds){
+  double dt=packet_at-now;packet_at=0;delay(dt);return true;
+ }
+ delay(seconds);if(coarse_slop)now+=.001;return false;
+}
+static void Host_DedicatedNetworkPump(void){pumps++;}
 static void Host_Frame(double dt){lastgap=dt;now+=work;if(++ticks==4)longjmp(done,1);}
 static void run(float rate,int active,double framework,double overshoot,double stop){
- double time,oldtime=0,newtime;now=0;work=framework;oversleep=overshoot;quit_at=stop;ticks=waits=quit=0;maxsleep=lastgap=0;
+ double time,oldtime=0,newtime;now=0;work=framework;oversleep=overshoot;quit_at=stop;ticks=waits=quit=pumps=0;maxsleep=lastgap=0;
  sys_ticrate.value=rate;memset(clients,0,sizeof(clients));clients[0].active=active;
  if(!setjmp(done)) {
 '''+loop+r'''
@@ -66,7 +74,10 @@ int main(void){
  run(.001f,0,0,0,0);assert(lastgap<.001001);
  run(.05f,0,0,0,0);assert(waits<=8);
  coarse_slop=1;run(.05f,1,0,0,0);assert(lastgap<.05001);
- puts("dedicated wait: PASS (deadlines, population, work, oversleep, shutdown)");
+ /* Fast-IO wait: wakes early on a packet without disturbing tick deadlines, and bulk-waits when quiet. */
+ coarse_slop=0;fastio=1;packet_at=0;run(.05f,0,.0002,0,0);assert(ticks==4 && waits<=8 && pumps==0 && fabs(lastgap-.05)<.000001);
+ packet_at=.012;run(.05f,0,.0002,0,0);assert(ticks==4 && pumps==1 && fabs(lastgap-.05)<.000001);
+ puts("dedicated wait: PASS (deadlines, population, work, oversleep, shutdown, fast-io)");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='qssm-dedicated-wait-') as tmp:

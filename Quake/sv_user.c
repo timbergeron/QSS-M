@@ -1069,6 +1069,23 @@ static void NET_GotServerMessage(struct qsocket_s *sock)
 		}
 	}
 }
+static void NET_GotSignonServerMessage(struct qsocket_s *sock)
+{
+	int i;
+	for (i=0, host_client = svs.clients ; i<svs.maxclients ; i++, host_client++)
+	{
+		if (host_client->netconnection == sock)
+		{
+			if (!host_client->active || host_client->spawned)
+				break;
+			sv_player = host_client->edict;
+			if (!SV_ReadClientMessage ())
+				SV_DropClient (false);	// client misbehaved...
+			break;
+		}
+	}
+}
+
 /*
 ==================
 SV_RunClients
@@ -1079,6 +1096,11 @@ SV_RunClients
 void SV_RunClientMessages (void)
 {
 	NET_GetServerMessages(NET_GotServerMessage);
+}
+
+void SV_RunSignonClientMessages (void)
+{
+	NET_PumpSignonServerMessages(NET_GotSignonServerMessage);
 }
 
 void SV_RunClients (void)

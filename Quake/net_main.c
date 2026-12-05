@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "net_sys.h"
 #include "quakedef.h"
 #include "net_defs.h"
+#include "net_dgrm.h"
 
 #include "net_curl.h"
 
@@ -285,6 +286,10 @@ qsocket_t *NET_NewQSocket (void)
 	sock->sendSequence = 0;
 	sock->unreliableSendSequence = 0;
 	sock->sendMessageLength = 0;
+	sock->reliable_srtt = 0;
+	sock->reliable_rttvar = 0;
+	sock->reliable_resends = 0;
+	sock->reliable_backoff = 0;
 	sock->receiveSequence = 0;
 	sock->unreliableReceiveSequence = 0;
 	NET_QSocketClearPacketLoss(sock);
@@ -1248,6 +1253,52 @@ void NET_GetServerMessages(void (*callback)(struct qsocket_s *sock))
 			continue;
 		net_drivers[net_driverlevel].QGetAnyMessages(callback);
 	}
+}
+
+void NET_PumpSignonServerMessages(void (*callback)(struct qsocket_s *sock))
+{
+	int saved_driverlevel = net_driverlevel;
+	if (!callback)
+		callback = NET_DiscardServerMessage;
+	SetNetTime();
+	for (net_driverlevel = 0; net_driverlevel < net_numdrivers; net_driverlevel++)
+	{
+		if (!net_drivers[net_driverlevel].initialized)
+			continue;
+		if (net_drivers[net_driverlevel].QGetAnyMessages == Datagram_GetAnyMessages)
+			Datagram_PumpSignonMessages(callback);
+	}
+	net_driverlevel = saved_driverlevel;
+}
+
+void NET_PumpServerAcks(void)
+{
+	// can run nested inside a driver's poll (rcon changelevel); the caller's
+	// loop index must survive, or a connection it accepts next would get a
+	// past-the-end driver in NET_NewQSocket
+	int saved_driverlevel = net_driverlevel;
+	SetNetTime();
+	for (net_driverlevel = 0; net_driverlevel < net_numdrivers; net_driverlevel++)
+	{
+		if (!net_drivers[net_driverlevel].initialized)
+			continue;
+		if (net_drivers[net_driverlevel].QGetAnyMessages == Datagram_GetAnyMessages)
+			Datagram_PumpAcks(NET_DiscardServerMessage);
+	}
+	net_driverlevel = saved_driverlevel;
+}
+
+qboolean NET_HasPendingReliable(void)
+{
+	return Datagram_HasPendingReliable();
+}
+
+qboolean NET_WaitForServerActivity(double timeout_seconds)
+{
+	if (timeout_seconds <= 0.0)
+		return false;
+	SetNetTime();
+	return Datagram_WaitForServerActivity(timeout_seconds);
 }
 
 /*

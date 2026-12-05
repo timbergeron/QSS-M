@@ -484,6 +484,11 @@ qboolean SV_IsLocalClient(const client_t *client);
 qboolean SV_ClientHasPendingReliable(client_t *client);
 int SV_SendClientReliable(client_t *client, qboolean *completed_signon);
 void SV_SendClientMessages (void);
+void SV_SendSignonMessages (void);
+qboolean SV_HasSpawnedClients (void);
+qboolean SV_HasSigningOnClients (void);
+qboolean SV_NeedsDedicatedFastIO (void);
+qboolean SV_NeedsSignonPump (void);
 void SV_ClearDatagram (void);
 void SV_ReserveSignonSpace (int numbytes);
 
@@ -515,6 +520,7 @@ void SV_ConnectClient (int clientnum);	//called from the netcode to add new clie
 void SV_CheckForNewClients (void);
 void SV_RunClients (void);
 void SV_RunClientMessages (void);
+void SV_RunSignonClientMessages (void);
 void SV_MinPing_Init (void);
 void SV_MinPing_Update (client_t *cl, double ping);
 void SV_MinPing_Reset (client_t *cl);

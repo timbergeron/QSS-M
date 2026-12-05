@@ -31,6 +31,8 @@ PRELUDE = r'''
 
 client_static_t cls;
 double realtime;
+double Sys_DoubleTime(void) { return realtime; }
+static qboolean CL_DownloadSizeOkay(unsigned int size) { (void)size; return true; }
 sizebuf_t net_message;
 qboolean msg_badread;
 static int readpos, finished, packets, requests_sent;

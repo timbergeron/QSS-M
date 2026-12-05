@@ -150,7 +150,16 @@ int QSSM_Main(int argc, char *argv[])
 				// for scheduler slop instead of polling every millisecond throughout.
 				// Long ticks still check shutdown between chunks of at most 50 ms.
 				if (remaining > 0.002)
-					SDL_DelayNS ((Uint64)ceil ((remaining - 0.001) * 1000000000.0));
+				{
+					double sleep_time = remaining - 0.001;
+					if (SV_NeedsDedicatedFastIO ())
+					{
+						if (NET_WaitForServerActivity (sleep_time))
+							Host_DedicatedNetworkPump ();
+					}
+					else
+						SDL_DelayNS ((Uint64)ceil (sleep_time * 1000000000.0));
+				}
 				else
 					SDL_DelayPrecise ((Uint64)ceil (remaining * 1000000000.0));
 

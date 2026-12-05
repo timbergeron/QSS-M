@@ -2568,6 +2568,15 @@ void SV_SendServerinfo (client_t *client)
 		MSG_WriteByte (&client->message, svc_stufftext);
 		MSG_WriteString (&client->message, "cmd pext\n");
 		client->sendsignon = PRESPAWN_FLUSH;
+		if (NET_CanSendMessage (client->netconnection))
+		{
+			if (NET_SendMessage (client->netconnection, &client->message) == 1)
+			{
+				SZ_Clear (&client->message);
+				client->last_message = realtime;
+				client->sendsignon = PRESPAWN_DONE;
+			}
+		}
 		return;
 	}
 	client->protocol_pext1 &= sv_protocol_pext1;
@@ -4880,6 +4889,258 @@ int SV_SendPrespawnBaselines(int idx)
 	return idx;
 }
 
+static void SV_PumpClientSignon (client_t *client, qboolean send_keepalive)
+{
+	host_client = client;
+
+	if (!host_client->spawned)
+	{
+	// the player isn't totally in the game yet
+	// send small keepalive messages if too much time has passed
+	// send a full message when the next signon stage has been requested
+	// reliable updates may arrive between signon stages; send them instead
+	// of leaving them queued until a later signon command clears the buffer
+		if (!host_client->sendsignon)
+		{
+			if (!host_client->pextknown ||
+				(!SV_ClientHasPendingReliable (host_client) &&
+				 !host_client->message.overflowed && !host_client->dropasap))
+			{
+				if (send_keepalive && realtime - host_client->last_message > 5)
+					SV_SendNop (host_client);
+				return;
+			}
+		}
+		if (host_client->sendsignon == PRESPAWN_MODELS)
+		{
+			if (!SV_SendPrespawnModelPrecaches())
+			{
+				host_client->signonidx = 0;
+				host_client->sendsignon++;
+			}
+		}
+		if (host_client->sendsignon == PRESPAWN_SOUNDS)
+		{
+			if (!SV_SendPrespawnSoundPrecaches())
+			{
+				host_client->signonidx = 0;
+				host_client->sendsignon++;
+			}
+		}
+		if (host_client->sendsignon == PRESPAWN_PARTICLES)
+		{
+			host_client->signonidx = SV_SendPrespawnParticlePrecaches(host_client->signonidx);
+			if (host_client->signonidx < 0)
+			{
+				host_client->signonidx = 0;
+				host_client->sendsignon++;
+			}
+		}
+		if (host_client->sendsignon == PRESPAWN_BASELINES)
+		{
+			host_client->signonidx = SV_SendPrespawnBaselines(host_client->signonidx);
+			if (host_client->signonidx < 0)
+			{
+				host_client->signonidx = 0;
+				host_client->sendsignon++;
+			}
+		}
+		if (host_client->sendsignon == PRESPAWN_STATICS)
+		{
+			host_client->signonidx = SV_SendPrespawnStatics(host_client->signonidx);
+			if (host_client->signonidx < 0)
+			{
+				host_client->signonidx = 0;
+				host_client->sendsignon++;
+			}
+		}
+		if (host_client->sendsignon == PRESPAWN_AMBIENTS)
+		{
+			host_client->signonidx = SV_SendAmbientSounds(host_client->signonidx);
+			if (host_client->signonidx < 0)
+			{
+				host_client->signonidx = 0;
+				host_client->sendsignon++;
+			}
+		}
+		if (host_client->sendsignon == PRESPAWN_SIGNONBUFS)
+		{
+			qboolean coalesce = SV_IsLocalClient (host_client) || host_client->protocol_pext2 != 0;
+			while (host_client->signonidx < sv.num_signon_buffers)
+			{
+				sizebuf_t *signon = sv.signon_buffers[host_client->signonidx];
+				if (!host_client->message.cursize && signon->cursize > host_client->message.maxsize)
+				{
+					// can never fit, even in an empty reliable message: without this
+					// the client would sit on the loading screen forever
+					const char *reason = va ("This map's signon data (%d bytes) exceeds your protocol's %d byte reliable limit. Use a client with FTE/QSS protocol extensions.\n",
+						signon->cursize, host_client->message.maxsize);
+					Con_Warning ("%s: signon buffer %d is %d bytes, over the %d byte reliable limit; disconnecting\n",
+						NET_QSocketGetTrueAddressString (host_client->netconnection), host_client->signonidx,
+						signon->cursize, host_client->message.maxsize);
+					MSG_WriteByte (&host_client->message, svc_print);
+					MSG_WriteString (&host_client->message, reason);
+					MSG_WriteByte (&host_client->message, svc_disconnect);
+					host_client->sendsignon = PRESPAWN_DONE;	// stop signon; flush notice then drop
+					host_client->dropasap = true;
+					break;
+				}
+				if (host_client->message.cursize + signon->cursize > host_client->message.maxsize)
+					break;
+				SZ_Write (&host_client->message, signon->data, signon->cursize);
+				host_client->signonidx++;
+				// Coalesce multiple signon buffers up to message.maxsize for local
+				// and PEXT2 clients; send one buffer at a time for legacy remote clients
+				// to stay within older 32 KB reliable buffers.
+				if (!coalesce)
+					break;
+			}
+			if (host_client->signonidx >= sv.num_signon_buffers)
+			{
+				host_client->signonidx = 0;
+				host_client->sendsignon++;
+			}
+		}
+		if (host_client->sendsignon == PRESPAWN_SIGNONMSG)
+		{
+			if (host_client->message.cursize+2 < host_client->message.maxsize)
+			{
+				MSG_WriteByte (&host_client->message, svc_signonnum);
+				MSG_WriteByte (&host_client->message, 2);
+				if (host_client->signon_phase == CLIENT_SIGNON_PRESPAWN_BUILDING)
+					host_client->signon_phase = CLIENT_SIGNON_PRESPAWN_PENDING;
+				host_client->sendsignon = PRESPAWN_FLUSH;
+			}
+		}
+	}
+
+	// check for an overflowed message.  Should only happen
+	// on a very fucked up connection that backs up a lot, then
+	// changes level
+	if (host_client->message.overflowed)
+	{
+		Con_DPrintf("Client %s reliable message overflowed (%d/%d bytes), dropping\n",
+			NET_QSocketGetOwnerString(host_client->netconnection),
+			host_client->message.cursize, host_client->message.maxsize);
+		SZ_Clear(&host_client->message);
+		SV_DropClient (false);
+		return;
+	}
+
+	if (SV_ClientHasPendingReliable (host_client) || host_client->dropasap)
+	{
+		qboolean completed_signon;
+		int result;
+
+		if (!NET_CanSendMessage (host_client->netconnection))
+		{
+//			I_Printf ("can't write\n");
+			return;
+		}
+
+		if (SV_ClientHasPendingReliable (host_client))
+		{
+			result = SV_SendClientReliable (host_client, &completed_signon);
+			if (result == -1)
+				SV_DropClient (false);	// if the message couldn't send, kick off
+			else if (result == 1 && completed_signon)
+			{
+				host_client->sendsignon = PRESPAWN_DONE;
+				SV_FinishClientSignonMessage (host_client);
+			}
+		}
+		else if (host_client->dropasap)
+			SV_DropClient (false);	// disconnect notice flushed and ACKed; release the slot
+	}
+}
+
+qboolean SV_HasSpawnedClients (void)
+{
+	int i;
+
+	if (!sv.active || !svs.clients)
+		return false;
+	for (i = 0; i < svs.maxclients; i++)
+		if (svs.clients[i].active && svs.clients[i].spawned && svs.clients[i].netconnection)
+			return true;
+	return false;
+}
+
+qboolean SV_HasSigningOnClients (void)
+{
+	int i;
+
+	if (!sv.active || !svs.clients)
+		return false;
+	for (i = 0; i < svs.maxclients; i++)
+		if (svs.clients[i].active && !svs.clients[i].spawned && svs.clients[i].netconnection)
+			return true;
+	return false;
+}
+
+static qboolean SV_HasSpawnedNonDatagramClient (void)
+{
+	int i;
+
+	if (!sv.active || !svs.clients)
+		return false;
+	for (i = 0; i < svs.maxclients; i++)
+	{
+		int cansend, backlog;
+		double lastmsg;
+		if (!svs.clients[i].active || !svs.clients[i].spawned || !svs.clients[i].netconnection)
+			continue;
+		if (NET_QSocketDiag (svs.clients[i].netconnection, &cansend, &backlog, &lastmsg) == NETDIAG_KIND_OTHER)
+			return true;
+	}
+	return false;
+}
+
+qboolean SV_NeedsDedicatedFastIO (void)
+{
+	if (!sv.active || !listening)
+		return false;
+	if (SV_HasSpawnedNonDatagramClient ())
+		return false;
+	return !SV_HasSpawnedClients () || SV_HasSigningOnClients () || NET_HasPendingReliable ();
+}
+
+qboolean SV_NeedsSignonPump (void)
+{
+	if (!sv.active || !listening)
+		return false;
+	if (SV_HasSpawnedNonDatagramClient ())
+		return false;
+	return SV_HasSigningOnClients () || NET_HasPendingReliable ();
+}
+
+/*
+=======================
+SV_SendSignonMessages
+
+Flush signon state and reliable messages for connecting clients between server
+ticks without sending gameplay datagrams to already-spawned clients.
+=======================
+*/
+void SV_SendSignonMessages (void)
+{
+	int i;
+	extern cvar_t sv_downloadrate;
+
+	if (!sv.active || !svs.clients)
+		return;
+
+	for (i = 0, host_client = svs.clients; i < svs.maxclients; i++, host_client++)
+	{
+		if (!host_client->active || host_client->spawned || !host_client->netconnection)
+			continue;
+		SV_PumpClientSignon (host_client, false);
+	}
+
+	if (sv_downloadrate.value > 0)
+		SV_SendChunkedDownloads ();
+}
+
 /*
 =======================
 SV_SendClientMessages
@@ -4908,167 +5169,7 @@ void SV_SendClientMessages (void)
 
 		if (!SV_SendClientDatagram (host_client))
 			continue;
-		if (!host_client->spawned)
-		{
-		// the player isn't totally in the game yet
-		// send small keepalive messages if too much time has passed
-		// send a full message when the next signon stage has been requested
-		// reliable updates may arrive between signon stages; send them instead
-		// of leaving them queued until a later signon command clears the buffer
-			if (!host_client->sendsignon)
-			{
-				if (!host_client->pextknown ||
-					(!SV_ClientHasPendingReliable (host_client) &&
-					 !host_client->message.overflowed && !host_client->dropasap))
-				{
-					if (realtime - host_client->last_message > 5)
-						SV_SendNop (host_client);
-					continue;
-				}
-			}
-			/*if (host_client->sendsignon == PRESPAWN_SERVERINFO)
-			{
-				const char *pre = "//fullserverinfo \"";
-				if (host_client->message.cursize + 4+strlen(pre)+strlen(svs.serverinfo) <= host_client->message.maxsize)
-				{
-					if (svs.serverinfo)
-					{
-						MSG_WriteByte (&host_client->message, svc_stufftext);
-						SZ_Write (&host_client->message, pre, Q_strlen(pre));
-						SZ_Write (&host_client->message, svs.serverinfo, Q_strlen(svs.serverinfo));
-						MSG_WriteString(&host_client->message, "\"\n");
-					}
-					MSG_WriteByte (&host_client->message, svc_signonnum);
-					MSG_WriteByte (&host_client->message, 1);
-					host_client->signonidx = 0;
-					host_client->sendsignon++;
-				}
-			}*/
-			if (host_client->sendsignon == PRESPAWN_MODELS)
-			{
-				if (!SV_SendPrespawnModelPrecaches())
-				{
-					host_client->signonidx = 0;
-					host_client->sendsignon++;
-				}
-			}
-			if (host_client->sendsignon == PRESPAWN_SOUNDS)
-			{
-				if (!SV_SendPrespawnSoundPrecaches())
-				{
-					host_client->signonidx = 0;
-					host_client->sendsignon++;
-				}
-			}
-			if (host_client->sendsignon == PRESPAWN_PARTICLES)
-			{
-				host_client->signonidx = SV_SendPrespawnParticlePrecaches(host_client->signonidx);
-				if (host_client->signonidx < 0)
-				{
-					host_client->signonidx = 0;
-					host_client->sendsignon++;
-				}
-			}
-			if (host_client->sendsignon == PRESPAWN_BASELINES)
-			{
-				host_client->signonidx = SV_SendPrespawnBaselines(host_client->signonidx);
-				if (host_client->signonidx < 0)
-				{
-					host_client->signonidx = 0;
-					host_client->sendsignon++;
-				}
-			}
-			if (host_client->sendsignon == PRESPAWN_STATICS)
-			{
-				host_client->signonidx = SV_SendPrespawnStatics(host_client->signonidx);
-				if (host_client->signonidx < 0)
-				{
-					host_client->signonidx = 0;
-					host_client->sendsignon++;
-				}
-			}
-			if (host_client->sendsignon == PRESPAWN_AMBIENTS)
-			{
-				host_client->signonidx = SV_SendAmbientSounds(host_client->signonidx);
-				if (host_client->signonidx < 0)
-				{
-					host_client->signonidx = 0;
-					host_client->sendsignon++;
-				}
-			}
-			if (host_client->sendsignon == PRESPAWN_SIGNONBUFS)
-			{
-				qboolean local = SV_IsLocalClient (host_client);
-				while (host_client->signonidx < sv.num_signon_buffers)
-				{
-					sizebuf_t *signon = sv.signon_buffers[host_client->signonidx];
-					if (host_client->message.cursize + signon->cursize > host_client->message.maxsize)
-						break;
-					SZ_Write (&host_client->message, signon->data, signon->cursize);
-					host_client->signonidx++;
-					// only send multiple buffers at once when playing locally,
-					// otherwise we send one signon at a time to avoid overflowing
-					// the datagram buffer for clients using a lower limit (e.g. 32000 in QS)
-					if (!local)
-						break;
-				}
-				if (host_client->signonidx >= sv.num_signon_buffers)
-				{
-					host_client->signonidx = 0;
-					host_client->sendsignon++;
-				}
-			}
-			if (host_client->sendsignon == PRESPAWN_SIGNONMSG)
-			{
-				if (host_client->message.cursize+2 < host_client->message.maxsize)
-				{
-					MSG_WriteByte (&host_client->message, svc_signonnum);
-					MSG_WriteByte (&host_client->message, 2);
-					if (host_client->signon_phase == CLIENT_SIGNON_PRESPAWN_BUILDING)
-						host_client->signon_phase = CLIENT_SIGNON_PRESPAWN_PENDING;
-					host_client->sendsignon = PRESPAWN_FLUSH;
-				}
-			}
-		}
-
-		// check for an overflowed message.  Should only happen
-		// on a very fucked up connection that backs up a lot, then
-		// changes level
-		if (host_client->message.overflowed)
-		{
-			Con_DPrintf("Client %s reliable message overflowed (%d/%d bytes), dropping\n",
-				NET_QSocketGetOwnerString(host_client->netconnection),
-				host_client->message.cursize, host_client->message.maxsize);
-			SZ_Clear(&host_client->message);
-			SV_DropClient (false);
-			continue;
-		}
-
-		if (SV_ClientHasPendingReliable (host_client) || host_client->dropasap)
-		{
-			qboolean completed_signon;
-			int result;
-
-			if (!NET_CanSendMessage (host_client->netconnection))
-			{
-//				I_Printf ("can't write\n");
-				continue;
-			}
-
-			if (host_client->dropasap)
-				SV_DropClient (false);	// went to another level
-			else
-			{
-				result = SV_SendClientReliable (host_client, &completed_signon);
-				if (result == -1)
-					SV_DropClient (false);	// if the message couldn't send, kick off
-				else if (result == 1 && completed_signon)
-				{
-					host_client->sendsignon = PRESPAWN_DONE;
-					SV_FinishClientSignonMessage (host_client);
-				}
-			}
-		}
+		SV_PumpClientSignon (host_client, true);
 	}
 
 	SV_SendChunkedDownloads ();
@@ -5216,17 +5317,94 @@ SV_SendReconnect
 Tell all the clients that the server is changing levels
 ================
 */
+// mapname is optional: "reconnect \"<map>\"" lets the client show the next map's
+// levelshot while it waits for serverinfo (FTE sends the same form).
+static void SV_BuildReconnectMessage (sizebuf_t *msg, byte *data, int maxsize, const char *mapname)
+{
+	msg->data = data;
+	msg->cursize = 0;
+	msg->maxsize = maxsize;
+	msg->allowoverflow = false;
+	msg->overflowed = false;
+
+	MSG_WriteChar (msg, svc_stufftext);
+	if (mapname && *mapname && !strpbrk (mapname, "\"\n\r;$") && strlen (mapname) < MAX_QPATH)
+		MSG_WriteString (msg, va ("reconnect \"%s\"\n", mapname));
+	else
+		MSG_WriteString (msg, "reconnect\n");
+}
+
+// Only clients that negotiated FTE protocol extensions (QSS-M, QSS, FTE) get the
+// map name. DarkPlaces treats "reconnect <arg>" as an address to connect to and
+// can't be told apart from vanilla here; vanilla ignores the name anyway.
+static const sizebuf_t *SV_ReconnectMessageFor (const client_t *client, const sizebuf_t *plain, const sizebuf_t *named)
+{
+	if (named && client && (client->protocol_pext1 || client->protocol_pext2))
+		return named;
+	return plain;
+}
+
+static void SV_QueueReconnectPreamble (client_t *client, const sizebuf_t *msg)
+{
+	if (!client || !msg || !msg->cursize || client->signon_preamble.data)
+		return;
+	client->signon_preamble.data = (byte *) malloc (msg->cursize);
+	if (!client->signon_preamble.data)
+		Sys_Error ("SV_QueueReconnectPreamble: out of memory (%d bytes)", msg->cursize);
+	memcpy (client->signon_preamble.data, msg->data, msg->cursize);
+	client->signon_preamble.maxsize = msg->cursize;
+	client->signon_preamble.cursize = msg->cursize;
+	client->signon_preamble.allowoverflow = false;
+	client->signon_preamble.overflowed = false;
+}
+
+/*
+================
+SV_BeginReconnect
+
+Fire "reconnect\n" non-blockingly to every ready client so network delivery
+overlaps with server-side map loading instead of stalling all clients behind
+the slowest or disconnected peer.  Clients whose reliable channel is still busy
+are flagged in pending[] and get "reconnect\n" sent or queued in signon_preamble
+once map loading finishes.
+================
+*/
+static void SV_BeginReconnect (qboolean *was_active_client, qboolean *pending, int maxpending, const sizebuf_t *plain, const sizebuf_t *named)
+{
+	int i;
+
+	SV_MinPing_ResetAll ();	// don't hold reconnect ACKs
+	NET_PumpServerAcks ();	// harvest already-arrived ACKs so ready clients send immediately; everything else waits for the new map's first tick
+
+	for (i = 0, host_client = svs.clients; i < svs.maxclients && i < maxpending; i++, host_client++)
+	{
+		was_active_client[i] = false;
+		pending[i] = false;
+		if (!host_client->active)
+			continue;
+		was_active_client[i] = true;
+		if (!host_client->netconnection)
+			continue;
+
+		if (NET_CanSendMessage (host_client->netconnection))
+		{
+			int ret = NET_SendMessage (host_client->netconnection, (sizebuf_t *)SV_ReconnectMessageFor (host_client, plain, named));
+			if (ret == 0)
+				pending[i] = true;
+		}
+		else
+		{
+			pending[i] = true;
+		}
+	}
+}
+
 void SV_SendReconnect (void)
 {
 	byte	data[128];
 	sizebuf_t	msg;
 
-	msg.data = data;
-	msg.cursize = 0;
-	msg.maxsize = sizeof(data);
-
-	MSG_WriteChar (&msg, svc_stufftext);
-	MSG_WriteString (&msg, "reconnect\n");
+	SV_BuildReconnectMessage (&msg, data, sizeof(data), NULL);
 	SV_MinPing_ResetAll ();	// NET_SendToAll waits on acks
 	NET_SendToAll (&msg, 5.0);
 
@@ -5341,8 +5519,20 @@ static void SV_SpawnServer_Load (const char *server)
 	edict_t		*ent;
 	int			i, signonsize;
 	qcvm_t *vm = qcvm;
+	qboolean	was_active = sv.active;
+	qboolean	was_active_client[MAX_SCOREBOARD];
+	qboolean	reconnect_pending[MAX_SCOREBOARD];
+	byte		reconnect_data[128];
+	sizebuf_t	reconnect_msg;
+	byte		reconnect_named_data[128];
+	sizebuf_t	reconnect_named_msg;
 	double		sp_t0 = Sys_DoubleTime(), sp_prev = sp_t0;
 #define SPAWN_MARK(name) do { if (developer.value) { double tnow = Sys_DoubleTime(); Con_DPrintf("SV_SpawnServer %s: %.1fms\n", name, (tnow-sp_prev)*1000.0); sp_prev = tnow; } } while (0)
+
+	memset (was_active_client, 0, sizeof(was_active_client));
+	memset (reconnect_pending, 0, sizeof(reconnect_pending));
+	SV_BuildReconnectMessage (&reconnect_msg, reconnect_data, sizeof(reconnect_data), NULL);
+	SV_BuildReconnectMessage (&reconnect_named_msg, reconnect_named_data, sizeof(reconnect_named_data), server);
 
 	// let's not have any servers with no name
 	if (hostname.string[0] == 0)
@@ -5354,13 +5544,16 @@ static void SV_SpawnServer_Load (const char *server)
 	svs.changelevel_issued = false;		// now safe to issue another
 	Host_Modvote_Reset();
 
-	PR_SwitchQCVM(NULL);
-
 //
 // tell all connected clients that we are going to a new level
 //
-	if (sv.active)
-		SV_SendReconnect ();
+	if (was_active)
+		SV_BeginReconnect (was_active_client, reconnect_pending, MAX_SCOREBOARD, &reconnect_msg, &reconnect_named_msg);
+	PR_SwitchQCVM(NULL);
+	// the local client's reconnect redraws the screen (loading plaque, CSQC),
+	// which switches to the client VM: only safe with no server VM active
+	if (was_active && !isDedicated)
+		Cmd_ExecuteString ((const char *)reconnect_named_msg.data + 1, src_server);	// skip the svc_stufftext byte
 	SV_ClearClientMapDropCounts();
 	SV_ClearClientLocDownloads();
 
@@ -5614,6 +5807,7 @@ static void SV_SpawnServer_Load (const char *server)
 	host_frametime = 0.1;
 	SV_Physics (host_frametime);
 	SV_Physics (host_frametime);
+	SV_ClearDatagram ();
 	SPAWN_MARK("settle physics");
 
 // create a baseline for more efficient communications
@@ -5629,12 +5823,29 @@ static void SV_SpawnServer_Load (const char *server)
 		Con_DWarning ("%i byte signon buffer exceeds standard limit of 7998.\n", signonsize);
 	//johnfitz
 
+	if (was_active)
+		NET_PumpServerAcks ();	// harvest reconnect ACKs that arrived during map load; other packets wait for the first tick
+
 // send serverinfo to all connected clients
 	for (i=0,host_client = svs.clients ; i<svs.maxclients ; i++, host_client++)
 	{
+		qboolean need_preamble = false;
+		if (was_active && i < MAX_SCOREBOARD && !was_active_client[i])
+			continue;	// defensive: the ACK-only harvests defer connects, but a slot that became active mid-load already started signon
 		host_client->knowntoqc = false;
-		if (host_client->active)
-			SV_SendServerinfo (host_client);
+		if (!host_client->active)
+			continue;
+		if (i < MAX_SCOREBOARD && reconnect_pending[i] && host_client->netconnection)
+		{
+			if (NET_CanSendMessage (host_client->netconnection) &&
+				NET_SendMessage (host_client->netconnection, (sizebuf_t *)SV_ReconnectMessageFor (host_client, &reconnect_msg, &reconnect_named_msg)) == 1)
+				reconnect_pending[i] = false;
+			else
+				need_preamble = true;
+		}
+		SV_SendServerinfo (host_client);
+		if (need_preamble && host_client->active && host_client->netconnection)
+			SV_QueueReconnectPreamble (host_client, SV_ReconnectMessageFor (host_client, &reconnect_msg, &reconnect_named_msg));
 	}
 
 	Con_DPrintf ("Server spawned.\n");

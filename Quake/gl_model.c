@@ -743,7 +743,17 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 		buf = NULL;
 		q_strlcpy(newname, mod->name, sizeof(newname));
 		e = (char*)COM_FileGetExtension(newname);
-		if (*e) while ((exts = COM_Parse(exts)))
+		// dedicated servers prefer the original (QC sees vanilla frames and bounds,
+		// and no replacement probing), but still fall back to a replacement when
+		// the mod only ships the model under a replacement extension
+		if (isDedicated)
+		{
+			memcpy(diskname, mod->name, sizeof(mod->name));
+			buf = COM_LoadMallocFile (mod->name, & mod->path_id);
+			if (buf)
+				model_filelen = com_filesize;
+		}
+		if (!buf && *e) while ((exts = COM_Parse(exts)))
 		{
 			q_strlcpy(e, com_token, sizeof(newname)-(e-newname));
 			buf = COM_LoadMallocFile (newname, & mod->path_id);
@@ -780,7 +790,7 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 				break;
 			}
 		}
-		if (!buf)
+		if (!buf && !isDedicated)
 		{
 			memcpy(diskname, mod->name, sizeof(mod->name));
 			buf = COM_LoadMallocFile (mod->name, & mod->path_id);
@@ -5850,6 +5860,7 @@ static void Mod_LoadBrushModel (qmodel_t *mod, void *buffer)
 				(double)(tp1.source_bytes-tp0.source_bytes)/(1024.0*1024.0),
 				(double)(tp1.prepared_bytes-tp0.prepared_bytes)/(1024.0*1024.0));
 	}
+	// kept on dedicated servers too: server QC's getlight samples lightdata
 	Mod_CaptureLightingSource (&header->lumps[LUMP_LIGHTING]);
 	Mod_LoadLighting (loadmodel->lighting_source);
 	if (profile)
@@ -5906,7 +5917,8 @@ visdone:
 
 	if (profile)
 		t_nodes = Sys_DoubleTime ();
-	Mod_CheckWaterVis();
+	if (!isDedicated)
+		Mod_CheckWaterVis();
 	if (profile)
 	{
 		t_wvis = Sys_DoubleTime ();
@@ -6471,6 +6483,26 @@ static void *Mod_LoadAllSkins (int numskins, daliasskintype_t *pskintype)
 	// alias skins need to floodfill both on initial load and following a vid_restart
 	texflags |= TEXPREF_FLOODFILL;
 
+	if (isDedicated)
+	{
+		for (i=0 ; i<numskins ; i++)
+		{
+			if (LittleLong (pskintype->type) == ALIAS_SKIN_SINGLE)
+			{
+				pskintype = (daliasskintype_t *)((byte *)(pskintype+1) + size);
+			}
+			else
+			{
+				pskintype++;
+				pinskingroup = (daliasskingroup_t *)pskintype;
+				groupskins = LittleLong (pinskingroup->numskins);
+				pinskinintervals = (daliasskininterval_t *)(pinskingroup + 1);
+				pskintype = (daliasskintype_t *)((byte *)(pinskinintervals + groupskins) + (size_t)groupskins * size);
+			}
+		}
+		return (void *)pskintype;
+	}
+
 	for (i=0 ; i<numskins ; i++)
 	{
 		if (LittleLong (pskintype->type) == ALIAS_SKIN_SINGLE)
@@ -7030,7 +7062,8 @@ static void Mod_LoadAliasModel (qmodel_t *mod, void *buffer, int pvtype)
 	//
 	// build the draw lists
 	//
-	GL_MakeAliasModelDisplayLists (mod, pheader);
+	if (!isDedicated)
+		GL_MakeAliasModelDisplayLists (mod, pheader);
 
 //
 // move the complete, relocatable alias model to the cache
@@ -7294,6 +7327,12 @@ static void Mod_UploadSpriteFrame (mspriteframe_t *pspriteframe, byte *pixels)
 	pspriteframe->smax = (float)width/(float)TexMgr_PadConditional(width);
 	pspriteframe->tmax = (float)height/(float)TexMgr_PadConditional(height);
 	//johnfitz
+
+	if (isDedicated)
+	{
+		pspriteframe->gltexture = NULL;
+		return;
+	}
 
 	if (gl_load24bit.value) // woods #extsprites
 	{

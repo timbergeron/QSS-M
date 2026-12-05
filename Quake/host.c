@@ -2627,8 +2627,11 @@ void Host_ShutdownServer(qboolean crash)
 					count++;
 			}
 		}
-		if ((Sys_DoubleTime() - start) > 3.0)
+		if (!count)
 			break;
+		if ((Sys_DoubleTime() - start) > 1.5)
+			break;
+		SDL_DelayNS (1000000);
 	}
 	while (count);
 
@@ -2637,7 +2640,7 @@ void Host_ShutdownServer(qboolean crash)
 	buf.maxsize = 4;
 	buf.cursize = 0;
 	MSG_WriteByte(&buf, svc_disconnect);
-	count = NET_SendToAll(&buf, 5.0);
+	count = NET_SendToAll(&buf, 2.0);
 	if (count)
 		Con_Printf("Host_ShutdownServer: disconnect message undelivered to %u clients\n", count);
 
@@ -3005,9 +3008,6 @@ void Host_ServerFrame (void)
 	if (sv.active) // woods #svtimer
 		SV_ProcessTimerExecution();
 
-// set the time and clear the general datagram
-	SV_ClearDatagram ();
-
 //respond to cvar changes
 	PMSV_UpdateMovevars ();
 
@@ -3043,8 +3043,34 @@ void Host_ServerFrame (void)
 
 // send all messages to the clients
 	SV_SendClientMessages ();
+	SV_ClearDatagram ();
 
 	Host_CheckAutosave ();
+}
+
+/*
+==================
+Host_DedicatedNetworkPump
+
+Service reliable fragment ACKs, new connection handshakes, and signon commands
+between dedicated server ticks without running physics or sending extra
+gameplay datagrams to already-spawned clients.
+==================
+*/
+void Host_DedicatedNetworkPump (void)
+{
+	if (!sv.active)
+		return;
+	if (Host_Setjmp (host_abortserver))
+	{
+		PR_SwitchQCVM (NULL);
+		return;
+	}
+	PR_SwitchQCVM (&sv.qcvm);
+	SV_RunSignonClientMessages ();
+	if (sv.active)
+		SV_SendSignonMessages ();
+	PR_SwitchQCVM (NULL);
 }
 
 typedef struct summary_s {
@@ -3897,6 +3923,15 @@ void _Host_Frame (double time)
 		PR_SwitchQCVM(&sv.qcvm);
 		SV_RunClientMessages ();
 		SV_SendClientMessages ();
+		SV_ClearDatagram ();
+		PR_SwitchQCVM(NULL);
+	}
+	else if (accumtime < host_netinterval && SV_NeedsSignonPump ())
+	{
+		PR_SwitchQCVM(&sv.qcvm);
+		SV_RunSignonClientMessages ();
+		if (sv.active)
+			SV_SendSignonMessages ();
 		PR_SwitchQCVM(NULL);
 	}
 	else if (accumtime >= host_netinterval)

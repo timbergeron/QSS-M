@@ -116,6 +116,10 @@ qboolean NET_CanSendMessage (struct qsocket_s *sock);
 
 //struct qsocket_s *NET_GetServerMessage(void);	//returns data in net_message, qsocket says which client its from //Spike - removed.
 void NET_GetServerMessages(void (*GotMessage)(struct qsocket_s *sock));	//get server messages, into a callback.
+void NET_PumpSignonServerMessages(void (*GotMessage)(struct qsocket_s *sock));	//pump ACKs and signon traffic between ticks.
+void NET_PumpServerAcks(void);	//process reliable ACKs only; hold every client's other packets for the next normal poll.
+qboolean NET_WaitForServerActivity(double timeout_seconds);	//wait on listening sockets up to timeout_seconds; true if readable.
+qboolean NET_HasPendingReliable(void);	//true if any active server socket has an un-ACKed reliable packet in flight.
 
 int NET_ListAddresses(qhostaddr_t *addresses, int maxaddresses);
 //gets a list of public addresses.
