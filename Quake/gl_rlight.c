@@ -799,6 +799,7 @@ typedef struct
 		int size[3];
 		struct bspxlgsamp_s
 		{
+			byte numstyles;	// 0..4 valid styles; 0xff = occluded (matches ericw-tools writer)
 			struct
 			{
 				byte style;
@@ -807,29 +808,119 @@ typedef struct
 		} *rgbvalues;
 	} *leafs;
 } bspxlightgrid_t;
-struct rctx_s {byte *data; int ofs, size;};
+struct rctx_s {const byte *data; size_t ofs, size; qboolean failed;};
 static byte ReadByte(struct rctx_s *ctx)
 {
-	if (ctx->ofs >= ctx->size)
+	if (ctx->failed || ctx->ofs >= ctx->size)
 	{
-		ctx->ofs++;
+		ctx->failed = true;
 		return 0;
 	}
 	return ctx->data[ctx->ofs++];
 }
+static void SkipBytes(struct rctx_s *ctx, size_t count)
+{
+	if (ctx->failed || count > ctx->size - ctx->ofs)
+	{
+		ctx->failed = true;
+		return;
+	}
+	ctx->ofs += count;
+}
+static unsigned int ReadUInt(struct rctx_s *ctx)
+{
+	unsigned int r;
+	if (ctx->failed || 4 > ctx->size - ctx->ofs)
+	{
+		ctx->failed = true;
+		return 0;
+	}
+	r  = (unsigned int)ctx->data[ctx->ofs + 0] << 0;
+	r |= (unsigned int)ctx->data[ctx->ofs + 1] << 8;
+	r |= (unsigned int)ctx->data[ctx->ofs + 2] << 16;
+	r |= (unsigned int)ctx->data[ctx->ofs + 3] << 24;
+	ctx->ofs += 4;
+	return r;
+}
 static int ReadInt(struct rctx_s *ctx)
 {
-	unsigned int r = (unsigned int)ReadByte(ctx)<<0;
-		r|= (unsigned int)ReadByte(ctx)<<8;
-		r|= (unsigned int)ReadByte(ctx)<<16;
-		r|= (unsigned int)ReadByte(ctx)<<24;
-	return r;
+	return (int)ReadUInt(ctx);
 }
 static float ReadFloat(struct rctx_s *ctx)
 {
-	union {float f; int i;} u;
-	u.i = ReadInt(ctx);
+	union {float f; unsigned int u;} u;
+	u.u = ReadUInt(ctx);
 	return u.f;
+}
+static qboolean BSPX_LightGridNodeRefValid(unsigned int ref, unsigned int numnodes, unsigned int numleafs)
+{
+	if (ref & LGNODE_MISSING)
+		return !(ref & LGNODE_LEAF);
+	if (ref & LGNODE_LEAF)
+		return (ref & ~LGNODE_LEAF) < numleafs;
+	return ref < numnodes;
+}
+static qboolean BSPX_LightGridTreeValid(const bspxlightgrid_t *grid)
+{
+	byte *color;
+	unsigned int *stack;
+	unsigned int sp;
+	qboolean ok = true;
+
+	if (!BSPX_LightGridNodeRefValid(grid->rootnode, grid->numnodes, grid->numleafs))
+		return false;
+	if (grid->rootnode & (LGNODE_LEAF | LGNODE_MISSING))
+		return true;
+
+	color = (byte *) calloc(grid->numnodes, 1);	// 0 unseen, 1 active, 2 done
+	stack = (unsigned int *) malloc((size_t)grid->numnodes * 2 * sizeof(*stack));
+	if (!color || !stack)
+	{
+		free(color);
+		free(stack);
+		return false;
+	}
+
+	color[grid->rootnode] = 1;
+	stack[0] = grid->rootnode;
+	stack[1] = 0;
+	sp = 1;
+	while (sp)
+	{
+		unsigned int node = stack[(sp - 1) * 2];
+		unsigned int side = stack[(sp - 1) * 2 + 1];
+		unsigned int child;
+		if (side == 8)
+		{
+			color[node] = 2;
+			sp--;
+			continue;
+		}
+		stack[(sp - 1) * 2 + 1] = side + 1;
+		child = grid->nodes[node].child[side];
+		if (!BSPX_LightGridNodeRefValid(child, grid->numnodes, grid->numleafs))
+		{
+			ok = false;
+			break;
+		}
+		if (child & (LGNODE_LEAF | LGNODE_MISSING))
+			continue;
+		if (color[child] == 2)
+			continue;
+		if (color[child] == 1)
+		{
+			ok = false;
+			break;
+		}
+		color[child] = 1;
+		stack[sp * 2] = child;
+		stack[sp * 2 + 1] = 0;
+		sp++;
+	}
+
+	free(color);
+	free(stack);
+	return ok;
 }
 void BSPX_LightGridLoad(qmodel_t *model, void *lgdata, size_t lgsize)
 {
@@ -837,13 +928,16 @@ void BSPX_LightGridLoad(qmodel_t *model, void *lgdata, size_t lgsize)
 	int size[3];
 	bspxlightgrid_t *grid;
 	unsigned int numstyles, numnodes, numleafs, rootnode;
-	unsigned int nodestart, leafsamps = 0, i, j, k, s;
+	unsigned int i, j, k, s;
+	size_t nodestart, leafsamps = 0, totalbytes;
 	struct bspxlgsamp_s *samp;
 	struct rctx_s ctx = {0};
-	ctx.data = lgdata;
+	int mark;
+
+	ctx.data = (const byte *)lgdata;
 	ctx.size = lgsize;
 	model->lightgrid = NULL;
-	if (!ctx.data)
+	if (!ctx.data || !ctx.size)
 		return;
 
 	for (j = 0; j < 3; j++)
@@ -854,36 +948,88 @@ void BSPX_LightGridLoad(qmodel_t *model, void *lgdata, size_t lgsize)
 		mins[j] = ReadFloat(&ctx);
 
 	numstyles = ReadByte(&ctx);	//urgh, misaligned the entire thing
-	rootnode = ReadInt(&ctx);
-	numnodes = ReadInt(&ctx);
+	rootnode = ReadUInt(&ctx);
+	numnodes = ReadUInt(&ctx);
+	if (ctx.failed)
+		return;
+	for (j = 0; j < 3; j++)
+	{
+		if (!isfinite(step[j]) || step[j] <= 0.0f || !isfinite(1.0f / step[j]))
+			return;
+		if (!isfinite(mins[j]) || size[j] < 0)
+			return;
+	}
+	if (numnodes > (ctx.size - ctx.ofs) / ((3u + 8u) * 4u))
+		return;
 	nodestart = ctx.ofs;
-	ctx.ofs += (3+8)*4*numnodes;
-	numleafs = ReadInt(&ctx);
+	SkipBytes(&ctx, (size_t)numnodes * ((3u + 8u) * 4u));
+	numleafs = ReadUInt(&ctx);
+	if (ctx.failed || numleafs > (ctx.size - ctx.ofs) / (6u * 4u))
+		return;
 	for (i = 0; i < numleafs; i++)
 	{
-		unsigned int lsz[3];
-		ctx.ofs += 3*4;
+		int lsz[3];
+		size_t count;
+		SkipBytes(&ctx, 3u * 4u);
 		for (j = 0; j < 3; j++)
 			lsz[j] = ReadInt(&ctx);
-		j = lsz[0]*lsz[1]*lsz[2];
-		leafsamps += j;
-		while (j --> 0)
-		{	//this loop is annonying, memcpy dreams...
+		if (ctx.failed || lsz[0] < 0 || lsz[1] < 0 || lsz[2] < 0)
+			return;
+		if (lsz[0] == 0 || lsz[1] == 0 || lsz[2] == 0)
+			count = 0;
+		else
+		{
+			size_t remaining = ctx.size - ctx.ofs;
+			if ((size_t)lsz[0] > remaining)
+				return;
+			count = (size_t)lsz[0];
+			if ((size_t)lsz[1] > remaining / count)
+				return;
+			count *= (size_t)lsz[1];
+			if ((size_t)lsz[2] > remaining / count)
+				return;
+			count *= (size_t)lsz[2];
+		}
+		if (count > SIZE_MAX - leafsamps)
+			return;
+		leafsamps += count;
+		while (count-- > 0)
+		{	//this loop is annoying, memcpy dreams...
 			s = ReadByte(&ctx);
+			if (ctx.failed)
+				return;
 			if (s == 255)
 				continue;
-			ctx.ofs += s*4;
+			SkipBytes(&ctx, (size_t)s * 4u);
+			if (ctx.failed)
+				return;
 		}
 	}
+	if (ctx.failed || ctx.ofs != ctx.size)
+		return;
 
-	grid = Hunk_AllocName(sizeof(*grid) + sizeof(*grid->leafs)*numleafs + sizeof(*grid->nodes)*numnodes + sizeof(struct bspxlgsamp_s)*leafsamps, loadname);
-//	memset(grid, 0xcc, sizeof(*grid) + sizeof(*grid->leafs)*numleafs + sizeof(*grid->nodes)*numnodes + sizeof(struct bspxlgsamp_s)*leafsamps);
+	totalbytes = sizeof(*grid);
+	if (numleafs > (SIZE_MAX - totalbytes) / sizeof(*grid->leafs))
+		return;
+	totalbytes += sizeof(*grid->leafs) * numleafs;
+	if (numnodes > (SIZE_MAX - totalbytes) / sizeof(*grid->nodes))
+		return;
+	totalbytes += sizeof(*grid->nodes) * numnodes;
+	if (leafsamps > (SIZE_MAX - totalbytes) / sizeof(struct bspxlgsamp_s))
+		return;
+	totalbytes += sizeof(struct bspxlgsamp_s) * leafsamps;
+	if (totalbytes > (size_t)INT_MAX)
+		return;
+
+	mark = Hunk_LowMark();
+	grid = Hunk_AllocName((int)totalbytes, loadname);
+//	memset(grid, 0xcc, totalbytes);
 	grid->leafs = (void*)(grid+1);
 	grid->nodes = (void*)(grid->leafs + numleafs);
 	samp = (void*)(grid->nodes+numnodes);
 
 	for (j = 0; j < 3; j++)
-		grid->gridscale[j] = 1/step[j];	//prefer it as a multiply
+		grid->gridscale[j] = 1.0f / step[j];	//prefer it as a multiply
 	VectorCopy(mins, grid->mins);
 	VectorCopy(size, grid->count);
 	grid->numnodes = numnodes;
@@ -898,11 +1044,12 @@ void BSPX_LightGridLoad(qmodel_t *model, void *lgdata, size_t lgsize)
 		for (j = 0; j < 3; j++)
 			grid->nodes[i].mid[j] = ReadInt(&ctx);
 		for (j = 0; j < 8; j++)
-			grid->nodes[i].child[j] = ReadInt(&ctx);
+			grid->nodes[i].child[j] = ReadUInt(&ctx);
 	}
-	ctx.ofs += 4;
+	SkipBytes(&ctx, 4u);
 	for (i = 0; i < numleafs; i++)
 	{
+		size_t count;
 		for (j = 0; j < 3; j++)
 			grid->leafs[i].mins[j] = ReadInt(&ctx);
 		for (j = 0; j < 3; j++)
@@ -910,18 +1057,22 @@ void BSPX_LightGridLoad(qmodel_t *model, void *lgdata, size_t lgsize)
 
 		grid->leafs[i].rgbvalues = samp;
 
-		j = grid->leafs[i].size[0]*grid->leafs[i].size[1]*grid->leafs[i].size[2];
-		while (j --> 0)
+		count = (size_t)grid->leafs[i].size[0] * (size_t)grid->leafs[i].size[1] * (size_t)grid->leafs[i].size[2];
+		while (count-- > 0)
 		{
 			s = ReadByte(&ctx);
 			if (s == 0xff)
-				memset(samp, 0xff, sizeof(*samp));
+			{
+				samp->numstyles = 0xff;
+				memset(samp->map, 0, sizeof(samp->map));
+			}
 			else
 			{
+				samp->numstyles = (byte)(s < countof(samp->map) ? s : countof(samp->map));
 				for (k = 0; k < s; k++)
 				{
-					if (k >= 4)
-						ReadInt(&ctx);
+					if (k >= countof(samp->map))
+						ReadUInt(&ctx);
 					else
 					{
 						samp->map[k].style = ReadByte(&ctx);
@@ -930,7 +1081,7 @@ void BSPX_LightGridLoad(qmodel_t *model, void *lgdata, size_t lgsize)
 						samp->map[k].rgb[2] = ReadByte(&ctx);
 					}
 				}
-				for (; k < 4; k++)
+				for (; k < countof(samp->map); k++)
 				{
 					samp->map[k].style = (byte)~0u;
 					samp->map[k].rgb[0] =
@@ -942,15 +1093,18 @@ void BSPX_LightGridLoad(qmodel_t *model, void *lgdata, size_t lgsize)
 		}
 	}
 
-	if (ctx.ofs != ctx.size)
-		grid = NULL;
+	if (ctx.failed || ctx.ofs != ctx.size || !BSPX_LightGridTreeValid(grid))
+	{
+		Hunk_FreeToLowMark(mark);
+		return;
+	}
 
 	model->lightgrid = (void*)grid;
 }
 static int BSPX_LightGridSingleValue(bspxlightgrid_t *grid, int x, int y, int z, float w, vec3_t res_diffuse)
 {
-	int i;
-	unsigned int node;
+	size_t i;
+	unsigned int node, leafidx;
 	struct bspxlgsamp_s *samp;
 	float lev;
 
@@ -958,7 +1112,7 @@ static int BSPX_LightGridSingleValue(bspxlightgrid_t *grid, int x, int y, int z,
 	while (!(node & LGNODE_LEAF))
 	{
 		struct bspxlgnode_s *n;
-		if (node & LGNODE_MISSING)
+		if ((node & LGNODE_MISSING) || node >= grid->numnodes)
 			return 0;	//failure
 		n = grid->nodes + node;
 		node = n->child[
@@ -966,27 +1120,37 @@ static int BSPX_LightGridSingleValue(bspxlightgrid_t *grid, int x, int y, int z,
 				((y>=n->mid[1])<<1)|
 				((z>=n->mid[2])<<0)];
 	}
+	if (node & LGNODE_MISSING)
+		return 0;
 
+	leafidx = node & ~LGNODE_LEAF;
+	if (leafidx >= grid->numleafs)
+		return 0;
 	{
-		struct bspxlgleaf_s *leaf = &grid->leafs[node & ~LGNODE_LEAF];
-		x -= leaf->mins[0];
-		y -= leaf->mins[1];
-		z -= leaf->mins[2];
-		if (x >= leaf->size[0] ||
-			y >= leaf->size[1] ||
-			z >= leaf->size[2])
+		struct bspxlgleaf_s *leaf = &grid->leafs[leafidx];
+		unsigned int lx, ly, lz;
+		size_t idx;
+		if (x < leaf->mins[0] || y < leaf->mins[1] || z < leaf->mins[2])
+			return 0;	//sample we're after is out of bounds...
+		lx = (unsigned int)x - (unsigned int)leaf->mins[0];
+		ly = (unsigned int)y - (unsigned int)leaf->mins[1];
+		lz = (unsigned int)z - (unsigned int)leaf->mins[2];
+		if (lx >= (unsigned int)leaf->size[0] ||
+			ly >= (unsigned int)leaf->size[1] ||
+			lz >= (unsigned int)leaf->size[2])
 			return 0;	//sample we're after is out of bounds...
 
-		i = x + leaf->size[0]*(y + leaf->size[1]*z);
-		samp = leaf->rgbvalues + i;
+		idx = (size_t)lx + (size_t)leaf->size[0] * ((size_t)ly + (size_t)leaf->size[1] * (size_t)lz);
+		samp = leaf->rgbvalues + idx;
+
+		if (samp->numstyles == 0xff)
+			return 0;	//occluded sample (s == 0xff)
 
 		w *= (1/256.0);
 
-		//no hdr support
-		for (i = 0; i < countof(samp->map); i++)
+		//no hdr support; numstyles distinguishes occluded samples, so all byte styles 0..255 are valid
+		for (i = 0; i < samp->numstyles && i < countof(samp->map); i++)
 		{
-			if (samp->map[i].style == ((byte)(~0u)))
-				break;	//no more
 			lev = d_lightstylevalue[samp->map[i].style]*w;
 			res_diffuse[0] += samp->map[i].rgb[0] * lev;
 			res_diffuse[1] += samp->map[i].rgb[1] * lev;
@@ -995,7 +1159,7 @@ static int BSPX_LightGridSingleValue(bspxlightgrid_t *grid, int x, int y, int z,
 	}
 	return 1;
 }
-static void BSPX_LightGridValue(bspxlightgrid_t *grid, const vec3_t point, vec3_t res_diffuse)
+static qboolean BSPX_LightGridValue(bspxlightgrid_t *grid, const vec3_t point, vec3_t res_diffuse)
 {
 	int i, tile[3];
 	float s, w, frac[3];
@@ -1004,8 +1168,15 @@ static void BSPX_LightGridValue(bspxlightgrid_t *grid, const vec3_t point, vec3_
 
 	for (i = 0; i < 3; i++)
 	{
-		tile[i] = floor((point[i] - grid->mins[i]) * grid->gridscale[i]);
-		frac[i] = (point[i] - grid->mins[i]) * grid->gridscale[i] - tile[i];
+		double coord = ((double)point[i] - (double)grid->mins[i]) * (double)grid->gridscale[i];
+		double floored;
+		if (!isfinite(coord))
+			return false;
+		floored = floor(coord);
+		if (floored < (double)INT_MIN || floored >= (double)INT_MAX)
+			return false;
+		tile[i] = (int)floored;
+		frac[i] = (float)(coord - floored);
 	}
 
 	for (i = 0, s = 0; i < 8; i++)
@@ -1017,8 +1188,12 @@ static void BSPX_LightGridValue(bspxlightgrid_t *grid, const vec3_t point, vec3_
 												tile[1]+!!(i&2),
 												tile[2]+!!(i&4), w, res_diffuse);
 	}
-	if (s)
-		VectorScale(res_diffuse, 1.0/s, res_diffuse);	//average the successful ones
+	if (s > 0.0f)
+	{
+		VectorScale(res_diffuse, 1.0f / s, res_diffuse);	//average the successful ones
+		return true;
+	}
+	return false;
 }
 
 /*
@@ -1182,8 +1357,10 @@ loc0:
 			vec3_t raydelta;
 			double dsfrac, dtfrac;
 
-			if (surf->flags & SURF_DRAWTILED)
-				continue;	// no lightmaps
+			if ((surf->flags & SURF_DRAWTILED) ||
+				surf->lmvecscale[0] <= 0.0f || surf->lmvecscale[1] <= 0.0f ||
+				(!surf->samples && (surf->extents[0] <= 0 || surf->extents[1] <= 0)))
+				continue;	// no lightmaps or zero-sized/degenerate lightmap transform
 
 		// ericw -- added double casts to force 64-bit precision.
 		// Without them the zombie at the start of jam3_ericw.bsp was
@@ -1261,18 +1438,17 @@ int R_LightPoint (vec3_t p)
 		return 255;
 	}
 
-	if (cl.worldmodel->lightgrid && mod_lightgrid.value)
-		BSPX_LightGridValue(cl.worldmodel->lightgrid, p, lightcolor);
-	else
-	{
-		end[0] = p[0];
-		end[1] = p[1];
-		end[2] = p[2] - maxdist;
+	if (cl.worldmodel->lightgrid && mod_lightgrid.value &&
+		BSPX_LightGridValue(cl.worldmodel->lightgrid, p, lightcolor))
+		return R_LightPointAverage ();
 
-        R_LightPointSetAmbient (lightcolor);
-		RecursiveLightPoint (lightcolor, cl.worldmodel->nodes, p, p, end, &maxdist);
-	}
-    return R_LightPointAverage ();
+	end[0] = p[0];
+	end[1] = p[1];
+	end[2] = p[2] - maxdist;
+
+	R_LightPointSetAmbient (lightcolor);
+	RecursiveLightPoint (lightcolor, cl.worldmodel->nodes, p, p, end, &maxdist);
+	return R_LightPointAverage ();
 }
 
 static int R_LightPointTraceSample (vec3_t p, aliaslight_sample_t *sample)
@@ -1286,14 +1462,15 @@ static int R_LightPointTraceSample (vec3_t p, aliaslight_sample_t *sample)
     if (!cl.worldmodel || !cl.worldmodel->lightdata) // woods
         return R_LightPoint (p);
 
-    if (cl.worldmodel->lightgrid && mod_lightgrid.value)
-        BSPX_LightGridValue(cl.worldmodel->lightgrid, p, lightcolor);
-    else
-    {
-        end[0] = p[0];
-        end[1] = p[1];
-        end[2] = p[2] - maxdist;
+    if (cl.worldmodel->lightgrid && mod_lightgrid.value &&
+        BSPX_LightGridValue(cl.worldmodel->lightgrid, p, lightcolor))
+        return R_LightPointAverage ();
 
+    end[0] = p[0];
+    end[1] = p[1];
+    end[2] = p[2] - maxdist;
+
+    {
         float spot0 = lightspot[0];
 
         // A trace that never crosses a plane leaves lightspot as the previous
