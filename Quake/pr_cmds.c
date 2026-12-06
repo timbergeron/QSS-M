@@ -1705,6 +1705,7 @@ static void PF_sv_lightstyle (void)
 		sv.lightstylecopies[style] = copy;
 	}
 	sv.lightstyles[style] = val = sv.lightstylecopies[style];
+	R_InvalidateServerLightstyles ();
 
 // send message to all clients on this server
 	if (sv.state != ss_active)

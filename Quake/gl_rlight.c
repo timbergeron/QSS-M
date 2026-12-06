@@ -101,6 +101,47 @@ void R_AnimateLight (void)
 		r_lightstyle_gen++;
 }
 
+static unsigned int sv_lightstyle_gen = 1;
+static unsigned int sv_lightstyle_cached_gen;
+static unsigned long long sv_lightstyle_cached_frame;
+static const char *const *sv_lightstyle_cached_table;
+
+void R_InvalidateServerLightstyles (void)
+{
+	sv_lightstyle_gen++;
+	if (!sv_lightstyle_gen)
+		sv_lightstyle_gen = 1;
+}
+
+void R_AnimateServerLight (const char *const *lightstyles, double time)
+{
+	int j;
+	unsigned long long frame = (isfinite(time) && time > 0.0 && time < 1e15) ? (unsigned long long)(time * 10.0) : 0;
+	if (sv_lightstyle_cached_gen == sv_lightstyle_gen &&
+		sv_lightstyle_cached_frame == frame &&
+		sv_lightstyle_cached_table == lightstyles)
+		return;
+	sv_lightstyle_cached_gen = sv_lightstyle_gen;
+	sv_lightstyle_cached_frame = frame;
+	sv_lightstyle_cached_table = lightstyles;
+	for (j = 0; j < MAX_LIGHTSTYLES; j++)
+	{
+		const char *s = lightstyles ? lightstyles[j] : NULL;
+		size_t len = s ? strlen(s) : 0;
+		int val;
+		if (!len)
+			val = 256;
+		else
+		{
+			int k = (unsigned char)s[frame % len] - 'a';
+			if (k < 0)
+				k = 0;
+			val = k * 22;
+		}
+		d_lightstylevalue[j] = val;
+	}
+}
+
 /*
 =============================================================================
 

@@ -10141,6 +10141,7 @@ static void Host_Loadgame_f (void)
 	}
 	for (; i < MAX_LIGHTSTYLES; i++)
 		sv.lightstyles[i] = NULL;
+	R_InvalidateServerLightstyles ();
 
 // load the edicts out of the savegame file
 	entnum = -1;		// -1 is the globals
@@ -10169,6 +10170,7 @@ static void Host_Loadgame_f (void)
 							sv.lightstyles[idx] = (const char *)Hunk_Strdup (com_token, "lightstyles");
 						else
 							sv.lightstyles[idx] = NULL;
+						R_InvalidateServerLightstyles ();
 					}
 				}
 				else if (!strcmp(com_token, "sv.model_precache"))

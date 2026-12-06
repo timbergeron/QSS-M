@@ -2710,6 +2710,7 @@ void Host_ClearMemory (void)
 	for (i = 0; i < MAX_SOUNDS; i++)
 		free (sv.soundprecachecopies[i]);
 	memset (&sv, 0, sizeof(sv));
+	R_InvalidateServerLightstyles ();
 }
 
 

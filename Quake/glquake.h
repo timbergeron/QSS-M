@@ -588,6 +588,8 @@ void R_NewGame (void);
 void CL_UpdateLightstyle(unsigned int idx, const char *stylestring);
 int R_LightstyleValue(int style);
 void R_AnimateLight (void);
+void R_InvalidateServerLightstyles (void);
+void R_AnimateServerLight (const char *const *lightstyles, double time);
 void R_MarkSurfaces (void);
 qboolean R_CullBox (const vec3_t emins, const vec3_t emaxs);
 void R_StoreEfrags (efrag_t **ppefrag);
