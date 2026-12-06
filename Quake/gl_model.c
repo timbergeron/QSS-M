@@ -5283,70 +5283,109 @@ Mod_LoadBrushModel
 =================
 Mod_BSPNodeChild
 
-Decodes node child j to a node index, or -1 for a leaf, exactly as the
-Mod_LoadNodes_* loaders do (an out of range index there becomes the solid leaf).
+Decodes node child j to a node index, or to -(leaf + 1) for a leaf, matching
+Mod_LoadNodes_* (an out of range leaf index becomes solid leaf 0, i.e. -1).
 =================
 */
-static int Mod_BSPNodeChild (const byte *in, int bsp2, int j, int numnodes)
+static int Mod_BSPNodeChild (const byte *in, int bsp2, int j, int numnodes, int numleafs)
 {
-	int p;
 	if (bsp2)
-		p = LittleLong (((const int *)(in + 4))[j]);
+	{
+		int p = LittleLong (((const int *)(in + 4))[j]);
+		unsigned int leaf;
+		if (p >= 0 && p < numnodes)
+			return p;
+		leaf = ~((unsigned int)p);
+		return (leaf < (unsigned int)numleafs) ? -1 - (int)leaf : -1;
+	}
 	else
-		p = (unsigned short)LittleShort (((const short *)(in + 4))[j]);
-	return (p >= 0 && p < numnodes) ? p : -1;
+	{
+		int p = (unsigned short)LittleShort (((const short *)(in + 4))[j]);
+		unsigned int leaf;
+		if (p < numnodes)
+			return p;
+		leaf = 65535u - (unsigned int)p;
+		return (leaf < (unsigned int)numleafs) ? -1 - (int)leaf : -1;
+	}
 }
 
 /*
 =================
-Mod_BSPNodesCyclic
+Mod_BSPNodesInvalid
 
 The tree walkers (R_RecursiveWorldNode, SV_FindTouchedLeafs, Mod_SetParent...)
 recurse down node children with no depth guard, so a child that points back at
 itself or an ancestor is a stack overflow.  Iterative three-colour DFS; shared
 subtrees are fine, only a back edge is rejected.
+
+While walking the world tree (from node 0 and submodels[0].headnode[0]), also
+reject any leaf past submodels[0].visleafs: PVS rows are sized to visleafs, so
+a world tree reaching a submodel's leaf would make SV_WriteEntitiesToClient and
+friends read past the end of the PVS buffer.  Inspired by ezQuake f186dc4.
 =================
 */
-static qboolean Mod_BSPNodesCyclic (const byte *nodes, size_t nodesize, int bsp2, int numnodes)
+static const char *Mod_BSPNodesInvalid (const byte *nodes, size_t nodesize, int bsp2, int numnodes, int numleafs, int world_head0, int world_visleafs)
 {
-	byte *color = (byte *) calloc ((size_t)numnodes, 1);	// 0 unseen, 1 on the stack, 2 done
-	int *stack = (int *) malloc ((size_t)numnodes * 2 * sizeof(int));	// node, next child
-	qboolean cyclic = false;
-	int root;
+	byte *color;
+	int *stack;
+	const char *reason = NULL;
+	int pass;
 
+	if (!numnodes)
+		return NULL;
+	color = (byte *) calloc ((size_t)numnodes, 1);	// 0 unseen, 1 on the stack, 2 done
+	stack = (int *) malloc ((size_t)numnodes * 2 * sizeof(int));	// node, next child
 	if (!color || !stack)
 	{
 		free (color);
 		free (stack);
-		return false;	// cannot check; the other guards still apply
+		return "a node tree that could not be validated (out of memory)";
 	}
-	for (root = 0; root < numnodes && !cyclic; root++)
+
+	// Pass 0 walks the world roots (node 0 and submodels[0].headnode[0]) enforcing visleafs;
+	// pass 1 cycle-checks all remaining nodes (submodels and unreachable trees).
+	for (pass = 0; pass < 2 && !reason; pass++)
 	{
-		int sp = 0;
-		if (color[root])
-			continue;
-		stack[0] = root;
-		stack[1] = 0;
-		color[root] = 1;
-		sp = 1;
-		while (sp)
+		int count = (pass == 0) ? (world_head0 > 0 ? 2 : (world_head0 == 0 ? 1 : 0)) : numnodes;
+		int idx;
+		for (idx = 0; idx < count && !reason; idx++)
 		{
-			int node = stack[(sp - 1) * 2];
-			int j = stack[(sp - 1) * 2 + 1];
-			if (j == 2)
-			{
-				color[node] = 2;
-				sp--;
+			int root = (pass == 0) ? (idx == 0 ? 0 : world_head0) : idx;
+			int sp = 0;
+			if (color[root])
 				continue;
-			}
-			stack[(sp - 1) * 2 + 1] = j + 1;
+			stack[0] = root;
+			stack[1] = 0;
+			color[root] = 1;
+			sp = 1;
+			while (sp)
 			{
-				int child = Mod_BSPNodeChild (nodes + (size_t)node * nodesize, bsp2, j, numnodes);
-				if (child < 0 || color[child] == 2)
+				int node = stack[(sp - 1) * 2];
+				int j = stack[(sp - 1) * 2 + 1];
+				int child;
+				if (j == 2)
+				{
+					color[node] = 2;
+					sp--;
+					continue;
+				}
+				stack[(sp - 1) * 2 + 1] = j + 1;
+				child = Mod_BSPNodeChild (nodes + (size_t)node * nodesize, bsp2, j, numnodes, numleafs);
+				if (child < 0)
+				{
+					int leaf = -1 - child;
+					if (pass == 0 && leaf > world_visleafs)
+					{
+						reason = "a world node tree reaching past visible leafs";
+						break;
+					}
+					continue;
+				}
+				if (color[child] == 2)
 					continue;
 				if (color[child] == 1)
 				{
-					cyclic = true;
+					reason = "a node tree that loops back on itself";
 					break;
 				}
 				color[child] = 1;
@@ -5358,7 +5397,7 @@ static qboolean Mod_BSPNodesCyclic (const byte *nodes, size_t nodesize, int bsp2
 	}
 	free (color);
 	free (stack);
-	return cyclic;
+	return reason;
 }
 
 /* Match Mod_LoadClipnodes, including unsigned BSP29 indices above 32767. */
@@ -5472,6 +5511,8 @@ static const char *Mod_BSPTreeInvalid (const dheader_t *header, int bsp2)
 	const size_t facesize = bsp2 ? sizeof(dlface_t) : sizeof(dsface_t);
 	unsigned int numleafs, numnodes, numclipnodes, nummarksurfaces, numfaces, i;
 	unsigned int modelstride, nummodels;
+	int world_head0 = -1, world_visleafs = 0;
+	const char *reason;
 	qboolean hexen2;
 	const dmodelq1_t *q1models = (const dmodelq1_t *)(base + l[LUMP_MODELS].fileofs);
 
@@ -5539,9 +5580,6 @@ static const char *Mod_BSPTreeInvalid (const dheader_t *header, int bsp2)
 			return "a node with out of range faces";
 	}
 
-	if (Mod_BSPNodesCyclic (base + l[LUMP_NODES].fileofs, nodesize, bsp2, (int)numnodes))
-		return "a node tree that loops back on itself";
-
 	for (i = 0; i < numclipnodes; i++)
 	{
 		const byte *in = base + l[LUMP_CLIPNODES].fileofs + (size_t)i * clipsize;
@@ -5578,6 +5616,11 @@ static const char *Mod_BSPTreeInvalid (const dheader_t *header, int bsp2)
 			return "a submodel with an invalid visible leaf count";
 		if (head0 < 0 || head0 >= (int)numnodes)
 			return "a submodel with an out of range headnode";
+		if (i == 0)
+		{
+			world_head0 = head0;
+			world_visleafs = visleafs;
+		}
 		// only hulls 1 and 2 are ever traced against: several compilers leave garbage in the unused hull 3
 		// headnode of otherwise fine maps (swk, jrdm1, dmfdm1..3, ...), so rejecting on it would break real maps
 		for (j = 1; j < nheads && j <= 2; j++)
@@ -5589,6 +5632,10 @@ static const char *Mod_BSPTreeInvalid (const dheader_t *header, int bsp2)
 		if (firstface < 0 || nfaces < 0 || (unsigned int)firstface > numfaces || (unsigned int)nfaces > numfaces - (unsigned int)firstface)
 			return "a submodel with out of range faces";
 	}
+
+	reason = Mod_BSPNodesInvalid (base + l[LUMP_NODES].fileofs, nodesize, bsp2, (int)numnodes, (int)numleafs, world_head0, world_visleafs);
+	if (reason)
+		return reason;
 
 	return Mod_BSPClipHullsInvalid (header, bsp2, modelstride, nummodels);
 }
