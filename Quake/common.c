@@ -8579,9 +8579,11 @@ void COM_InitFilesystem (void) //johnfitz -- modified based on topaz's tutorial
 	import_userdir = host_parms->userdir != host_parms->basedir ?
 		host_parms->userdir : com_basedir;
 	/* Import is advisory: PK3-only and loose-file installations are valid, and
-	 * cancelling must leave final validation to the normal filesystem startup. */
-	(void)QuakeDataImport_RunAtStartup(com_basedir, import_userdir, isDedicated,
-		com_missingpak_hint, sizeof(com_missingpak_hint));
+	 * cancelling must leave final validation to the normal filesystem startup.
+	 * Dedicated servers never run the interactive import flow. */
+	if (!isDedicated)
+		(void)QuakeDataImport_RunAtStartup(com_basedir, import_userdir, isDedicated,
+			com_missingpak_hint, sizeof(com_missingpak_hint));
 
 	//this is horrible.
 	if (!fitzmode)

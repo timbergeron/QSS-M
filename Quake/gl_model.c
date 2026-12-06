@@ -1710,6 +1710,26 @@ static texture_t *Mod_LoadMipTex(const byte *mipstart, size_t entrylen, enum src
 	if (((mt->width & 15) || (mt->height & 15)) && loadmodel->bspversion != BSPVERSION_QUAKE64)
 		Con_DWarning ("Texture %.16s (%u x %u) is not 16 aligned\n", mt->name, mt->width, mt->height);
 
+	if (isDedicated)
+	{
+		*fmt = SRC_INDEXED;
+		*width = mt->width;
+		*height = mt->height;
+		*pixelbytes = 0;
+
+		tx = (texture_t *) Hunk_AllocName (sizeof(texture_t), loadname);
+		memcpy (tx->name, mt->name, sizeof(tx->name));
+		tx->name[sizeof(tx->name)-1] = 0;
+		tx->width = mt->width;
+		tx->height = mt->height;
+		tx->shift = shift;
+		tx->source_format = *fmt;
+		tx->source_width = *width;
+		tx->source_height = *height;
+		tx->source_offset = 0;
+		return tx;
+	}
+
 	if (loadmodel->bspversion == BSPVERSION_QUAKE64)
 		extofs = entrylen;	// Quake64 does not carry texture extensions here.
 	else if (!mt->offsets[0])	//the legacy data was omitted. we may still have block-compression though.
@@ -2607,6 +2627,9 @@ static void Mod_LoadTextures (lump_t *l)
 //
 // sequence the animations
 //
+	if (isDedicated)
+		return;
+
 	for (i=0 ; i<nummiptex ; i++)
 	{
 		tx = loadmodel->textures[i];
@@ -2726,33 +2749,55 @@ typedef struct mod_lightingsource_s
 	byte *raw, *hdr, *rgb;
 } mod_lightingsource_t;
 
-static void Mod_CaptureLightingSource (lump_t *l)
+static void Mod_InitLightingSourceView (mod_lightingsource_t *source, const lump_t *l)
 {
-	mod_lightingsource_t *source = Hunk_AllocName (sizeof(*source), loadname);
 	byte *data;
 	int size;
-	loadmodel->lighting_source = source;
+
+	memset (source, 0, sizeof(*source));
 	source->rawsize = l->filelen;
 	if (l->filelen)
-	{
-		source->raw = Hunk_AllocNameNoFill (l->filelen, loadname);
-		memcpy (source->raw, mod_base + l->fileofs, l->filelen);
-	}
-	/* Retain only lighting lumps from this validated BSP. Live toggles then
-	 * use the same inputs as its geometry, without rereading/checksumming it. */
+		source->raw = mod_base + l->fileofs;
 	data = Q1BSPX_FindLump ("LIGHTING_E5BGR9", &size);
 	if (data && size > 0 && !(size % 4) && (!l->filelen || (size_t)size == (size_t)l->filelen * 4))
 	{
 		source->hdrsize = size;
-		source->hdr = Hunk_AllocNameNoFill (size, loadname);
-		memcpy (source->hdr, data, size);
+		source->hdr = data;
 	}
 	data = Q1BSPX_FindLump ("RGBLIGHTING", &size);
 	if (data && size > 0 && !(size % 3) && (!l->filelen || (size_t)size == (size_t)l->filelen * 3))
 	{
 		source->rgbsize = size;
-		source->rgb = Hunk_AllocNameNoFill (size, loadname);
-		memcpy (source->rgb, data, size);
+		source->rgb = data;
+	}
+}
+
+static void Mod_CaptureLightingSource (lump_t *l)
+{
+	mod_lightingsource_t view;
+	mod_lightingsource_t *source = Hunk_AllocName (sizeof(*source), loadname);
+
+	Mod_InitLightingSourceView (&view, l);
+	loadmodel->lighting_source = source;
+	source->rawsize = view.rawsize;
+	if (view.rawsize)
+	{
+		source->raw = Hunk_AllocNameNoFill (view.rawsize, loadname);
+		memcpy (source->raw, view.raw, view.rawsize);
+	}
+	/* Retain only lighting lumps from this validated BSP. Live toggles then
+	 * use the same inputs as its geometry, without rereading/checksumming it. */
+	if (view.hdrsize)
+	{
+		source->hdrsize = view.hdrsize;
+		source->hdr = Hunk_AllocNameNoFill (view.hdrsize, loadname);
+		memcpy (source->hdr, view.hdr, view.hdrsize);
+	}
+	if (view.rgbsize)
+	{
+		source->rgbsize = view.rgbsize;
+		source->rgb = Hunk_AllocNameNoFill (view.rgbsize, loadname);
+		memcpy (source->rgb, view.rgb, view.rgbsize);
 	}
 }
 
@@ -6054,9 +6099,20 @@ static void Mod_LoadBrushModel (qmodel_t *mod, void *buffer)
 				(double)(tp1.source_bytes-tp0.source_bytes)/(1024.0*1024.0),
 				(double)(tp1.prepared_bytes-tp0.prepared_bytes)/(1024.0*1024.0));
 	}
-	// kept on dedicated servers too: server QC's getlight samples lightdata
-	Mod_CaptureLightingSource (&header->lumps[LUMP_LIGHTING]);
-	Mod_LoadLighting (loadmodel->lighting_source);
+	// kept on dedicated servers too: server QC's getlight samples lightdata,
+	// but dedicated never live-reloads lighting so it doesn't retain lighting_source
+	if (isDedicated)
+	{
+		mod_lightingsource_t view;
+		loadmodel->lighting_source = NULL;
+		Mod_InitLightingSourceView (&view, &header->lumps[LUMP_LIGHTING]);
+		Mod_LoadLighting (&view);
+	}
+	else
+	{
+		Mod_CaptureLightingSource (&header->lumps[LUMP_LIGHTING]);
+		Mod_LoadLighting (loadmodel->lighting_source);
+	}
 	if (profile)
 		t_light = Sys_DoubleTime ();
 	Mod_LoadPlanes (&header->lumps[LUMP_PLANES]);
@@ -6178,7 +6234,7 @@ visdone:
 		mod->hasskysurfaces = false;
 		mod->hastelesurfaces = false;
 		mod->hasfencesurfaces = false;
-		if (mod->firstmodelsurface >= 0 && mod->nummodelsurfaces >= 0 &&
+		if (!isDedicated && mod->firstmodelsurface >= 0 && mod->nummodelsurfaces >= 0 &&
 			mod->firstmodelsurface <= mod->numsurfaces &&
 			mod->nummodelsurfaces <= mod->numsurfaces - mod->firstmodelsurface)
 		{
@@ -7167,7 +7223,7 @@ static void Mod_LoadAliasModel (qmodel_t *mod, void *buffer, int pvtype)
 		Hunk_FreeToLowMark (start);
 		return;
 	}
-	if (pheader->numtris > max_triangles)
+	if (!isDedicated && pheader->numtris > max_triangles)
 	{
 		mtriangle_t *n = malloc(sizeof(*triangles) * pheader->numtris);
 		if (n)
@@ -7207,30 +7263,29 @@ static void Mod_LoadAliasModel (qmodel_t *mod, void *buffer, int pvtype)
 	pskintype = (daliasskintype_t *) Mod_LoadAllSkins (pheader->numskins, pskintype);
 
 //
-// load base s and t vertices
+// load base s and t vertices and triangle lists (render-only; validation already ran)
 //
 	pinstverts = (stvert_t *)pskintype;
-
-	for (i=0 ; i<pheader->numverts ; i++)
-	{
-		stverts[i].onseam = LittleLong (pinstverts[i].onseam);	//should only be 0 or ALIAS_ONSEAM. other values (particuarly 1) is a model bug and will be treated as ALIAS_ONSEAM in this implementation.
-		stverts[i].s = LittleLong (pinstverts[i].s);
-		stverts[i].t = LittleLong (pinstverts[i].t);
-	}
-
-//
-// load triangle lists
-//
 	pintriangles = (dtriangle_t *)&pinstverts[pheader->numverts];
 
-	for (i=0 ; i<pheader->numtris ; i++)
+	if (!isDedicated)
 	{
-		triangles[i].facesfront = LittleLong (pintriangles[i].facesfront);
-
-		for (j=0 ; j<3 ; j++)
+		for (i=0 ; i<pheader->numverts ; i++)
 		{
-			triangles[i].vertindex[j] =
-					LittleLong (pintriangles[i].vertindex[j]);
+			stverts[i].onseam = LittleLong (pinstverts[i].onseam);	//should only be 0 or ALIAS_ONSEAM. other values (particuarly 1) is a model bug and will be treated as ALIAS_ONSEAM in this implementation.
+			stverts[i].s = LittleLong (pinstverts[i].s);
+			stverts[i].t = LittleLong (pinstverts[i].t);
+		}
+
+		for (i=0 ; i<pheader->numtris ; i++)
+		{
+			triangles[i].facesfront = LittleLong (pintriangles[i].facesfront);
+
+			for (j=0 ; j<3 ; j++)
+			{
+				triangles[i].vertindex[j] =
+						LittleLong (pintriangles[i].vertindex[j]);
+			}
 		}
 	}
 

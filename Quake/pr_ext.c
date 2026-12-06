@@ -9797,20 +9797,31 @@ static void URI_DispatchToQC(uri_response_t *r) {
     }
 }
 
-void URI_Init(void) {
-    uri_pending_mtx   = SDL_CreateMutex();
-    uri_completed_mtx = SDL_CreateMutex();
-    uri_pending_cv    = SDL_CreateCondition();
+static qboolean URI_EnsureStarted(void) {
+    if (uri_worker_running)
+        return true;
+    if (!uri_pending_mtx)
+        uri_pending_mtx = SDL_CreateMutex();
+    if (!uri_completed_mtx)
+        uri_completed_mtx = SDL_CreateMutex();
+    if (!uri_pending_cv)
+        uri_pending_cv = SDL_CreateCondition();
     if (!uri_pending_mtx || !uri_completed_mtx || !uri_pending_cv) {
         Con_Printf("URI_Init: SDL mutex/cond init failed\n");
-        return;
+        return false;
     }
     uri_worker_running = 1;
     uri_worker_thread = SDL_CreateThread(URI_Worker, "uri_worker", NULL);
     if (!uri_worker_thread) {
         Con_Printf("URI_Init: failed to start worker thread\n");
         uri_worker_running = 0;
+        return false;
     }
+    return true;
+}
+
+void URI_Init(void) {
+    /* Worker thread and sync primitives are created lazily on first uri_get call. */
 }
 
 void URI_Shutdown(void) {
@@ -9824,32 +9835,38 @@ void URI_Shutdown(void) {
             uri_worker_thread = NULL;
         }
     }
-    SDL_LockMutex(uri_pending_mtx);
-    uri_request_t *rq = pending_head;
-    while (rq) {
-        uri_request_t *n = rq->next;
-        if (rq->postdata) free(rq->postdata);
-        free(rq);
-        rq = n;
+    if (uri_pending_mtx) {
+        SDL_LockMutex(uri_pending_mtx);
+        uri_request_t *rq = pending_head;
+        while (rq) {
+            uri_request_t *n = rq->next;
+            if (rq->postdata) free(rq->postdata);
+            free(rq);
+            rq = n;
+        }
+        pending_head = pending_tail = NULL;
+        SDL_UnlockMutex(uri_pending_mtx);
     }
-    pending_head = pending_tail = NULL;
-    SDL_UnlockMutex(uri_pending_mtx);
-    SDL_LockMutex(uri_completed_mtx);
-    uri_response_t *rs = completed_head;
-    while (rs) {
-        uri_response_t *n = rs->next;
-        if (rs->data) free(rs->data);
-        free(rs);
-        rs = n;
+    if (uri_completed_mtx) {
+        SDL_LockMutex(uri_completed_mtx);
+        uri_response_t *rs = completed_head;
+        while (rs) {
+            uri_response_t *n = rs->next;
+            if (rs->data) free(rs->data);
+            free(rs);
+            rs = n;
+        }
+        completed_head = completed_tail = NULL;
+        SDL_UnlockMutex(uri_completed_mtx);
     }
-    completed_head = completed_tail = NULL;
-    SDL_UnlockMutex(uri_completed_mtx);
     if (uri_pending_cv)  { SDL_DestroyCondition(uri_pending_cv); uri_pending_cv = NULL; }
     if (uri_pending_mtx) { SDL_DestroyMutex(uri_pending_mtx); uri_pending_mtx = NULL; }
     if (uri_completed_mtx){ SDL_DestroyMutex(uri_completed_mtx); uri_completed_mtx = NULL; }
 }
 
 void URI_Frame(void) {
+    if (!uri_completed_mtx)
+        return;
     int budget = URIGET_CALLBACKS_PER_FRAME;
     if (budget < 1) budget = 1;
     for (int i = 0; i < budget; ++i) {
@@ -9876,6 +9893,9 @@ static void PF_uri_get(void) {
 #endif
     if (!url || !url[0]) {
         Con_Printf("PF_uri_get: empty URL\n");
+        return;
+    }
+    if (!URI_EnsureStarted()) {
         return;
     }
     SDL_LockMutex(uri_pending_mtx);

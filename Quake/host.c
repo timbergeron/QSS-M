@@ -3851,9 +3851,10 @@ void _Host_Frame (double time)
 		return;			// don't run too fast, or packets will flood out
 	}
 	host_framestart = Sys_DoubleTime ();
-	Host_NetfpsProbe_Frame ();
 	if (!isDedicated) // woods  -- don't call the input functions in dedicated servers (vkquake)
 	{ 
+		Host_NetfpsProbe_Frame ();
+
 		// get new key events
 		Key_UpdateForDest ();
 		IN_UpdateInputMode ();
@@ -3868,54 +3869,62 @@ void _Host_Frame (double time)
 
 // process console commands
 	Cbuf_Execute ();
-	/* Audio-browser isolation must not depend on the menu draw path running.
-	 * Run after commands so scripted menu transitions release it immediately. */
-	M_AudioBrowser_CloseIfInactive();
-	CL_Demo_Frame();
-	CL_ConnectFrame();
 
-	Con_UpdateCenterPrint ();	// woods #centerlog -- flush deferred centerprint (main thread)
+	if (!isDedicated)
+	{
+		/* Audio-browser isolation must not depend on the menu draw path running.
+		 * Run after commands so scripted menu transitions release it immediately. */
+		M_AudioBrowser_CloseIfInactive();
+		CL_Demo_Frame();
+		CL_ConnectFrame();
+
+		Con_UpdateCenterPrint ();	// woods #centerlog -- flush deferred centerprint (main thread)
+	}
 	Host_RunDeferredCalls ();	// run main-thread deferred calls (replaces unsafe SDL_AddTimer work)
 
 	NET_Poll();
-	NET_PortPingProbe_Frame();
 	URI_Frame(); // woods #uri
 	CL_AsyncDownload_Frame();
-	CL_LocDownload_Frame();
-	CL_Translate_Frame();
-	M_DownloadMods_Frame();
 
-	if (cl.sendprespawn)
+	if (!isDedicated)
 	{
-		if (CL_CheckDownloads())
+		NET_PortPingProbe_Frame();
+		CL_LocDownload_Frame();
+		CL_Translate_Frame();
+		M_DownloadMods_Frame();
+
+		if (cl.sendprespawn)
 		{
-			if (CL_LoadCSProgs() &&
-				CL_QueueClientStringCommand("prespawn"))
+			if (CL_CheckDownloads())
 			{
-				cl.sendprespawn = false;
-				vid.recalc_refdef = true;
-				CL_ConnectTimingMark("prespawn sent (precache done)");
-				if (cl_csqcstatus.announce)	// once per load: a retried signon reloads csqc
+				if (CL_LoadCSProgs() &&
+					CL_QueueClientStringCommand("prespawn"))
 				{
-					if (cl_csqcstatus.loaded)
-						Con_Printf("CSQC loaded: %s (%u KB, %s)\n", cl_csqcstatus.file,
-							(cl_csqcstatus.size + 1023) / 1024, cl_csqcstatus.state);
-					else
-						Con_Printf("CSQC %s\n", cl_csqcstatus.state);
-					cl_csqcstatus.announce = false;
+					cl.sendprespawn = false;
+					vid.recalc_refdef = true;
+					CL_ConnectTimingMark("prespawn sent (precache done)");
+					if (cl_csqcstatus.announce)	// once per load: a retried signon reloads csqc
+					{
+						if (cl_csqcstatus.loaded)
+							Con_Printf("CSQC loaded: %s (%u KB, %s)\n", cl_csqcstatus.file,
+								(cl_csqcstatus.size + 1023) / 1024, cl_csqcstatus.state);
+						else
+							Con_Printf("CSQC %s\n", cl_csqcstatus.state);
+						cl_csqcstatus.announce = false;
+					}
 				}
 			}
+			else if (!cls.message.cursize)
+				MSG_WriteByte (&cls.message, clc_nop);
 		}
-		else if (!cls.message.cursize)
-			MSG_WriteByte (&cls.message, clc_nop);
-	}
 
-	CL_AccumulateCmd ();
+		CL_AccumulateCmd ();
+	}
 
 	/* A local client signing on would wait for the next tick at every round
 	 * trip. Between ticks, exchange its messages only (no physics, QuakeC
 	 * frame or time advance) so the simulation keeps its normal tick budget. */
-	signon_steps = Host_LocalSignon () && Host_SignonStepsAllowed ();
+	signon_steps = !isDedicated && Host_LocalSignon () && Host_SignonStepsAllowed ();
 
 	//Run the server+networking (client->server->client), at a different rate from everything else
 	if (accumtime < host_netinterval && signon_steps)
@@ -3949,7 +3958,8 @@ void _Host_Frame (double time)
 		}
 		else
 			accumtime -= host_netinterval;
-		CL_SendCmd ();
+		if (!isDedicated)
+			CL_SendCmd ();
 		if (sv.active)
 		{
 			PR_SwitchQCVM(&sv.qcvm);
@@ -3995,7 +4005,7 @@ void _Host_Frame (double time)
 			(cls.demoplayback || cl.viewentity == cl.realviewentity),
 			(unsigned int)cl.items);
 	}
-	else
+	else if (!isDedicated)
 		QWatch_Frame(false, 0);
 
 // update video
@@ -4144,7 +4154,8 @@ void Host_Init (void)
 	SV_Init ();
 	URI_Init(); // woods #uri
 
-	LOC_PQ_Init (); // rook / woods #pqteam (added PQ to name)
+	if (cls.state != ca_dedicated)
+		LOC_PQ_Init (); // rook / woods #pqteam (added PQ to name)
 	if (cls.state != ca_dedicated)
 		IPLog_Init ();		// JPG 1.05 - ip address logging // woods #iplog
 	if (cls.state != ca_dedicated)
@@ -4185,10 +4196,8 @@ void Host_Init (void)
 		M_Init(); // woods move this up for tab complete system #iwtabcomplete
 		M_CheckMods (); // woods #modsmenu (iw)
 	}
-	else // woods -- initialize lists for dedicated server argument completion
+	else // woods -- map/mod lists initialize lazily on first completion or command use
 	{
-		ExtraMaps_Init();
-		Modlist_Init();
         CL_InitWebDownloads(false);
 	}
 

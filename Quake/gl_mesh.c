@@ -908,11 +908,15 @@ qboolean Mod_LoadMD3Model (qmodel_t *mod, void *buffer, size_t file_size)
 		}
 	}
 
-	for (numskinfiles = 0; numskinfiles < countof(skinfile); numskinfiles++)
-	{	//q3 doesn't really support multiple skins any other way. plus this lets us fix up some texture paths...
-		skinfile[numskinfiles] = (char*)COM_LoadMallocFile(va("%s_%i.skin", diskname, numskinfiles), NULL);
-		if (!skinfile[numskinfiles])
-			break;
+	numskinfiles = 0;
+	if (!isDedicated)
+	{
+		for (; numskinfiles < countof(skinfile); numskinfiles++)
+		{	//q3 doesn't really support multiple skins any other way. plus this lets us fix up some texture paths...
+			skinfile[numskinfiles] = (char*)COM_LoadMallocFile(va("%s_%i.skin", diskname, numskinfiles), NULL);
+			if (!skinfile[numskinfiles])
+				break;
+		}
 	}
 
 	for (surf = 0, pinsurface = (md3Surface_t*)((byte*)buffer + LittleLong(pinheader->ofsSurfaces)); surf < numsurfs; surf++, pinsurface = (md3Surface_t*)((byte*)pinsurface + LittleLong(pinsurface->ofsEnd)))
@@ -960,19 +964,27 @@ qboolean Mod_LoadMD3Model (qmodel_t *mod, void *buffer, size_t file_size)
 		osurf->numtris = LittleLong(pinsurface->numTriangles);
 		if (osurf->numtris <= 0 || (size_t)osurf->numtris > (size_t)INT_MAX / 3)
 			Sys_Error ("%s has invalid triangle count (%i)", diskname, osurf->numtris);
-		osurf->numindexes = osurf->numtris*3;
-		pintriangle = (md3Triangle_t*)((byte*)pinsurface + LittleLong(pinsurface->ofsTriangles));
-		poutindexes = (unsigned short *) Hunk_Alloc (GLMesh_CheckedHunkSize ((size_t)osurf->numindexes, sizeof (*poutindexes), "Mod_LoadMD3Model"));
-		osurf->indexes = (intptr_t) poutindexes - (intptr_t) osurf;
-		for (ival = 0; ival < osurf->numtris; ival++, pintriangle++, poutindexes+=3)
+		if (!isDedicated)
 		{
-			for (j = 0; j < 3; j++)
+			osurf->numindexes = osurf->numtris*3;
+			pintriangle = (md3Triangle_t*)((byte*)pinsurface + LittleLong(pinsurface->ofsTriangles));
+			poutindexes = (unsigned short *) Hunk_Alloc (GLMesh_CheckedHunkSize ((size_t)osurf->numindexes, sizeof (*poutindexes), "Mod_LoadMD3Model"));
+			osurf->indexes = (intptr_t) poutindexes - (intptr_t) osurf;
+			for (ival = 0; ival < osurf->numtris; ival++, pintriangle++, poutindexes+=3)
 			{
-				int index = LittleLong(pintriangle->indexes[j]);
-				if (index < 0 || index >= osurf->numverts)
-					Sys_Error ("%s has invalid triangle index (%i)", diskname, index);
-				poutindexes[j] = (unsigned short)index;
+				for (j = 0; j < 3; j++)
+				{
+					int index = LittleLong(pintriangle->indexes[j]);
+					if (index < 0 || index >= osurf->numverts)
+						Sys_Error ("%s has invalid triangle index (%i)", diskname, index);
+					poutindexes[j] = (unsigned short)index;
+				}
 			}
+		}
+		else
+		{
+			osurf->numindexes = 0;
+			osurf->indexes = 0;
 		}
 
 		for (j = 0; j < 3; j++)
@@ -1054,15 +1066,20 @@ qboolean Mod_LoadMD3Model (qmodel_t *mod, void *buffer, size_t file_size)
 		}
 
 		//and figure out the texture coords properly, now we know the actual sizes.
-		pinst = (md3St_t*)((byte*)pinsurface + LittleLong(pinsurface->ofsSt));
-		poutst = (aliasmesh_t *) Hunk_Alloc (GLMesh_CheckedHunkSize ((size_t)osurf->numverts, sizeof (*poutst), "Mod_LoadMD3Model"));
-		osurf->meshdesc = (intptr_t) poutst - (intptr_t) osurf;
-		for (j = 0; j < osurf->numverts; j++)
+		if (!isDedicated)
 		{
-			poutst[j].vertindex = j;	//how is this useful?
-			poutst[j].st[0] = pinst[j].s;
-			poutst[j].st[1] = pinst[j].t;
+			pinst = (md3St_t*)((byte*)pinsurface + LittleLong(pinsurface->ofsSt));
+			poutst = (aliasmesh_t *) Hunk_Alloc (GLMesh_CheckedHunkSize ((size_t)osurf->numverts, sizeof (*poutst), "Mod_LoadMD3Model"));
+			osurf->meshdesc = (intptr_t) poutst - (intptr_t) osurf;
+			for (j = 0; j < osurf->numverts; j++)
+			{
+				poutst[j].vertindex = j;	//how is this useful?
+				poutst[j].st[0] = pinst[j].s;
+				poutst[j].st[1] = pinst[j].t;
+			}
 		}
+		else
+			osurf->meshdesc = 0;
 	}
 	for (j = 0; (unsigned int)j < numskinfiles; j++)
 		free (skinfile[j]);
@@ -1589,6 +1606,8 @@ void Mod_LoadIQMModel (qmodel_t *mod, const void *buffer)
 	for (a = 0; a < LittleLong(pinheader->num_vertexarrays); a++)
 	{
 		const struct iqmvertexarray *va = (const struct iqmvertexarray*)((const byte*)buffer+LittleLong(pinheader->ofs_vertexarrays)) + a;
+		if (isDedicated && va->type != IQM_POSITION)
+			continue;
 		switch(va->type)
 		{
 		case IQM_POSITION:		IQM_LoadVertexes_Float(poutvert->xyz,	3, numverts, buffer, va); break;
@@ -1705,21 +1724,25 @@ void Mod_LoadIQMModel (qmodel_t *mod, const void *buffer)
 		osurf->numtris = LittleLong(pinsurface->num_triangles);
 		if (osurf->numtris < 0 || (size_t)osurf->numtris > (size_t)INT_MAX / 3)
 			Sys_Error ("%s has invalid mesh triangle count (%i)", mod->name, osurf->numtris);
-		osurf->numindexes = osurf->numtris*3;
-		poutindexes = (unsigned short *) Hunk_Alloc (GLMesh_CheckedHunkSize ((size_t)osurf->numindexes, sizeof (*poutindexes), "Mod_LoadIQMModel"));
-		osurf->indexes = (intptr_t)poutindexes - (intptr_t)osurf;
-		pintriangle = (const unsigned int*)((const byte*)buffer + LittleLong(pinheader->ofs_triangles));
 		firsttri = LittleLong(pinsurface->first_triangle);
 		if (firsttri < 0 || firsttri > numtriangles || osurf->numtris > numtriangles - firsttri || (size_t)firsttri > (size_t)INT_MAX / 3)
 			Sys_Error ("%s has invalid mesh triangle range", mod->name);
-		firstidx = firsttri*3;
-		pintriangle += firstidx;
-		for (j = 0; j < osurf->numindexes; j++)
 		{
-			int index = LittleLong(pintriangle[j]);
-			if (index < firstvert || index >= firstvert + osurf->numverts)
-				Sys_Error ("%s has invalid triangle index (%i)", mod->name, index);
-			poutindexes[j] = (unsigned short)(index - firstvert);
+			int numindexes = osurf->numtris * 3;
+			poutindexes = isDedicated ? NULL : (unsigned short *) Hunk_Alloc (GLMesh_CheckedHunkSize ((size_t)numindexes, sizeof (*poutindexes), "Mod_LoadIQMModel"));
+			osurf->numindexes = poutindexes ? numindexes : 0;
+			osurf->indexes = poutindexes ? (intptr_t)poutindexes - (intptr_t)osurf : 0;
+			pintriangle = (const unsigned int*)((const byte*)buffer + LittleLong(pinheader->ofs_triangles));
+			firstidx = firsttri * 3;
+			pintriangle += firstidx;
+			for (j = 0; j < numindexes; j++)
+			{
+				int index = LittleLong(pintriangle[j]);
+				if (index < firstvert || index >= firstvert + osurf->numverts)
+					Sys_Error ("%s has invalid triangle index (%i)", mod->name, index);
+				if (poutindexes)
+					poutindexes[j] = (unsigned short)(index - firstvert);
+			}
 		}
 
 		pinframes = (const struct iqmanim*)((const byte*)buffer + LittleLong(pinheader->ofs_anims));
@@ -2567,77 +2590,86 @@ void Mod_LoadMD5MeshModel (qmodel_t *mod, const void *buffer)
 		MD5EXPECT("shader");
 		//MD5 violation: the skin is a single material. adding prefixes/postfixes here is the wrong thing to do.
 		//but we do so anyway, because rerelease compat.
-		for (surf->numskins = 0; surf->numskins < MAX_SKINS; surf->numskins++)
+		if (!isDedicated)
 		{
-			int fwidth, fheight;
-			unsigned int f;
-			enum srcformat fmt;
-			qboolean malloced;
-			void *data;
-			int mark = Hunk_LowMark ();
-			for (f = 0; f < countof(surf->textures[0]); f++)
+			for (surf->numskins = 0; surf->numskins < MAX_SKINS; surf->numskins++)
 			{
-				q_snprintf(texname, sizeof(texname), "progs/%s_%02u_%02u", com_token, surf->numskins, f);
-
-				data = Image_LoadImage (texname, &fwidth, &fheight, &fmt, &malloced);
-				//now load whatever we found
-				if (data) //load external image
+				int fwidth, fheight;
+				unsigned int f;
+				enum srcformat fmt;
+				qboolean malloced;
+				void *data;
+				int mark = Hunk_LowMark ();
+				for (f = 0; f < countof(surf->textures[0]); f++)
 				{
-					surf->textures[surf->numskins][f].base = TexMgr_LoadImage (mod, texname, fwidth, fheight, fmt, data, texname, 0, TEXPREF_ALPHA|TEXPREF_NOBRIGHT|TEXPREF_MIPMAP );
-					surf->textures[surf->numskins][f].lower = NULL;
-					surf->textures[surf->numskins][f].upper = NULL;
-					surf->textures[surf->numskins][f].luma = NULL;
-					if (fmt == SRC_INDEXED)
-					{	//8bit base texture. use it for fullbrights.
-						size_t pixels = (size_t)fwidth * (size_t)fheight;
-						for (j = 0; j < pixels; j++)
-						{
-							if (((byte*)data)[j] > 223)
+					q_snprintf(texname, sizeof(texname), "progs/%s_%02u_%02u", com_token, surf->numskins, f);
+
+					data = Image_LoadImage (texname, &fwidth, &fheight, &fmt, &malloced);
+					//now load whatever we found
+					if (data) //load external image
+					{
+						surf->textures[surf->numskins][f].base = TexMgr_LoadImage (mod, texname, fwidth, fheight, fmt, data, texname, 0, TEXPREF_ALPHA|TEXPREF_NOBRIGHT|TEXPREF_MIPMAP );
+						surf->textures[surf->numskins][f].lower = NULL;
+						surf->textures[surf->numskins][f].upper = NULL;
+						surf->textures[surf->numskins][f].luma = NULL;
+						if (fmt == SRC_INDEXED)
+						{	//8bit base texture. use it for fullbrights.
+							size_t pixels = (size_t)fwidth * (size_t)fheight;
+							for (j = 0; j < pixels; j++)
 							{
-								surf->textures[surf->numskins][f].luma = TexMgr_LoadImage (mod, va("%s_luma", texname), fwidth, fheight, fmt, data, texname, 0, TEXPREF_ALPHA|TEXPREF_FULLBRIGHT|TEXPREF_MIPMAP );
-								break;
+								if (((byte*)data)[j] > 223)
+								{
+									surf->textures[surf->numskins][f].luma = TexMgr_LoadImage (mod, va("%s_luma", texname), fwidth, fheight, fmt, data, texname, 0, TEXPREF_ALPHA|TEXPREF_FULLBRIGHT|TEXPREF_MIPMAP );
+									break;
+								}
 							}
 						}
+						else
+						{	//we found a 32bit base texture.
+							if (!surf->textures[surf->numskins][f].luma)
+							{
+								q_snprintf(texname, sizeof(texname), "progs/%s_%02u_%02u_glow", com_token, surf->numskins, f);
+								surf->textures[surf->numskins][f].luma = TexMgr_LoadImage(mod, texname, surf->skinwidth, surf->skinheight, SRC_EXTERNAL, NULL, texname, 0, TEXPREF_ALLOWMISSING|TEXPREF_MIPMAP);
+							}
+							if (!surf->textures[surf->numskins][f].luma)
+							{
+								q_snprintf(texname, sizeof(texname), "progs/%s_%02u_%02u_luma", com_token, surf->numskins, f);
+								surf->textures[surf->numskins][f].luma = TexMgr_LoadImage(mod, texname, surf->skinwidth, surf->skinheight, SRC_EXTERNAL, NULL, texname, 0, TEXPREF_ALLOWMISSING|TEXPREF_MIPMAP);
+							}
+						}
+
+						//try to load pants/shirt mask textures (works with both indexed and 32bit base)
+						q_snprintf(texname, sizeof(texname), "progs/%s_%02u_%02u_pants", com_token, surf->numskins, f);
+						surf->textures[surf->numskins][f].lower = TexMgr_LoadImage(mod, texname, surf->skinwidth, surf->skinheight, SRC_EXTERNAL, NULL, texname, 0, TEXPREF_ALLOWMISSING|TEXPREF_MIPMAP);
+
+						q_snprintf(texname, sizeof(texname), "progs/%s_%02u_%02u_shirt", com_token, surf->numskins, f);
+						surf->textures[surf->numskins][f].upper = TexMgr_LoadImage(mod, texname, surf->skinwidth, surf->skinheight, SRC_EXTERNAL, NULL, texname, 0, TEXPREF_ALLOWMISSING|TEXPREF_MIPMAP);
+
+						//now try to load glow/luma image from the same place
+						if (malloced)
+							free(data);
+						Hunk_FreeToLowMark (mark);
 					}
 					else
-					{	//we found a 32bit base texture.
-						if (!surf->textures[surf->numskins][f].luma)
-						{
-							q_snprintf(texname, sizeof(texname), "progs/%s_%02u_%02u_glow", com_token, surf->numskins, f);
-							surf->textures[surf->numskins][f].luma = TexMgr_LoadImage(mod, texname, surf->skinwidth, surf->skinheight, SRC_EXTERNAL, NULL, texname, 0, TEXPREF_ALLOWMISSING|TEXPREF_MIPMAP);
-						}
-						if (!surf->textures[surf->numskins][f].luma)
-						{
-							q_snprintf(texname, sizeof(texname), "progs/%s_%02u_%02u_luma", com_token, surf->numskins, f);
-							surf->textures[surf->numskins][f].luma = TexMgr_LoadImage(mod, texname, surf->skinwidth, surf->skinheight, SRC_EXTERNAL, NULL, texname, 0, TEXPREF_ALLOWMISSING|TEXPREF_MIPMAP);
-						}
-					}
-
-					//try to load pants/shirt mask textures (works with both indexed and 32bit base)
-					q_snprintf(texname, sizeof(texname), "progs/%s_%02u_%02u_pants", com_token, surf->numskins, f);
-					surf->textures[surf->numskins][f].lower = TexMgr_LoadImage(mod, texname, surf->skinwidth, surf->skinheight, SRC_EXTERNAL, NULL, texname, 0, TEXPREF_ALLOWMISSING|TEXPREF_MIPMAP);
-
-					q_snprintf(texname, sizeof(texname), "progs/%s_%02u_%02u_shirt", com_token, surf->numskins, f);
-					surf->textures[surf->numskins][f].upper = TexMgr_LoadImage(mod, texname, surf->skinwidth, surf->skinheight, SRC_EXTERNAL, NULL, texname, 0, TEXPREF_ALLOWMISSING|TEXPREF_MIPMAP);
-
-					//now try to load glow/luma image from the same place
-					if (malloced)
-						free(data);
-					Hunk_FreeToLowMark (mark);
+						break;
 				}
-				else
-					break;
-			}
-			if (f == 0)
-				break;	//no images loaded...
+				if (f == 0)
+					break;	//no images loaded...
 
-			if (f == 3)
-				Con_Warning("progs/%s_%02u_##: 3 skinframes found...\n", com_token, surf->numskins);
-			for (j = f; j < countof(surf->textures[0]); j++)
-				surf->textures[surf->numskins][j] = surf->textures[surf->numskins][j - f];
+				if (f == 3)
+					Con_Warning("progs/%s_%02u_##: 3 skinframes found...\n", com_token, surf->numskins);
+				for (j = f; j < countof(surf->textures[0]); j++)
+					surf->textures[surf->numskins][j] = surf->textures[surf->numskins][j - f];
+			}
+			surf->skinwidth = surf->textures[0][0].base?surf->textures[0][0].base->width:1;
+			surf->skinheight = surf->textures[0][0].base?surf->textures[0][0].base->height:1;
 		}
-		surf->skinwidth = surf->textures[0][0].base?surf->textures[0][0].base->width:1;
-		surf->skinheight = surf->textures[0][0].base?surf->textures[0][0].base->height:1;
+		else
+		{
+			surf->numskins = 0;
+			surf->skinwidth = 1;
+			surf->skinheight = 1;
+		}
 		buffer = COM_Parse(buffer);
 		MD5EXPECT("numverts");
 		{
@@ -2690,10 +2722,10 @@ void Mod_LoadMD5MeshModel (qmodel_t *mod, const void *buffer)
 			if (numtris > (size_t)INT_MAX / 3)
 				Sys_Error ("%s: too many triangles", fname);
 			surf->numtris = (int)numtris;
-			surf->numindexes = surf->numtris * 3;
+			surf->numindexes = isDedicated ? 0 : surf->numtris * 3;
 		}
-		poutindexes = Hunk_Alloc(GLMesh_CheckedHunkSize ((size_t)surf->numindexes, sizeof(*poutindexes), "Mod_LoadMD5MeshModel"));
-		surf->indexes = (byte*)poutindexes-(byte*)surf;
+		poutindexes = isDedicated ? NULL : Hunk_Alloc(GLMesh_CheckedHunkSize ((size_t)surf->numindexes, sizeof(*poutindexes), "Mod_LoadMD5MeshModel"));
+		surf->indexes = poutindexes ? (byte*)poutindexes-(byte*)surf : 0;
 		{
 			byte *tridone = Z_Malloc(GLMesh_CheckedHunkSize ((size_t)surf->numtris, sizeof(*tridone), "Mod_LoadMD5MeshModel"));
 			while (MD5CHECK("tri"))
@@ -2710,7 +2742,8 @@ void Mod_LoadMD5MeshModel (qmodel_t *mod, const void *buffer)
 					size_t t = MD5UINT();
 					if (t >= (size_t)surf->numverts)
 						Sys_Error ("%s: vertex index out of bounds", fname);
-					poutindexes[idx+j] = t;
+					if (poutindexes)
+						poutindexes[idx+j] = t;
 				}
 			}
 			for (j = 0; j < (size_t)surf->numtris; j++)
@@ -2773,7 +2806,8 @@ void Mod_LoadMD5MeshModel (qmodel_t *mod, const void *buffer)
 		//so make it gpu-friendly.
 		MD5_BakeInfluences(fname, outposes, poutvert, vinfo, weight, surf->numverts, numweights);
 		//and now make up the normals that the format lacks. we'll still probably have issues from seams, but then so did qme, so at least its faithful... :P
-		MD5_ComputeNormals(poutvert, surf->numverts, poutindexes, surf->numindexes);
+		if (!isDedicated)
+			MD5_ComputeNormals(poutvert, surf->numverts, poutindexes, surf->numindexes);
 
 		Z_Free(weight);
 		Z_Free(vinfo);

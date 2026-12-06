@@ -30,7 +30,8 @@ static struct {int active;} sv={1};
 typedef struct {int active;void *netconnection;int sendsignon;} client_t;
 static client_t clients[16];
 static struct {int maxclients;client_t *clients;} svs={16,clients};
-static int isDedicated=1,ticks,waits,quit,fastio,pumps;
+static int isDedicated=1,ticks,waits,precise_waits,quit,fastio,pumps;
+static int spawned_clients,signing_on_clients,pending_reliable;
 static double now,work,oversleep,quit_at,maxsleep,lastgap,packet_at;
 static jmp_buf done;
 static double Sys_DoubleTime(void){return now;}
@@ -40,7 +41,10 @@ static void delay(double seconds){waits++;if(seconds>maxsleep)maxsleep=seconds;n
 static void SDL_Delay(unsigned ms){delay(ms/1000.0);}
 static int coarse_slop;
 static void SDL_DelayNS(Uint64 ns){delay(ns/1e9);if(coarse_slop)now+=.001;}
-static void SDL_DelayPrecise(Uint64 ns){assert(ns<=2000001);delay(ns/1e9);}
+static void SDL_DelayPrecise(Uint64 ns){assert(ns<=2000001);precise_waits++;delay(ns/1e9);}
+static qboolean SV_HasSpawnedClients(void){return spawned_clients!=0;}
+static qboolean SV_HasSigningOnClients(void){return signing_on_clients!=0;}
+static qboolean NET_HasPendingReliable(void){return pending_reliable!=0;}
 static qboolean SV_NeedsDedicatedFastIO(void){return fastio;}
 static qboolean NET_WaitForServerActivity(double seconds){
  if(packet_at>0 && packet_at>=now && packet_at<=now+seconds){
@@ -50,34 +54,63 @@ static qboolean NET_WaitForServerActivity(double seconds){
 }
 static void Host_DedicatedNetworkPump(void){pumps++;}
 static void Host_Frame(double dt){lastgap=dt;now+=work;if(++ticks==4)longjmp(done,1);}
-static void run(float rate,int active,double framework,double overshoot,double stop){
- double time,oldtime=0,newtime;now=0;work=framework;oversleep=overshoot;quit_at=stop;ticks=waits=quit=pumps=0;maxsleep=lastgap=0;
- sys_ticrate.value=rate;memset(clients,0,sizeof(clients));clients[0].active=active;
+static void run(float rate,int spawned,int signing_on,int reliable,double framework,double overshoot,double stop){
+ double time,oldtime=0,newtime;now=0;work=framework;oversleep=overshoot;quit_at=stop;ticks=waits=precise_waits=quit=pumps=0;maxsleep=lastgap=0;
+ spawned_clients=spawned;signing_on_clients=signing_on;pending_reliable=reliable;
+ sys_ticrate.value=rate;memset(clients,0,sizeof(clients));clients[0].active=spawned||signing_on;
  if(!setjmp(done)) {
 '''+loop+r'''
  }
 }
 int main(void){
- int populated_waits;
- run(.05f,0,.0002,0,0);
- assert(ticks==4 && fabs(lastgap-.05)<.000001); // no 8 ms overshoot
- run(.05f,1,.0002,0,0);assert(ticks==4 && waits<=8); // bulk waits
- populated_waits=waits;
- /* Empty servers must use the same deadline wait as populated servers. */
- run(.05f,0,.0002,0,0);
- assert(ticks==4 && waits==populated_waits && fabs(lastgap-.05)<.000001);
- run(.05f,1,.07,0,0);assert(waits<=2 && lastgap>=.069999999); // work already passed deadline
- run(.2f,1,0,0,.051);assert(quit && now<=.101 && ticks==0 && maxsleep<=.050000001);
- run(.001f,1,0,.0003,0);assert(ticks==4 && waits==4 && lastgap<.001301);
- run(0,1,.0002,0,0);assert(waits==0 && ticks==4);
- run(-1,1,.0002,0,0);assert(waits==0 && ticks==4);
- run(.001f,0,0,0,0);assert(lastgap<.001001);
- run(.05f,0,0,0,0);assert(waits<=8);
- coarse_slop=1;run(.05f,1,0,0,0);assert(lastgap<.05001);
- /* Fast-IO wait: wakes early on a packet without disturbing tick deadlines, and bulk-waits when quiet. */
- coarse_slop=0;fastio=1;packet_at=0;run(.05f,0,.0002,0,0);assert(ticks==4 && waits<=8 && pumps==0 && fabs(lastgap-.05)<.000001);
- packet_at=.012;run(.05f,0,.0002,0,0);assert(ticks==4 && pumps==1 && fabs(lastgap-.05)<.000001);
- puts("dedicated wait: PASS (deadlines, population, work, oversleep, shutdown, fast-io)");
+ /* Idle state: no spawned clients, no signon, no pending reliable -> coarse waits only, zero spin tail. */
+ run(.05f,0,0,0,.0002,0,0);
+ assert(ticks==4 && waits<=8 && precise_waits==0 && fabs(lastgap-.05)<.000001);
+ run(.04f,0,0,0,.0002,0,0);
+ assert(ticks==4 && waits==4 && precise_waits==0 && fabs(lastgap-.04)<.000001);
+ run(.001f,0,0,0,0,0,0);
+ assert(ticks==4 && waits==4 && precise_waits==0 && lastgap<.001001);
+ run(.2f,0,0,0,0,0,.051);
+ assert(quit && now<=.101 && ticks==0 && precise_waits==0 && maxsleep<=.050000001);
+ /* Idle fast-IO wait: wakes early on a packet without disturbing tick deadlines, and bulk-waits without spinning when quiet. */
+ coarse_slop=0;fastio=1;packet_at=0;
+ run(.05f,0,0,0,.0002,0,0);
+ assert(ticks==4 && waits<=8 && precise_waits==0 && pumps==0 && fabs(lastgap-.05)<.000001);
+ packet_at=.012;
+ run(.05f,0,0,0,.0002,0,0);
+ assert(ticks==4 && precise_waits==0 && pumps==1 && fabs(lastgap-.05)<.000001);
+
+ /* Signing-on state: keeps precise tail and early packet wakeup, absorbs coarse slop before deadline. */
+ fastio=1;packet_at=0;coarse_slop=0;
+ run(.05f,0,1,0,.0002,0,0);
+ assert(ticks==4 && waits<=8 && precise_waits==4 && pumps==0 && fabs(lastgap-.05)<.000001);
+ packet_at=.012;
+ run(.05f,0,1,0,.0002,0,0);
+ assert(ticks==4 && precise_waits==4 && pumps==1 && fabs(lastgap-.05)<.000001);
+ coarse_slop=1;packet_at=0;
+ run(.05f,0,1,0,0,0,0);
+ assert(ticks==4 && precise_waits==4 && lastgap<.05001);
+ /* Pending reliable fragments also stay on the non-idle precise path. */
+ coarse_slop=1;
+ run(.05f,0,0,1,0,0,0);
+ assert(ticks==4 && precise_waits==4 && lastgap<.05001);
+
+ /* Spawned state: keeps bulk wait + precise tail and tight tick deadlines. */
+ fastio=0;coarse_slop=0;
+ run(.05f,1,0,0,.0002,0,0);
+ assert(ticks==4 && waits<=8 && precise_waits==4 && fabs(lastgap-.05)<.000001);
+ run(.05f,1,0,0,.07,0,0);
+ assert(waits<=2 && lastgap>=.069999999); // work already passed deadline
+ run(.2f,1,0,0,0,0,.051);
+ assert(quit && now<=.101 && ticks==0 && maxsleep<=.050000001);
+ run(.001f,1,0,0,0,.0003,0);
+ assert(ticks==4 && waits==4 && precise_waits==4 && lastgap<.001301);
+ run(0,1,0,0,.0002,0,0);assert(waits==0 && ticks==4);
+ run(-1,1,0,0,.0002,0,0);assert(waits==0 && ticks==4);
+ coarse_slop=1;
+ run(.05f,1,0,0,0,0,0);
+ assert(ticks==4 && precise_waits==4 && lastgap<.05001);
+ puts("dedicated wait: PASS (idle, signing-on, spawned, deadlines, work, oversleep, shutdown, fast-io)");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='qssm-dedicated-wait-') as tmp:

@@ -39,6 +39,7 @@ static aliashdr_t *pheader;
 static int posenum;
 trivertx_t *poseverts_mdl[MAXALIASFRAMES];
 static qmodel_t model, *loadmodel = &model;
+qboolean isDedicated = false;
 static byte *mod_base;
 static char loadname[] = "test";
 static cvar_t gl_load24bit;

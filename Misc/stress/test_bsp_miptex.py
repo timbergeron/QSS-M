@@ -38,13 +38,24 @@ qboolean gl_texture_s3tc, gl_texture_rgtc, gl_texture_bptc;
 qboolean gl_texture_etc2, gl_texture_astc, gl_texture_e5bgr9;
 int gl_hardware_maxsize = 16384, lightmap_bytes = 4;
 cvar_t gl_max_size = { .value = 0 };
+qboolean isDedicated = false;
+static int last_alloc_size;
 void Con_Printf(const char *fmt, ...) { (void)fmt; }
 void Con_Warning(const char *fmt, ...) { (void)fmt; }
 void Con_DWarning(const char *fmt, ...) { (void)fmt; }
 void Con_DPrintf(const char *fmt, ...) { (void)fmt; }
+void *Hunk_AllocName(int size, const char *name) {
+    (void)name;
+    assert(size > 0 && size < 4 * 1024 * 1024);
+    last_alloc_size = size;
+    void *result = calloc(1, (size_t)size);
+    assert(result);
+    return result;
+}
 void *Hunk_AllocNameNoFill(int size, const char *name) {
     (void)name;
     assert(size > 0 && size < 4 * 1024 * 1024);
+    last_alloc_size = size;
     void *result = malloc(size);
     assert(result);
     memset(result, 0xa5, size);
@@ -174,6 +185,69 @@ static void check_pixels(void) {
     model.bspversion = BSPVERSION;
     puts("PASS: indexed/truncated/missing pixels, shared and unaligned headers, dimensions, RGBA extensions, Quake64");
 }
+static void check_dedicated(void) {
+    byte data[1600], before[1600];
+    enum srcformat format;
+    unsigned int copied;
+    texture_t *tx;
+
+    isDedicated = true;
+    model.bspversion = BSPVERSION;
+    memset(data, 0, sizeof(data));
+    mipheader(data + 1, 16, 16); /* unaligned entry */
+    memset(data + 41, 7, 256);
+    memcpy(before, data, sizeof(data));
+
+    last_alloc_size = 0;
+    tx = readmip(data + 1, 296, &format, &copied);
+    assert(tx && format == SRC_INDEXED && copied == 0);
+    assert(last_alloc_size == (int)sizeof(texture_t));
+    assert(tx->width == 16 && tx->height == 16);
+    assert(tx->source_width == 16 && tx->source_height == 16);
+    assert(tx->source_format == SRC_INDEXED && tx->source_offset == 0);
+    assert(strlen(tx->name) == 15 && !strcmp(tx->name, "abcdefghijklmno"));
+    free(tx);
+    assert(!memcmp(before, data, sizeof(data)));
+
+    /* Extension payload is skipped and still allocates zero pixel bytes. */
+    mipheader(data, 32, 64);
+    put32(data + 24, 0);
+    put32(data + 40, 0xaf2bfb00u);
+    last_alloc_size = 0;
+    tx = readmip(data, 512, &format, &copied);
+    assert(tx && format == SRC_INDEXED && copied == 0);
+    assert(last_alloc_size == (int)sizeof(texture_t));
+    assert(tx->width == 32 && tx->height == 64);
+    free(tx);
+
+    /* Quake64 preserves shift and dimensions without allocating pixels. */
+    model.bspversion = BSPVERSION_QUAKE64;
+    memset(data, 0, sizeof(data));
+    mipheader(data, 16, 16);
+    put32(data + 24, 2);
+    last_alloc_size = 0;
+    tx = readmip(data, 300, &format, &copied);
+    assert(tx && tx->shift == 2 && tx->width == 16 && tx->height == 16 && copied == 0);
+    assert(last_alloc_size == (int)sizeof(texture_t));
+    free(tx);
+    model.bspversion = BSPVERSION;
+
+    /* Corrupt headers and bad offsets/dimensions are still rejected identically. */
+    assert(!readmip(data + 1, 39, &format, &copied));
+    mipheader(data + 1, 16, 16);
+    const uint32_t bad_offsets[] = {1, 39, 297, UINT32_MAX};
+    for (size_t i = 0; i < countof(bad_offsets); i++) {
+        put32(data + 25, bad_offsets[i]);
+        assert(!readmip(data + 1, 296, &format, &copied));
+    }
+    mipheader(data, 0, 16);
+    assert(!readmip(data, 40, &format, &copied));
+    mipheader(data, UINT32_MAX, 16);
+    assert(!readmip(data, 40, &format, &copied));
+
+    isDedicated = false;
+    puts("PASS: dedicated miptex preserves metadata with zero pixel bytes allocated");
+}
 static void check_tables(void) {
     byte data[1025] = {0};
     byte *table = data + 1;
@@ -273,7 +347,7 @@ static void check_mutations(void) {
 }
 int main(void) {
     strcpy(model.name, "maps/miptex-test.bsp");
-    check_pixels(); check_tables(); check_bspx(); check_mutations();
+    check_pixels(); check_dedicated(); check_tables(); check_bspx(); check_mutations();
     return 0;
 }
 '''

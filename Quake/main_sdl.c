@@ -145,11 +145,23 @@ int QSSM_Main(int argc, char *argv[])
 					Sys_Quit ();
 
 				double remaining = q_min (sys_ticrate.value - time, 0.05);
+				qboolean idle = !SV_HasSpawnedClients () && !SV_HasSigningOnClients () && !NET_HasPendingReliable ();
 
 				// Sleep most of the interval at once; leave a short precise tail
 				// for scheduler slop instead of polling every millisecond throughout.
+				// When no clients are connected or signing on, skip the busy-wait tail.
 				// Long ticks still check shutdown between chunks of at most 50 ms.
-				if (remaining > 0.002)
+				if (idle)
+				{
+					if (SV_NeedsDedicatedFastIO ())
+					{
+						if (NET_WaitForServerActivity (remaining))
+							Host_DedicatedNetworkPump ();
+					}
+					else
+						SDL_DelayNS ((Uint64)ceil (remaining * 1000000000.0));
+				}
+				else if (remaining > 0.002)
 				{
 					double sleep_time = remaining - 0.001;
 					if (SV_NeedsDedicatedFastIO ())
