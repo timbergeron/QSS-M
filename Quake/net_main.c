@@ -25,6 +25,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "net_defs.h"
 #include "net_dgrm.h"
+#ifdef _WIN32
+#include "net_wins.h"
+#endif
 
 #include "net_curl.h"
 
@@ -314,6 +317,13 @@ qsocket_t *NET_NewQSocket (void)
 	sock->sendMessageLength = 0;
 	sock->reliable_srtt = 0;
 	sock->reliable_rttvar = 0;
+	sock->reliable_min_rtt_cur = 0;
+	sock->reliable_min_rtt_cur_time = 0;
+	sock->reliable_min_rtt_prev = 0;
+	sock->reliable_min_rtt_prev_time = 0;
+	sock->reliable_rtt_bucket_start = 0;
+	sock->reliable_rtt_last_time = 0;
+	sock->lastSendWallTime = 0;
 	sock->reliable_resends = 0;
 	sock->reliable_backoff = 0;
 	sock->receiveSequence = 0;
@@ -600,6 +610,58 @@ void NET_QSocketSetMinPingDelay(qsocket_t *s, double delay)
 double NET_QSocketGetMinPingDelay(const qsocket_t *s)
 {
 	return s ? s->minping_delay : 0;
+}
+
+double NET_QSocketGetMinAckRTT(const qsocket_t *s, double wall_now, double max_age)
+{
+	double rtt = 0.0;
+
+	if (!s || s->disconnected || IS_LOOP_DRIVER(s->driver))
+		return 0.0;
+	if (s->reliable_rtt_last_time <= 0.0 || wall_now < s->reliable_rtt_last_time ||
+		wall_now - s->reliable_rtt_last_time > max_age)
+		return 0.0;
+	if (s->reliable_min_rtt_cur > 0.0 && s->reliable_min_rtt_cur_time > 0.0 &&
+		wall_now >= s->reliable_min_rtt_cur_time &&
+		wall_now - s->reliable_min_rtt_cur_time <= max_age)
+		rtt = s->reliable_min_rtt_cur;
+	if (s->reliable_min_rtt_prev > 0.0 && s->reliable_min_rtt_prev_time > 0.0 &&
+		wall_now >= s->reliable_min_rtt_prev_time &&
+		wall_now - s->reliable_min_rtt_prev_time <= max_age &&
+		(rtt <= 0.0 || s->reliable_min_rtt_prev < rtt))
+		rtt = s->reliable_min_rtt_prev;
+	return rtt;
+}
+
+void *NET_QSocketGetReadEvent(const qsocket_t *s)
+{
+#ifdef _WIN32
+	if (!s || s->disconnected || s->isvirtual || IS_LOOP_DRIVER(s->driver))
+		return NULL;
+	return WINS_GetReadEvent(s->socket);
+#else
+	(void)s;
+	return NULL;
+#endif
+}
+
+void NET_QSocketResetReadEvent(void)
+{
+#ifdef _WIN32
+	WINS_ResetReadEvent();
+#endif
+}
+
+qboolean NET_QSocketHasPendingRead(const qsocket_t *s)
+{
+#ifdef _WIN32
+	if (!s || s->disconnected || s->isvirtual || IS_LOOP_DRIVER(s->driver))
+		return false;
+	return WINS_HasPendingRead(s->socket);
+#else
+	(void)s;
+	return false;
+#endif
 }
 
 static void NET_UpdateListen (void)

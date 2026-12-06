@@ -715,6 +715,8 @@ static void CLFTE_ParseEntitiesUpdate(void)
 		if (seq > cl.movemessages)
 			seq -= 0x10000;	//check for cl.movemessages overflowing the low 16 bits, and compensate.
 		cl.ackedmovemessages = seq;
+		if (cl_lowlatency.value > 0)
+			CL_NoteCmdAck (seq, Sys_DoubleTime ());
 		if (netdiag_active) // woods #netgraph
 			NetDiag_CmdAck (seq);
 
@@ -727,6 +729,8 @@ static void CLFTE_ParseEntitiesUpdate(void)
 	{	//don't mess up lerps if the server is splitting entities into multiple packets.
 		cl.mtime[1] = cl.mtime[0];
 		cl.mtime[0] = newtime;
+		if (cl_lowlatency.value > 0)
+			CL_NoteServerSnapshot (newtime, Sys_DoubleTime ());
 		if (netdiag_active) // woods #netgraph
 			NetDiag_ServerTime (newtime);
 	}
@@ -5514,11 +5518,20 @@ void CL_ParseServerMessage (void)
 		case svc_time:
 			cl.mtime[1] = cl.mtime[0];
 			cl.mtime[0] = MSG_ReadFloat ();
+			if (cl_lowlatency.value > 0)
+				CL_NoteServerSnapshot (cl.mtime[0], Sys_DoubleTime ());
 			if (netdiag_active) // woods #netgraph
 				NetDiag_ServerTime (cl.mtime[0]);
 			if (cl.protocol_pext2 & PEXT2_PREDINFO)
 			{
 				int ack = (unsigned short)MSG_ReadShort();	//input sequence ack.
+				if (cl_lowlatency.value > 0)
+				{
+					int seq = (cl.movemessages & 0xffff0000) | (ack & 0xffff);
+					if (seq > cl.movemessages)
+						seq -= 0x10000;
+					CL_NoteCmdAck (seq, Sys_DoubleTime ());
+				}
 				if (netdiag_active) // woods #netgraph
 					NetDiag_CmdAck16 (ack);
 			}

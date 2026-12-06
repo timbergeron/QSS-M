@@ -1083,6 +1083,11 @@
    "long": "Adjusts the vertical origin of the local player's corrected lightning beam, defaulting to 16. Values are clamped between 0 and 16 and work alongside cl_truelightning and v_viewheight."
   },
   {
+   "name": "cl_lowlatency",
+   "short": "Reduces remote multiplayer input and network latency (0 off, 1 low-latency wakeups/aim, 2 adds PEXT2 phase steering).",
+   "long": "Mode 1 decouples remote multiplayer move sends from render-frame caps, flushes reliable commands immediately on input, and drains fresh mouse motion right before rendering. Mode 2 additionally enables closed-loop server-tick phase steering on PEXT2 servers when RTT and jitter permit. Protected from server stuffcmds."
+  },
+  {
    "name": "cl_mapshots",
    "short": "Controls map screenshots. Mode 1 shows them in the Levels menu, and 2 also shows them while loading.",
    "long": "Controls downloaded and cached map screenshots, defaulting to 1. Mode 0 disables them, mode 1 enables them in the Levels menu, and mode 2 also shows them during loading and console-based map changes."

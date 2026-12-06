@@ -76,6 +76,14 @@ void Sys_Sleep (unsigned long msecs);
 void Sys_SendKeyEvents (void);
 // Perform Key_Event () callbacks until the input que is empty
 
+#define SYS_WAIT_TIMEOUT	0
+#define SYS_WAIT_EVENT		1
+#define SYS_WAIT_INPUT		2
+
+int Sys_WaitForInputOrEvent (double timeout_seconds, void *wait_handle);
+qboolean Sys_HasPendingInput (void);
+qboolean Sys_HasPendingActionInput (void);
+
 int Sys_remove (const char *path);
 
 qboolean Sys_GetExecutablePath(char *out, size_t outsize);

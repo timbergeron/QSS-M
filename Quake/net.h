@@ -109,6 +109,10 @@ const char *NET_QSocketGetOwnerString(const struct qsocket_s *sock);
 void NET_QSocketSetMSS(struct qsocket_s *s, int mss);
 void NET_QSocketSetMinPingDelay(struct qsocket_s *s, double delay); // sv_minping: seconds to hold inbound packets
 double NET_QSocketGetMinPingDelay(const struct qsocket_s *s);
+double NET_QSocketGetMinAckRTT(const struct qsocket_s *s, double wall_now, double max_age);
+void *NET_QSocketGetReadEvent(const struct qsocket_s *s);
+void NET_QSocketResetReadEvent(void);
+qboolean NET_QSocketHasPendingRead(const struct qsocket_s *s);
 
 qboolean NET_CanSendMessage (struct qsocket_s *sock);
 // Returns true or false if the given qsocket can currently accept a

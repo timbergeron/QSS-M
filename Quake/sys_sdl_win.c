@@ -1769,12 +1769,20 @@ void Sys_Printf (const char *fmt, ...)
 	}
 }
 
+static HANDLE sys_wait_timer = NULL;
+
 void Sys_Quit (void)
 {
 	taskbar_shutdown = true;
 	Sys_ShutdownTaskbarShell();
 
 	Host_Shutdown();
+
+	if (sys_wait_timer)
+	{
+		CloseHandle (sys_wait_timer);
+		sys_wait_timer = NULL;
+	}
 
 	if (isDedicated)
 		FreeConsole ();
@@ -2097,6 +2105,87 @@ void Sys_SendKeyEvents (void)
 {
 	IN_Commands();		//ericw -- allow joysticks to add keys so they can be used to confirm SCR_ModalMessage
 	IN_SendKeyEvents();
+}
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+static HANDLE Sys_GetWaitTimer (void)
+{
+	if (!sys_wait_timer)
+	{
+		sys_wait_timer = CreateWaitableTimerExW (NULL, NULL,
+			CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+		if (!sys_wait_timer)
+			sys_wait_timer = CreateWaitableTimerW (NULL, TRUE, NULL);
+	}
+	return sys_wait_timer;
+}
+
+int Sys_WaitForInputOrEvent (double timeout_seconds, void *wait_handle)
+{
+	HANDLE handles[2];
+	DWORD count = 0;
+	HANDLE timer;
+	DWORD timeout_ms = INFINITE;
+	DWORD res;
+
+	if (timeout_seconds <= 0.0)
+		return SYS_WAIT_TIMEOUT;
+
+	timer = Sys_GetWaitTimer ();
+	if (timer)
+	{
+		LARGE_INTEGER due;
+		LONGLONG ticks = (LONGLONG)(timeout_seconds * 10000000.0);
+		if (ticks < 1)
+			return SYS_WAIT_TIMEOUT;
+		due.QuadPart = -ticks;
+		if (SetWaitableTimer (timer, &due, 0, NULL, NULL, FALSE))
+			handles[count++] = timer;
+		else
+			timer = NULL;
+	}
+	if (!timer)
+	{
+		timeout_ms = (DWORD)(timeout_seconds * 1000.0);
+		if (timeout_ms == 0)
+			return SYS_WAIT_TIMEOUT;
+	}
+
+	if (wait_handle)
+		handles[count++] = (HANDLE)wait_handle;
+
+	/* Exclude QS_MOUSEMOVE / QS_RAWINPUT so high-polling (e.g. 8 kHz) mouse
+	 * motion does not wake the throttle loop thousands of times per second.
+	 * Discrete keys, mouse buttons, posted input, and WH_KEYBOARD_LL hooks
+	 * still wake immediately; raw mouse motion is drained right before render
+	 * (Host_LateInputPoll) and on each network send wakeup. */
+	res = MsgWaitForMultipleObjectsEx (count, count ? handles : NULL, timeout_ms,
+		QS_KEY | QS_MOUSEBUTTON | QS_POSTMESSAGE | QS_SENDMESSAGE, MWMO_INPUTAVAILABLE);
+	if (timer)
+		CancelWaitableTimer (timer);
+
+	if (timer && res == WAIT_OBJECT_0)
+		return SYS_WAIT_TIMEOUT;
+	if (wait_handle && res == WAIT_OBJECT_0 + (timer ? 1u : 0u))
+		return SYS_WAIT_EVENT;
+	if (res == WAIT_OBJECT_0 + count)
+		return SYS_WAIT_INPUT;
+	return SYS_WAIT_TIMEOUT;
+}
+
+qboolean Sys_HasPendingInput (void)
+{
+	/* High-order word reports messages currently in the queue; the low-order
+	 * word only reports messages added since the last GetQueueStatus/PeekMessage. */
+	return (GetQueueStatus (QS_KEY | QS_MOUSE | QS_RAWINPUT | QS_POSTMESSAGE) >> 16) != 0;
+}
+
+qboolean Sys_HasPendingActionInput (void)
+{
+	return (GetQueueStatus (QS_KEY | QS_MOUSEBUTTON | QS_POSTMESSAGE) >> 16) != 0;
 }
 
 static void Sys_UnloadTaskbarOle32(void)

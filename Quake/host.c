@@ -91,6 +91,11 @@ jmp_buf 	host_abortserver;
 
 byte		*host_colormap;
 float	host_netinterval = 1.0/72;
+static double	host_net_accumtime = 0.0;
+static double	host_input_time = 0.0;
+static int		host_last_wait_wake = 0;
+static int		host_early_wake_streak = 0;
+cvar_t	cl_lowlatency = {"cl_lowlatency", "0", CVAR_ARCHIVE | CVAR_PROTECTED};
 cvar_t	host_framerate = {"host_framerate","0",CVAR_NONE};	// set for slow motion
 cvar_t	host_speeds = {"host_speeds","0",CVAR_NONE};			// set for running times
 cvar_t	host_maxfps = {"host_maxfps", "250", CVAR_ARCHIVE}; //johnfitz
@@ -150,10 +155,12 @@ typedef struct
 {
 	qboolean	active;
 	qboolean	local_server;
+	qboolean	independent_wakeup;
 	qboolean	remote_predinfo;
 	qboolean	remote_pmove_seen;
 	double		start_time;
 	double		last_frame_time;
+	double		last_work_dt;
 	double		duration;
 	double		target_netfps;
 	int			frames;
@@ -165,6 +172,7 @@ typedef struct
 	int			sample_count;
 	qboolean	sample_limit_hit;
 	double		samples[NETFPS_PROBE_MAX_SAMPLES];
+	double		work_samples[NETFPS_PROBE_MAX_SAMPLES];
 } netfps_probe_t;
 
 typedef struct
@@ -233,6 +241,7 @@ static void Max_Fps_f (cvar_t *var)
 		if (host_netinterval)
 			Con_Printf ("Disabling renderer/network isolation.\n");
 		host_netinterval = 0;
+		host_net_accumtime = 0.0;
 
 		if (var->value > 72)
 			Con_Warning ("host_maxfps above 72 breaks physics.\n");
@@ -294,6 +303,22 @@ static int Host_NetfpsProbe_CompareDouble (const void *a, const void *b)
 	return 0;
 }
 
+static void Host_NetfpsProbe_RecordSend (netfps_probe_eval_t *eval, double *send_sum, double *send_sq_sum,
+	double *late_sum, int *window_sends, double send_elapsed, double late)
+{
+	eval->sends++;
+	(*window_sends)++;
+	*send_sum += send_elapsed;
+	*send_sq_sum += send_elapsed * send_elapsed;
+	*late_sum += late;
+	if (!eval->min_send_dt || send_elapsed < eval->min_send_dt)
+		eval->min_send_dt = send_elapsed;
+	if (send_elapsed > eval->max_send_dt)
+		eval->max_send_dt = send_elapsed;
+	if (late > eval->max_late)
+		eval->max_late = late;
+}
+
 static void Host_NetfpsProbe_Evaluate (int value, netfps_probe_eval_t *eval)
 {
 	double interval = 1.0 / value;
@@ -320,26 +345,64 @@ static void Host_NetfpsProbe_Evaluate (int value, netfps_probe_eval_t *eval)
 		// Keep wall time separate: a hitch still delays the next move even
 		// though the isolation accumulator advances by at most 0.2 seconds.
 		total += wall_dt;
-		send_elapsed += wall_dt;
-		accum += accum_dt;
 		window_time += wall_dt;
-		if (accum >= interval)
-		{
-			double late = accum - interval;
 
-			eval->sends++;
-			window_sends++;
-			send_sum += send_elapsed;
-			send_sq_sum += send_elapsed * send_elapsed;
-			late_sum += late;
-			if (!eval->min_send_dt || send_elapsed < eval->min_send_dt)
-				eval->min_send_dt = send_elapsed;
-			if (send_elapsed > eval->max_send_dt)
-				eval->max_send_dt = send_elapsed;
-			if (late > eval->max_late)
-				eval->max_late = late;
-			accum = 0.0;
-			send_elapsed = 0.0;
+		if (netfps_probe.independent_wakeup && !netfps_probe.local_server)
+		{
+			double work_dt = CLAMP (0.0, netfps_probe.work_samples[i], wall_dt);
+			double sleep_dt = wall_dt - work_dt;
+			double work_accum = q_min (work_dt, 0.2);
+
+			// Busy work cannot be interrupted by a sleep wakeup; if the
+			// interval expires during busy work, the send fires when work ends.
+			send_elapsed += work_dt;
+			accum += work_accum;
+			if (accum >= interval)
+			{
+				double late = accum - interval;
+				Host_NetfpsProbe_RecordSend (eval, &send_sum, &send_sq_sum, &late_sum,
+					&window_sends, send_elapsed, late);
+				accum = fmod (accum, interval);
+				send_elapsed = 0.0;
+			}
+
+			// Sleep time in Host_Throttle can be interrupted right on schedule.
+			while (sleep_dt > 0.0)
+			{
+				double need = interval - accum;
+				if (need <= 0.0)
+					need = interval;
+				if (sleep_dt + 1e-12 >= need)
+				{
+					send_elapsed += need;
+					sleep_dt -= need;
+					if (sleep_dt < 0.0)
+						sleep_dt = 0.0;
+					Host_NetfpsProbe_RecordSend (eval, &send_sum, &send_sq_sum, &late_sum,
+						&window_sends, send_elapsed, 0.0);
+					accum = 0.0;
+					send_elapsed = 0.0;
+				}
+				else
+				{
+					accum += q_min (sleep_dt, 0.2);
+					send_elapsed += sleep_dt;
+					sleep_dt = 0.0;
+				}
+			}
+		}
+		else
+		{
+			send_elapsed += wall_dt;
+			accum += accum_dt;
+			if (accum >= interval)
+			{
+				double late = accum - interval;
+				Host_NetfpsProbe_RecordSend (eval, &send_sum, &send_sq_sum, &late_sum,
+					&window_sends, send_elapsed, late);
+				accum = 0.0;
+				send_elapsed = 0.0;
+			}
 		}
 		if (window_time >= 1.0)
 		{
@@ -494,6 +557,9 @@ static void Host_NetfpsProbe_Report (void)
 	}
 	else
 		Con_Printf ("netfps_probe: mode: remote server; per-move processing could not be confirmed.\n");
+	if (!netfps_probe.local_server)
+		Con_Printf ("netfps_probe: scheduler: %s.\n",
+					netfps_probe.independent_wakeup ? "low-latency wakeups (cl_lowlatency 1)" : "render-coupled (cl_lowlatency 0)");
 
 	Con_Printf ("\nnetfps_probe: requested host_maxfps -%d estimates %.1f netfps (%.1f in worst second).\n",
 				target_value, requested.effective_netfps, requested.min_window_netfps);
@@ -571,6 +637,7 @@ static void Host_NetfpsProbe_Frame (void)
 		{
 			netfps_probe.intervals++;
 			netfps_probe.sum_dt += dt;
+			netfps_probe.work_samples[netfps_probe.sample_count] = netfps_probe.last_work_dt;
 			netfps_probe.samples[netfps_probe.sample_count++] = dt;
 			if (dt > 0.2)
 				netfps_probe.clamped_intervals++;
@@ -643,6 +710,7 @@ static void Host_NetfpsProbe_f (void)
 	memset (&netfps_probe, 0, sizeof(netfps_probe));
 	netfps_probe.active = true;
 	netfps_probe.local_server = sv.active;
+	netfps_probe.independent_wakeup = !sv.active && cl_lowlatency.value > 0;
 	netfps_probe.remote_predinfo = !sv.active && (cl.protocol_pext2 & PEXT2_PREDINFO);
 	netfps_probe.remote_pmove_seen = Host_NetfpsProbe_RemotePmove ();
 	netfps_probe.start_time = realtime;
@@ -1039,6 +1107,7 @@ void Host_InitLocal (void)
 	Cvar_RegisterVariable (&host_speeds);
 	Cvar_RegisterVariable (&host_maxfps); //johnfitz
 	Cvar_RegisterVariable (&cl_idlefps); // #idlefps
+	Cvar_RegisterVariable (&cl_lowlatency);
 	Cvar_SetCallback (&host_maxfps, Max_Fps_f);
 	Cvar_RegisterVariable (&host_timescale); //johnfitz
 
@@ -2833,6 +2902,21 @@ static double Host_FrameInterval (void)
 	return q_max (interval, idle);
 }
 
+static qboolean Host_RemoteNetWakeupActive (void)
+{
+	return cl_lowlatency.value > 0 && !sv.active && !isDedicated &&
+		cls.state == ca_connected && cls.signon == SIGNONS &&
+		!cls.demoplayback && !cls.timedemo &&
+		host_netinterval > 0.f && !Host_IdleFrameInterval ();
+}
+
+static qboolean Host_RemoteSignonFastWait (void)
+{
+	return cl_lowlatency.value > 0 && !sv.active && !isDedicated &&
+		cls.state == ca_connected && cls.signon < SIGNONS &&
+		!cls.demoplayback && !cls.timedemo;
+}
+
 /* elapsed is wall time since the main loop sampled the current realtime.
  * Include time accumulated by rejected frames, plus work done this iteration,
  * so rendering/vsync and scheduler oversleeps don't add another full interval. */
@@ -2840,21 +2924,74 @@ void Host_Throttle (double elapsed)
 {
 	double interval = Host_FrameInterval ();
 	double remaining;
+	qboolean remote_wakeup = Host_RemoteNetWakeupActive ();
+	qboolean remote_signon = Host_RemoteSignonFastWait ();
 
 	if (Host_LocalSignon ())
 		return;
 	if (interval <= 0)
 	{
+		if (remote_wakeup)
+		{
+			double net_rem = host_netinterval - (host_net_accumtime + elapsed);
+			if (net_rem > 0)
+				SDL_DelayPrecise ((Uint64)ceil (q_min (0.001, net_rem) * 1000000000.0));
+			return;
+		}
 		SDL_Delay (1); // retain the uncapped client's sys_throttle behavior
 		return;
 	}
 
 	remaining = interval - (realtime - oldrealtime + elapsed);
+	if (remote_wakeup)
+	{
+		double net_rem = host_netinterval - (host_net_accumtime + elapsed);
+		if (net_rem < remaining)
+			remaining = net_rem;
+	}
 	// Rejected frames also send queued moves when synthetic lag is enabled.
 	if (pq_lag.value)
 		remaining = q_min (remaining, 0.001);
 	if (remaining > 0)
+	{
+		if ((remote_wakeup || remote_signon) && remaining > 0.00035 && host_early_wake_streak < 8)
+		{
+			double wait_deadline = Sys_DoubleTime () + remaining;
+			void *net_event = NET_QSocketGetReadEvent (cls.netcon);
+			if (NET_QSocketHasPendingRead (cls.netcon))
+			{
+				host_last_wait_wake = SYS_WAIT_EVENT;
+				host_early_wake_streak++;
+				return;
+			}
+			if (remote_wakeup && Sys_HasPendingActionInput ())
+			{
+				host_last_wait_wake = SYS_WAIT_INPUT;
+				host_early_wake_streak++;
+				return;
+			}
+			{
+				double wait_slice = remaining > 0.0005 ? (remaining - 0.00025) : remaining;
+				int wake = Sys_WaitForInputOrEvent (wait_slice, net_event);
+				if (wake > 0)
+				{
+					if (wake & SYS_WAIT_EVENT)
+						NET_QSocketResetReadEvent ();
+					host_last_wait_wake = wake;
+					host_early_wake_streak++;
+					return;
+				}
+				if (wake == 0)
+				{
+					double tail = wait_deadline - Sys_DoubleTime ();
+					if (tail > 0.0)
+						SDL_DelayPrecise ((Uint64)ceil (tail * 1000000000.0));
+					return;
+				}
+			}
+		}
 		SDL_DelayPrecise ((Uint64)ceil (remaining * 1000000000.0));
+	}
 }
 
 /* Returns false if the time is too short to run a frame. */
@@ -3816,6 +3953,132 @@ static void Host_RunDeferredCalls (void)	// main thread, once per frame
 		}
 }
 
+static void Host_AccumulateInput (qboolean use_monotonic_dt)
+{
+	if (!use_monotonic_dt)
+	{
+		host_input_time = realtime;
+		CL_AccumulateCmd ();
+		return;
+	}
+
+	{
+		double saved_frametime = host_frametime;
+		double input_dt = (host_input_time > 0.0 && realtime >= host_input_time)
+			? (realtime - host_input_time) : host_frametime;
+		host_input_time = realtime;
+		if (host_timescale.value > 0)
+			input_dt *= host_timescale.value;
+		else if (host_framerate.value > 0)
+			input_dt = host_framerate.value;
+		else
+			input_dt = CLAMP (0.0, input_dt, 0.1);
+		host_frametime = input_dt;
+		CL_AccumulateCmd ();
+		host_frametime = saved_frametime;
+	}
+}
+
+static void Host_ApplySendPhaseCorrection (double render_frametime)
+{
+	if (host_netinterval > 0.f && host_timescale.value <= 0 && host_framerate.value <= 0 &&
+		render_frametime <= host_netinterval * 1.05)
+	{
+		double corr = CL_ComputeSendPhaseCorrection (Sys_DoubleTime (), host_netinterval);
+		if (corr != 0.0)
+			host_net_accumtime = CLAMP (-0.002, host_net_accumtime + corr, host_netinterval * 0.85);
+	}
+}
+
+static void Host_TryRemoteEventPump (int wake)
+{
+	qboolean remote_wakeup = Host_RemoteNetWakeupActive ();
+	qboolean remote_signon = Host_RemoteSignonFastWait ();
+
+	if (!remote_wakeup && !remote_signon)
+		return;
+
+	if (remote_wakeup && ((wake & SYS_WAIT_INPUT) || Sys_HasPendingActionInput ()))
+	{
+		Key_UpdateForDest ();
+		IN_UpdateInputMode ();
+		Sys_SendKeyEvents ();
+		Cbuf_Execute ();
+		if (cls.state == ca_connected && !cls.demoplayback && !sv.active)
+			CL_FlushReliable ();
+	}
+
+	if (((wake & SYS_WAIT_EVENT) || NET_QSocketHasPendingRead (cls.netcon)) &&
+		cls.state == ca_connected && !cls.demoplayback && !sv.active)
+	{
+		CL_ReadFromServerPackets (false, false);
+		if (remote_signon && cls.state == ca_connected)
+			CL_FlushReliable ();
+	}
+}
+
+static void Host_LateInputPoll (void)
+{
+	if (cl_lowlatency.value <= 0 || isDedicated || cls.state != ca_connected ||
+		cls.signon != SIGNONS || cls.demoplayback || cl.paused ||
+		key_dest != key_game || CL_InCutscene ())
+		return;
+	if (!Sys_HasPendingInput () && !IN_HasPendingEvents ())
+		return;
+
+	Key_UpdateForDest ();
+	IN_UpdateInputMode ();
+	Sys_SendKeyEvents ();
+	Cbuf_Execute ();
+	if (cls.state == ca_connected && cls.signon == SIGNONS && !cls.demoplayback)
+	{
+		IN_MouseMove (NULL);
+		CL_RefreshLiveLerpAngles ();
+		if (!sv.active)
+			CL_FlushReliable ();
+	}
+}
+
+static qboolean Host_TryRemoteNetWakeup (void)
+{
+	double saved_frametime;
+
+	if (!Host_RemoteNetWakeupActive () || host_net_accumtime < host_netinterval)
+		return false;
+
+	host_early_wake_streak = 0;
+	saved_frametime = host_frametime;
+	host_net_accumtime -= host_netinterval;
+	if (host_net_accumtime >= host_netinterval)
+		host_net_accumtime = fmod (host_net_accumtime, host_netinterval);
+
+	Key_UpdateForDest ();
+	IN_UpdateInputMode ();
+	Sys_SendKeyEvents ();
+	Cbuf_Execute ();
+
+	if (cls.state == ca_connected && cls.signon == SIGNONS && !cls.demoplayback && !sv.active)
+	{
+		CL_ReadFromServerPackets (true, false);
+
+		if (cls.state == ca_connected)
+		{
+			Host_AccumulateInput (true);
+			host_frametime = host_netinterval;
+			if (host_timescale.value > 0)
+				host_frametime *= host_timescale.value;
+			else if (host_framerate.value)
+				host_frametime = host_framerate.value;
+			CL_SendCmd ();
+			Host_ApplySendPhaseCorrection (saved_frametime);
+			CL_FlushReliable ();
+			Cbuf_Waited ();
+		}
+	}
+	host_frametime = saved_frametime;
+	return true;
+}
+
 /*
 ==================
 Host_Frame
@@ -3825,12 +4088,13 @@ Runs all active servers
 */
 void _Host_Frame (double time)
 {
-	static double	accumtime = 0;
 	static double		time1 = 0;
 	static double		time2 = 0;
 	static double		time3 = 0;
 	int			pass1, pass2, pass3;
 	qboolean	signon_steps;
+	qboolean	read_before_send = false;
+	qboolean	remote_wakeup = false;
 
 	if (Host_Setjmp (host_abortserver) )
 		return;			// something bad happened, or the server disconnected
@@ -3839,29 +4103,36 @@ void _Host_Frame (double time)
 	rand ();
 
 // decide the simulation time
-	accumtime += host_netinterval?CLAMP(0, time, 0.2):0;	//for renderer/server isolation
+	if (host_netinterval)
+		host_net_accumtime += CLAMP(0, time, 0.2);	//for renderer/server isolation
+	else
+		host_net_accumtime = 0.0;
 	if (!Host_FilterTime (time))
 	{
+		int wake = host_last_wait_wake;
+		host_last_wait_wake = 0;
+
 		// JPG - if we're not doing a frame, still check for lagged moves to send // woods #pqlag
 		if (pq_lag.value)
 		{ 
 			if (!sv.active && (cl.movemessages > 2))
 				CL_SendLagMove ();
 		}
+		if (!Host_TryRemoteNetWakeup () && wake)
+			Host_TryRemoteEventPump (wake);
 		return;			// don't run too fast, or packets will flood out
 	}
+	host_last_wait_wake = 0;
+	host_early_wake_streak = 0;
 	host_framestart = Sys_DoubleTime ();
 	if (!isDedicated) // woods  -- don't call the input functions in dedicated servers (vkquake)
 	{ 
 		Host_NetfpsProbe_Frame ();
 
-		// get new key events
+		// get new key events (Sys_SendKeyEvents also runs IN_Commands)
 		Key_UpdateForDest ();
 		IN_UpdateInputMode ();
 		Sys_SendKeyEvents ();
-
-		// allow mice or other external controllers to add commands
-		IN_Commands ();
 	}
 
 //check the stdin for commands (dedicated servers)
@@ -3918,7 +4189,14 @@ void _Host_Frame (double time)
 				MSG_WriteByte (&cls.message, clc_nop);
 		}
 
-		CL_AccumulateCmd ();
+		if (cl_lowlatency.value > 0 && !sv.active && !cls.demoplayback && cls.state == ca_connected)
+		{
+			CL_ReadFromServerPackets (true, true);
+			read_before_send = true;
+		}
+
+		remote_wakeup = Host_RemoteNetWakeupActive ();
+		Host_AccumulateInput (remote_wakeup);
 	}
 
 	/* A local client signing on would wait for the next tick at every round
@@ -3927,7 +4205,7 @@ void _Host_Frame (double time)
 	signon_steps = !isDedicated && Host_LocalSignon () && Host_SignonStepsAllowed ();
 
 	//Run the server+networking (client->server->client), at a different rate from everything else
-	if (accumtime < host_netinterval && signon_steps)
+	if (host_net_accumtime < host_netinterval && signon_steps)
 	{
 		CL_SendCmd ();
 		PR_SwitchQCVM(&sv.qcvm);
@@ -3936,7 +4214,7 @@ void _Host_Frame (double time)
 		SV_ClearDatagram ();
 		PR_SwitchQCVM(NULL);
 	}
-	else if (accumtime < host_netinterval && SV_NeedsSignonPump ())
+	else if (host_net_accumtime < host_netinterval && SV_NeedsSignonPump ())
 	{
 		PR_SwitchQCVM(&sv.qcvm);
 		SV_RunSignonClientMessages ();
@@ -3944,22 +4222,36 @@ void _Host_Frame (double time)
 			SV_SendSignonMessages ();
 		PR_SwitchQCVM(NULL);
 	}
-	else if (accumtime >= host_netinterval)
+	else if (host_net_accumtime >= host_netinterval)
 	{
 		float realframetime = host_frametime;
 		if (host_netinterval)
 		{
-			host_frametime = q_max(accumtime, host_netinterval);
-			accumtime -= host_frametime;
+			if (remote_wakeup)
+			{
+				host_net_accumtime -= host_netinterval;
+				if (host_net_accumtime >= host_netinterval)
+					host_net_accumtime = fmod (host_net_accumtime, host_netinterval);
+				host_frametime = host_netinterval;
+			}
+			else
+			{
+				host_frametime = q_max(host_net_accumtime, host_netinterval);
+				host_net_accumtime -= host_frametime;
+			}
 			if (host_timescale.value > 0)
 				host_frametime *= host_timescale.value;
 			else if (host_framerate.value)
 				host_frametime = host_framerate.value;
 		}
 		else
-			accumtime -= host_netinterval;
+			host_net_accumtime -= host_netinterval;
 		if (!isDedicated)
+		{
 			CL_SendCmd ();
+			if (remote_wakeup)
+				Host_ApplySendPhaseCorrection (realframetime);
+		}
 		if (sv.active)
 		{
 			PR_SwitchQCVM(&sv.qcvm);
@@ -3969,6 +4261,9 @@ void _Host_Frame (double time)
 		host_frametime = realframetime;
 		Cbuf_Waited();
 	}
+
+	if (cl_lowlatency.value > 0 && !sv.active && !cls.demoplayback && cls.state == ca_connected)
+		CL_FlushReliable ();
 
 	host_time += host_frametime; // woods smoothcam  #smoothcam
 
@@ -3992,7 +4287,12 @@ void _Host_Frame (double time)
 			// time, byte-offset); renders one progress frame after.
 		demo_seek_activity = CL_DemoSeekFastPump ();
 		if (cls.state == ca_connected)
-			CL_ReadFromServer ();
+		{
+			if (read_before_send)
+				CL_FinishReadFromServer ();
+			else
+				CL_ReadFromServer ();
+		}
 		demo_seek_activity |= CL_DemoSeekConsumeFrameActivity();
 
 		// Seek work can advance cl.time by many seconds in a single host
@@ -4021,6 +4321,7 @@ void _Host_Frame (double time)
 		Mod_ReloadTextures (); // apply texture mode changes between simulation and drawing
 		Mod_ReloadLighting ();
 		R_ApplyLightmapSettings ();
+		Host_LateInputPoll ();
 		SCR_UpdateScreen ();
 		Image_PreloadRelease (); /* startup images no longer needed after the first draw */
 		CL_RunParticles (); //johnfitz -- seperated from rendering
@@ -4062,6 +4363,9 @@ void _Host_Frame (double time)
 		Con_Printf ("%3i tot %3i server %3i gfx %3i snd\n",
 					pass1+pass2+pass3, pass1, pass2, pass3);
 	}
+
+	if (netfps_probe.active)
+		netfps_probe.last_work_dt = Sys_DoubleTime () - host_framestart;
 
 	host_framecount++;
 

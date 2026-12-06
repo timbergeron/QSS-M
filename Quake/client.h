@@ -727,6 +727,15 @@ void CL_SendLagMove (void); // JPG - synthetic lag // woods #pqlag
 void CL_FlushLagMoves (void); // woods #pqlag -- send everything still queued (lag switched off)
 void CL_ResetLagMoves (void); // woods #pqlag -- discard the queue (disconnect)
 int  CL_ReadFromServer (void);
+void CL_AdvanceClientTime (qboolean update_oldtime);
+int  CL_ReadFromServerPackets (qboolean advance_time, qboolean update_oldtime);
+int  CL_FinishReadFromServer (void);
+void CL_FlushReliable (void);
+void CL_NoteServerSnapshot (double svtime, double wall_now);
+void CL_NoteCmdSent (int seq, double wall_now);
+void CL_NoteCmdAck (int seq, double wall_now);
+double CL_ComputeSendPhaseCorrection (double send_wall, double net_interval);
+void CL_RefreshLiveLerpAngles (void);
 void CL_SysinfoFrame (void);
 qboolean CL_InCutscene (void);
 void CL_AdjustAngles (void);

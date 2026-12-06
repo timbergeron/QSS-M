@@ -1958,11 +1958,13 @@ static void IN_UpdateGrabs_Internal(qboolean forecerelease)
 		{
 			VID_UpdateCursor(); // menu/game cursor
 		}
-		SDL_ShowCursor();
+		if (!SDL_CursorVisible())
+			SDL_ShowCursor();
 	}
 	else
 	{
-		SDL_HideCursor();
+		if (SDL_CursorVisible())
+			SDL_HideCursor();
 		VID_UpdateCursor();
 	}
 
@@ -6725,6 +6727,15 @@ static qboolean IN_IsUserInputEvent (const SDL_Event *event)
 	default:
 		return false;
 	}
+}
+
+qboolean IN_HasPendingEvents (void)
+{
+	/* Check SDL's internal queue directly (without pumping OS messages) so
+	 * events pushed by SDL 3.4's raw-input mouse thread—and queued events on
+	 * macOS/Linux—are detected even when the main thread's OS queue is empty. */
+	return SDL_HasEvents (SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP) ||
+		SDL_HasEvents (SDL_EVENT_MOUSE_MOTION, SDL_EVENT_MOUSE_WHEEL);
 }
 
 void IN_SendKeyEvents (void)

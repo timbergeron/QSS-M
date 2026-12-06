@@ -743,6 +743,7 @@ static qboolean Cvar_MapLock_DeniedName (const char *name)
 		"cl_download_csprogs",
 		"cl_nopext",
 		"cl_onload",
+		"cl_lowlatency",
 		"sensitivity",
 		"lookspring",
 		"lookstrafe",

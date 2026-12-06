@@ -162,6 +162,13 @@ typedef struct qsocket_s
 	byte		sendMessage [NET_MAXMESSAGE];
 	double		reliable_srtt;		// smoothed reliable ACK RTT (0 until first sample)
 	double		reliable_rttvar;	// RTT mean deviation for adaptive RTO
+	double		reliable_min_rtt_cur;		// min clean reliable ACK RTT in current window
+	double		reliable_min_rtt_cur_time;	// Sys_DoubleTime when reliable_min_rtt_cur was recorded
+	double		reliable_min_rtt_prev;		// min clean reliable ACK RTT in previous window
+	double		reliable_min_rtt_prev_time;	// Sys_DoubleTime when reliable_min_rtt_prev was recorded
+	double		reliable_rtt_bucket_start;	// Sys_DoubleTime when current bucket started
+	double		reliable_rtt_last_time;		// Sys_DoubleTime of most recent clean reliable ACK
+	double		lastSendWallTime;			// Sys_DoubleTime when current reliable fragment was first sent
 	unsigned int	reliable_resends;	// consecutive retransmits of current fragment
 	unsigned int	reliable_backoff;	// RTO doublings carried across fragments until a clean (Karn) ACK sample
 

@@ -363,9 +363,38 @@ CL_ClearState
 =====================
 */
 static qboolean cl_ctfpug_any_swapped = false;
+static double cl_last_advance_realtime = 0.0;
+static double cl_last_render_time = 0.0;
+
+#define CL_PHASE_CMD_RING	256
+#define CL_PHASE_CMD_MASK	(CL_PHASE_CMD_RING - 1)
+
+typedef struct
+{
+	double		last_snap_wall;
+	double		last_snap_svtime;
+	double		srv_interval;
+	double		snap_jitter;
+	int			stable_snaps;
+	double		cmd_send_wall[CL_PHASE_CMD_RING];
+	int			cmd_send_seq[CL_PHASE_CMD_RING];
+	unsigned char cmd_send_locked[CL_PHASE_CMD_RING];
+	int			last_sent_seq;
+	int			last_acked_seq;
+	double		pext_est_rtt;
+	double		pext_est_wall;
+	double		pext_step_wall;
+	int			pext_cliff_streak;
+	qboolean	phase_locked;
+} cl_phase_state_t;
+
+static cl_phase_state_t cl_phase;
 
 void CL_ClearState (void)
 {
+	cl_last_advance_realtime = 0.0;
+	cl_last_render_time = 0.0;
+	memset (&cl_phase, 0, sizeof (cl_phase));
 	SCR_CenterPrintClear ();	// covers disconnect -> playdemo; a plain disconnect keeps a kick reason readable
 	memset (&cl_csqcstatus, 0, sizeof (cl_csqcstatus));	// cl_status mustn't show the last server's csqc during signon
 	cl_ctfpug_any_swapped = false;
@@ -2492,6 +2521,15 @@ static void CL_InterpolateViewAngles (float frac)
 	{
 		cl.lerpangles[PITCH] = cl.viewangles[PITCH];
 		cl.lerpangles[YAW] = cl.viewangles[YAW];
+	}
+}
+
+void CL_RefreshLiveLerpAngles (void)
+{
+	if (!cls.demoplayback && (cl.last_angle_time <= host_time ||
+		cl.last_setangle_mtime != cl.mtime[0] || (in_attack.state & 3)))
+	{
+		VectorCopy (cl.viewangles, cl.lerpangles);
 	}
 }
 
@@ -7411,23 +7449,88 @@ CL_ReadFromServer
 Read all incoming data from the server
 ===============
 */
-int CL_ReadFromServer (void)
-{
-	int			ret;
-	extern int	num_temp_entities; //johnfitz
-	int			num_beams = 0; //johnfitz
-	int			num_dlights = 0; //johnfitz
-	beam_t		*b; //johnfitz
-	dlight_t	*l; //johnfitz
-	int			i; //johnfitz
+extern cvar_t host_timescale;
+extern cvar_t host_framerate;
 
+/* Keep cl.time bounded by received snapshot times before stamping outgoing
+ * moves (mirroring CL_LerpPoint's clamp without touching netgraph counters). */
+static void CL_ClampClientTimeToSnapshots (qboolean is_render_frame)
+{
+	double f = cl.mtime[0] - cl.mtime[1];
+	double frac;
+
+	if (cls.demoplayback || cls.timedemo || sv.active || cl.mtime[0] <= 0.0)
+		return;
+	if (!f)
+	{
+		cl.time = cl.mtime[0];
+		return;
+	}
+	if (f > 0.1)
+		f = 0.1;
+	frac = (cl.time - (cl.mtime[0] - f)) / f;
+	if (frac < -0.01)
+		cl.time = cl.mtime[0] - f;
+	else if (frac > 1.01)
+	{
+		if (is_render_frame && netdiag_active)
+			NetDiag_Starved ();
+		cl.time = cl.mtime[0];
+	}
+}
+
+void CL_AdvanceClientTime (qboolean update_oldtime)
+{
 	if (cls.demoplayback)
-		CL_AdvanceTime(); // woods (iw) #democontrols
+	{
+		if (update_oldtime)
+			CL_AdvanceTime(); // woods (iw) #democontrols
+		return;
+	}
+
+	if (cl_lowlatency.value > 0 && !sv.active)
+	{
+		double dt = (cl_last_advance_realtime > 0.0 && realtime >= cl_last_advance_realtime)
+			? (realtime - cl_last_advance_realtime) : host_frametime;
+		if (dt > 0.2)
+			dt = host_frametime;
+		cl_last_advance_realtime = realtime;
+		if (host_timescale.value > 0)
+			dt *= host_timescale.value;
+		else if (host_framerate.value > 0)
+			dt = host_framerate.value;
+		if (update_oldtime)
+		{
+			/* Rendered frames must see the full elapsed time since the previous
+			 * rendered frame, even when sub-frame wakeups advanced cl.time. */
+			if (cl_last_render_time > 0.0 && fabs (cl.time - cl_last_render_time) <= 0.5)
+				cl.oldtime = cl_last_render_time;
+			else
+				cl.oldtime = cl.time;
+		}
+		cl.time += dt;
+		if (update_oldtime)
+			cl_last_render_time = cl.time;
+	}
 	else
 	{
-		cl.oldtime = cl.time;
+		cl_last_advance_realtime = realtime;
+		if (update_oldtime)
+			cl.oldtime = cl.time;
 		cl.time += host_frametime;
-		if (netdiag_active) // woods #netgraph -- start of this frame's socket reads
+		if (update_oldtime)
+			cl_last_render_time = cl.time;
+	}
+}
+
+int CL_ReadFromServerPackets (qboolean advance_time, qboolean update_oldtime)
+{
+	int			ret;
+
+	if (advance_time)
+	{
+		CL_AdvanceClientTime (update_oldtime);
+		if (!cls.demoplayback && netdiag_active) // woods #netgraph -- start of this frame's socket reads
 			NetDiag_ReadPass ();
 	}
 
@@ -7443,6 +7546,12 @@ int CL_ReadFromServer (void)
 		CL_ParseServerMessage ();
 	} while (ret && cls.state == ca_connected);
 
+	if (!cls.demoplayback && !sv.active && cls.state == ca_connected)
+		NET_QSocketResetReadEvent ();
+
+	if (advance_time && cl_lowlatency.value > 0 && !sv.active && !cls.demoplayback)
+		CL_ClampClientTimeToSnapshots (update_oldtime);
+
 	CL_SysinfoFrame();
 
 	if (cls.download.active && cls.download.chunked)
@@ -7453,9 +7562,17 @@ int CL_ReadFromServer (void)
 		cls.netdrops_request_time = 0;
 		Con_Printf("netdrops: no response from server\n");
 	}
+	return 0;
+}
 
-//	if (cl_shownet.value)
-//		Con_Printf ("\n");
+int CL_FinishReadFromServer (void)
+{
+	extern int	num_temp_entities; //johnfitz
+	int			num_beams = 0; //johnfitz
+	int			num_dlights = 0; //johnfitz
+	beam_t		*b; //johnfitz
+	dlight_t	*l; //johnfitz
+	int			i; //johnfitz
 
 	PR_SwitchQCVM(&cl.qcvm);
 	CL_RelinkEntities ();
@@ -7463,6 +7580,9 @@ int CL_ReadFromServer (void)
 	CL_CalcCrouch ();
 	CL_UpdateTEnts ();
 	PR_SwitchQCVM(NULL);
+
+	if (!cls.demoplayback)
+		cl_last_render_time = cl.time;
 
 //johnfitz -- devstats
 
@@ -7496,12 +7616,249 @@ int CL_ReadFromServer (void)
 	dev_stats.dlights = num_dlights;
 	dev_peakstats.dlights = q_max(num_dlights, dev_peakstats.dlights);
 
-//johnfitz
-
-//
-// bring the links up to date
-//
 	return 0;
+}
+
+int CL_ReadFromServer (void)
+{
+	CL_ReadFromServerPackets (true, true);
+	return CL_FinishReadFromServer ();
+}
+
+void CL_FlushReliable (void)
+{
+	if (cls.state != ca_connected || cls.demoplayback)
+		return;
+	if (!cls.message.cursize)
+		return;
+	if (!NET_CanSendMessage (cls.netcon))
+		return;
+	if (NET_SendMessage (cls.netcon, &cls.message) == -1)
+		Host_Error ("CL_FlushReliable: lost server connection");
+	SZ_Clear (&cls.message);
+}
+
+void CL_NoteServerSnapshot (double svtime, double wall_now)
+{
+	if (cls.demoplayback || sv.active)
+		return;
+
+	if (cl_phase.last_snap_wall > 0.0 && svtime > cl_phase.last_snap_svtime)
+	{
+		double dt_sv = svtime - cl_phase.last_snap_svtime;
+		double dt_wall = wall_now - cl_phase.last_snap_wall;
+
+		if (dt_sv >= 0.005 && dt_sv <= 0.100 && dt_wall >= 0.002 && dt_wall <= 0.250)
+		{
+			if (cl_phase.srv_interval <= 0.0)
+			{
+				cl_phase.srv_interval = dt_sv;
+				cl_phase.snap_jitter = 0.0005;
+				cl_phase.stable_snaps = 1;
+			}
+			else if (fabs (dt_sv - cl_phase.srv_interval) <= cl_phase.srv_interval * 0.15)
+			{
+				double jitter = q_min (fabs (dt_wall - dt_sv), 0.015);
+				cl_phase.srv_interval = cl_phase.srv_interval * 0.9 + dt_sv * 0.1;
+				/* Asymmetric EMA: react quickly to jitter spikes and decay slowly
+				 * so genuinely jittery links do not flicker steering on during brief
+				 * calm runs and park sends near the tick cliff. */
+				if (jitter > cl_phase.snap_jitter)
+					cl_phase.snap_jitter = cl_phase.snap_jitter * 0.85 + jitter * 0.15;
+				else
+					cl_phase.snap_jitter = cl_phase.snap_jitter * 0.98 + jitter * 0.02;
+				if (cl_phase.stable_snaps < 64)
+					cl_phase.stable_snaps++;
+			}
+			else
+			{
+				cl_phase.srv_interval = dt_sv;
+				cl_phase.stable_snaps = 1;
+			}
+		}
+		else if (dt_sv > 0.250 || dt_wall > 0.500)
+		{
+			cl_phase.stable_snaps = 0;
+		}
+	}
+
+	cl_phase.last_snap_svtime = svtime;
+	cl_phase.last_snap_wall = wall_now;
+}
+
+void CL_NoteCmdSent (int seq, double wall_now)
+{
+	int slot;
+
+	if (cls.demoplayback || sv.active || seq <= 0)
+		return;
+	slot = seq & CL_PHASE_CMD_MASK;
+	cl_phase.cmd_send_seq[slot] = seq;
+	cl_phase.cmd_send_wall[slot] = wall_now;
+	cl_phase.cmd_send_locked[slot] = 0;
+	cl_phase.last_sent_seq = seq;
+}
+
+void CL_NoteCmdAck (int seq, double wall_now)
+{
+	int slot;
+	double sample;
+
+	if (cls.demoplayback || sv.active || seq <= cl_phase.last_acked_seq)
+		return;
+	cl_phase.last_acked_seq = seq;
+
+	slot = seq & CL_PHASE_CMD_MASK;
+	if (cl_phase.cmd_send_seq[slot] != seq || cl_phase.cmd_send_wall[slot] <= 0.0)
+		return;
+
+	sample = wall_now - cl_phase.cmd_send_wall[slot];
+	if (sample < 0.0 || sample > 1.0)
+		return;
+
+	if (cl_phase.pext_est_rtt <= 0.0)
+	{
+		double ack_rtt = cls.netcon ? NET_QSocketGetMinAckRTT (cls.netcon, wall_now, 30.0) : 0.0;
+		cl_phase.pext_est_rtt = (ack_rtt > 0.0 && ack_rtt < sample) ? ack_rtt : sample;
+		cl_phase.pext_cliff_streak = 0;
+	}
+	else if (sample < cl_phase.pext_est_rtt)
+	{
+		/* Ping dropped: track downward immediately. When phase-locked, a
+		 * symmetric RTT drop of d shifts both snapshot receipt and packet
+		 * arrival earlier by d/2, so sample only drops by ~d/2 while w2srv
+		 * grows by +d/2; extrapolate 2*sample - pext_est_rtt once per drop
+		 * so the loop does not get trapped above the new RTT. */
+		if (cl_phase.cmd_send_locked[slot] &&
+			cl_phase.cmd_send_wall[slot] > cl_phase.pext_step_wall &&
+			cl_phase.pext_est_rtt - sample > 0.0020)
+		{
+			double est = 2.0 * (sample - 0.0024) - cl_phase.pext_est_rtt;
+			cl_phase.pext_est_rtt = (est > 0.0001) ? est : 0.0001;
+			cl_phase.pext_step_wall = wall_now;
+			cl_phase.phase_locked = false;
+		}
+		else
+		{
+			cl_phase.pext_est_rtt = sample;
+		}
+		cl_phase.pext_cliff_streak = 0;
+	}
+	else if (cl_phase.cmd_send_locked[slot] &&
+		cl_phase.cmd_send_wall[slot] > cl_phase.pext_step_wall &&
+		cl_phase.srv_interval >= 0.005)
+	{
+		double srv_dt = cl_phase.srv_interval;
+		double margin_est = 0.0024 + 3.0 * cl_phase.snap_jitter;
+		margin_est = CLAMP (0.0024, margin_est, q_min (0.0055, srv_dt * 0.36));
+
+		if (sample - cl_phase.pext_est_rtt >= 0.55 * srv_dt)
+		{
+			/* Round-trip jumped across the server tick cliff (RTT or server
+			 * T_work rose): wait 3 consecutive locked packets sent after any
+			 * previous step, then step up and let the PLL re-acquire. */
+			if (++cl_phase.pext_cliff_streak >= 3)
+			{
+				cl_phase.pext_est_rtt += 0.003;
+				cl_phase.pext_cliff_streak = 0;
+				cl_phase.pext_step_wall = wall_now;
+				cl_phase.phase_locked = false;
+			}
+		}
+		else
+		{
+			double implied_rtt = sample - margin_est;
+			cl_phase.pext_cliff_streak = 0;
+			if (implied_rtt > cl_phase.pext_est_rtt + 0.0005)
+				cl_phase.pext_est_rtt += 0.15 * (implied_rtt - cl_phase.pext_est_rtt);
+		}
+	}
+	else
+	{
+		cl_phase.pext_cliff_streak = 0;
+	}
+	cl_phase.pext_est_wall = wall_now;
+}
+
+double CL_ComputeSendPhaseCorrection (double send_wall, double net_interval)
+{
+	double srv_dt, locked_dt, ratio, rtt, margin, rem, target_phase, actual_phase, err, freq_comp;
+	int mult;
+
+	cl_phase.phase_locked = false;
+
+	/* Phase steering requires cl_lowlatency >= 2 AND closed-loop PEXT2 move
+	 * acks. Snapshot arrival reflects SV_SendClientMessages() (after server
+	 * physics T_work), not SV_RunClients() input read time; PEXT2 move acks
+	 * measure RTT + T_work + w2srv directly and absorb busy-server T_work via
+	 * cliff recovery, whereas classic NQ has no per-move ack feedback. */
+	if (cl_lowlatency.value < 2 || sv.active || cls.demoplayback ||
+		cls.state != ca_connected || cls.signon != SIGNONS || pq_lag.value)
+		return 0.0;
+	if (net_interval <= 0.004 || cl_phase.stable_snaps < 8)
+		return 0.0;
+	if (send_wall < cl_phase.last_snap_wall || send_wall - cl_phase.last_snap_wall > 0.25)
+		return 0.0;
+
+	srv_dt = cl_phase.srv_interval;
+	if (srv_dt < 0.005 || srv_dt > 0.100)
+		return 0.0;
+
+	/* Only phase-lock when client send cadence matches the server tickrate
+	 * (1:1, e.g. 72 Hz -> 72 Hz) or an exact 2x harmonic (e.g. 144 Hz -> 72 Hz). */
+	ratio = srv_dt / net_interval;
+	mult = (int)(ratio + 0.5);
+	if (mult < 1 || mult > 2 || fabs (ratio - (double)mult) > 0.06 * (double)mult)
+		return 0.0;
+
+	locked_dt = srv_dt / (double)mult;
+
+	/* Require recent PEXT2 closed-loop RTT+T_work tracking (valid for 4 s). */
+	if (cl_phase.pext_est_rtt <= 0.0 || send_wall < cl_phase.pext_est_wall ||
+		send_wall - cl_phase.pext_est_wall > 4.0)
+		return 0.0;
+	rtt = cl_phase.pext_est_rtt;
+	if (rtt <= 0.0 || rtt > 0.500)
+		return 0.0;
+
+	/* Disable steering when snapshot-arrival jitter is high: above ~1 ms EMA
+	 * jitter, steering skips more server ticks than free-running sends. */
+	if (cl_phase.snap_jitter > 0.0010)
+		return 0.0;
+
+	/* Target arrival just before SV_RunClients() with jitter headroom so
+	 * packets do not sit in the server UDP buffer nor slip past the tick. */
+	margin = 0.0024 + 3.0 * cl_phase.snap_jitter;
+	margin = CLAMP (0.0024, margin, q_min (0.0055, locked_dt * 0.36));
+
+	rem = fmod (rtt + margin, locked_dt);
+	target_phase = locked_dt - rem;
+	if (target_phase >= locked_dt)
+		target_phase -= locked_dt;
+
+	actual_phase = fmod (send_wall - cl_phase.last_snap_wall, locked_dt);
+	err = actual_phase - target_phase;
+	if (err > 0.5 * locked_dt)
+		err -= locked_dt;
+	else if (err <= -0.5 * locked_dt)
+		err += locked_dt;
+
+	cl_phase.phase_locked = (fabs (err) < 0.0012);
+	if (cl_phase.phase_locked && cl_phase.last_sent_seq > 0)
+	{
+		int slot = cl_phase.last_sent_seq & CL_PHASE_CMD_MASK;
+		if (cl_phase.cmd_send_seq[slot] == cl_phase.last_sent_seq &&
+			fabs (send_wall - cl_phase.cmd_send_wall[slot]) < 0.004)
+			cl_phase.cmd_send_locked[slot] = 1;
+	}
+
+	/* Feed-forward frequency match (net_interval - locked_dt) eliminates
+	 * steady-state phase lag when server ticrate drifts slightly from 72 Hz. */
+	freq_comp = net_interval - locked_dt;
+	if (fabs (err) < 0.00015)
+		err = 0.0;
+
+	return CLAMP (-0.0015, freq_comp + err * 0.35, 0.0015);
 }
 
 /*

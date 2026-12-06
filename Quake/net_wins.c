@@ -210,12 +210,87 @@ sys_socket_t WINIPv4_Init (void)
 
 //=============================================================================
 
+static WSAEVENT wins_read_event = NULL;
+static sys_socket_t wins_read_event_sock = INVALID_SOCKET;
+
+static void WINS_DetachReadEvent (void)
+{
+#ifdef _USE_WINSOCK2
+	if (wins_read_event_sock != INVALID_SOCKET)
+	{
+		WSAEventSelect (wins_read_event_sock, NULL, 0);
+		wins_read_event_sock = INVALID_SOCKET;
+	}
+#endif
+}
+
+static void WINS_DestroyReadEvent (void)
+{
+#ifdef _USE_WINSOCK2
+	WINS_DetachReadEvent ();
+	if (wins_read_event)
+	{
+		WSACloseEvent (wins_read_event);
+		wins_read_event = NULL;
+	}
+#endif
+}
+
+void *WINS_GetReadEvent (sys_socket_t socketid)
+{
+#ifdef _USE_WINSOCK2
+	if (socketid == INVALID_SOCKET)
+		return NULL;
+	if (!wins_read_event)
+	{
+		wins_read_event = WSACreateEvent ();
+		if (wins_read_event == WSA_INVALID_EVENT)
+		{
+			wins_read_event = NULL;
+			return NULL;
+		}
+	}
+	if (wins_read_event_sock != socketid)
+	{
+		WINS_DetachReadEvent ();
+		WSAResetEvent (wins_read_event);
+		if (WSAEventSelect (socketid, wins_read_event, FD_READ) != 0)
+			return NULL;
+		wins_read_event_sock = socketid;
+	}
+	return (void *)wins_read_event;
+#else
+	(void)socketid;
+	return NULL;
+#endif
+}
+
+void WINS_ResetReadEvent (void)
+{
+#ifdef _USE_WINSOCK2
+	if (wins_read_event)
+		WSAResetEvent (wins_read_event);
+#endif
+}
+
+qboolean WINS_HasPendingRead (sys_socket_t socketid)
+{
+	u_long avail = 0;
+
+	if (socketid == INVALID_SOCKET)
+		return false;
+	return ioctlsocket (socketid, FIONREAD, &avail) == 0 && avail > 0;
+}
+
 void WINIPv4_Shutdown (void)
 {
 	WINIPv4_Listen (false);
 	WINS_CloseSocket (netv4_controlsocket);
 	if (--winsock_initialized == 0)
+	{
+		WINS_DestroyReadEvent ();
 		WSACleanup ();
+	}
 }
 
 //=============================================================================
@@ -304,6 +379,8 @@ ErrorReturn:
 
 int WINS_CloseSocket (sys_socket_t socketid)
 {
+	if (socketid == wins_read_event_sock)
+		WINS_DetachReadEvent ();
 	if (socketid == netv4_broadcastsocket)
 		netv4_broadcastsocket = INVALID_SOCKET;
 	return closesocket (socketid);
@@ -987,7 +1064,10 @@ void WINIPv6_Shutdown (void)
 	WINIPv6_Listen(false);
 	WINS_CloseSocket (netv6_controlsocket);
 	if (--winsock_initialized == 0)
+	{
+		WINS_DestroyReadEvent ();
 		WSACleanup ();
+	}
 }
 sys_socket_t  WINIPv6_OpenSocket (int port)
 {

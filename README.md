@@ -166,7 +166,7 @@ JPG, r00k, Spoike for QSS and FTEQW, Ozkan Sezer & Eric Wasylishen (Quakespasm),
 - FXAA, FTE-style `nll` texture filtering, and dynamic-light cleanup when disabling `r_dynamic`
 - Named music tracks and extensible PCM WAV sound effects, plus zero-sample sound messages that stop an entity channel
 - Faster demo seeking by time, frame, or marker, observer player-name display (`scr_autoid`, also sourced from JoeQuake), and top-down chase camera modes
-- Viewmodel offsets (`cl_gunx`, `cl_guny`, `cl_gunz`) and an unfocused frame-rate cap (`cl_idlefps`)
+- Viewmodel offsets (`cl_gunx`, `cl_guny`, `cl_gunz`), an unfocused frame-rate cap (`cl_idlefps`), and low-latency remote multiplayer input/network scheduling (`cl_lowlatency`)
 - View-height adjustment (`v_viewheight`, also sourced from Qrack and ezQuake) and overlapping movement-key handling (`cl_iDrive`, also sourced from ezQuake)
 - Console history privacy (`con_savehistory`) and FTE-inspired changed-cvar filters for `cvarlist`
 

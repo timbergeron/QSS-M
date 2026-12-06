@@ -627,6 +627,10 @@ void CL_FinishMove(usercmd_t *cmd, qboolean isfinal)
 
 	cmd->sequence	= cl.movemessages;
 	cmd->servertime	= cl.time;
+	if (cl_lowlatency.value > 0 && !sv.active &&
+		cl.lastcmdtime > 0.0 && cmd->servertime < cl.lastcmdtime &&
+		cl.lastcmdtime - cmd->servertime < 0.5)
+		cmd->servertime = cl.lastcmdtime;
 	cmd->seconds	= cmd->servertime - cl.lastcmdtime;
 }
 
@@ -833,8 +837,13 @@ void CL_SendMove(const usercmd_t* cmd)
 		Con_Printf("CL_SendMove: lost server connection\n");
 		CL_Disconnect();
 	}
-	else if (netdiag_active && cmd && cl.movemessages > 2) // woods #netgraph
-		NetDiag_CmdSent (cl.movemessages - 1);
+	else if (cmd && cl.movemessages > 2)
+	{
+		if (cl_lowlatency.value > 0)
+			CL_NoteCmdSent (cl.movemessages - 1, Sys_DoubleTime ());
+		if (netdiag_active) // woods #netgraph
+			NetDiag_CmdSent (cl.movemessages - 1);
+	}
 }
 
 /*

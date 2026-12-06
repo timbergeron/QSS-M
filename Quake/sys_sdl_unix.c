@@ -2817,6 +2817,23 @@ void Sys_SendKeyEvents (void)
 	IN_SendKeyEvents();
 }
 
+int Sys_WaitForInputOrEvent (double timeout_seconds, void *wait_handle)
+{
+	(void)timeout_seconds;
+	(void)wait_handle;
+	return -1;
+}
+
+qboolean Sys_HasPendingInput (void)
+{
+	return false;
+}
+
+qboolean Sys_HasPendingActionInput (void)
+{
+	return false;
+}
+
 #ifndef __APPLE__
 // macOS provides a real implementation in SDLMain.m (dock icon progress ring).
 void Sys_SetDockProgress (float fraction, int port_probe)

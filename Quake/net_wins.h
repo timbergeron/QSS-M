@@ -23,6 +23,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define __NET_WINSOCK_H
 
 int  WINS_CloseSocket (sys_socket_t socketid);
+void *WINS_GetReadEvent (sys_socket_t socketid);
+void WINS_ResetReadEvent (void);
+qboolean WINS_HasPendingRead (sys_socket_t socketid);
 int  WINS_Connect (sys_socket_t socketid, struct qsockaddr *addr);
 int  WINS_Read (sys_socket_t socketid, byte *buf, int len, struct qsockaddr *addr);
 int  WINS_Write (sys_socket_t socketid, byte *buf, int len, struct qsockaddr *addr);

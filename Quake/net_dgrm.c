@@ -1439,6 +1439,36 @@ static void Datagram_RecordAckRTT (qsocket_t *sock)
 			sock->reliable_rttvar = 0.75 * sock->reliable_rttvar + 0.25 * err;
 			sock->reliable_srtt = 0.875 * sock->reliable_srtt + 0.125 * sample;
 		}
+		if (sock->lastSendWallTime > 0.0)
+		{
+			double wall_now = Sys_DoubleTime ();
+			double wall_sample = wall_now - sock->lastSendWallTime;
+			if (wall_sample >= 0.0 && wall_sample <= NET_RTO_MAX)
+			{
+				if (sock->reliable_rtt_bucket_start <= 0.0 || wall_now - sock->reliable_rtt_bucket_start >= 15.0)
+				{
+					if (sock->reliable_min_rtt_cur_time > 0.0 && wall_now - sock->reliable_min_rtt_cur_time < 30.0)
+					{
+						sock->reliable_min_rtt_prev = sock->reliable_min_rtt_cur;
+						sock->reliable_min_rtt_prev_time = sock->reliable_min_rtt_cur_time;
+					}
+					else
+					{
+						sock->reliable_min_rtt_prev = 0.0;
+						sock->reliable_min_rtt_prev_time = 0.0;
+					}
+					sock->reliable_min_rtt_cur = wall_sample;
+					sock->reliable_min_rtt_cur_time = wall_now;
+					sock->reliable_rtt_bucket_start = wall_now;
+				}
+				else if (sock->reliable_min_rtt_cur <= 0.0 || wall_sample < sock->reliable_min_rtt_cur)
+				{
+					sock->reliable_min_rtt_cur = wall_sample;
+					sock->reliable_min_rtt_cur_time = wall_now;
+				}
+				sock->reliable_rtt_last_time = wall_now;
+			}
+		}
 		sock->reliable_backoff = 0;
 	}
 	sock->reliable_resends = 0;
@@ -1494,6 +1524,7 @@ int Datagram_SendMessage (qsocket_t *sock, sizebuf_t *data)
 		return -1;
 
 	sock->lastSendTime = net_time;
+	sock->lastSendWallTime = Sys_DoubleTime ();
 	sock->reliable_resends = 0;
 	packetsSent++;
 	return 1;
@@ -1534,6 +1565,7 @@ static int SendMessageNext (qsocket_t *sock)
 		return -1;
 
 	sock->lastSendTime = net_time;
+	sock->lastSendWallTime = Sys_DoubleTime ();
 	sock->reliable_resends = 0;
 	packetsSent++;
 	return 1;
