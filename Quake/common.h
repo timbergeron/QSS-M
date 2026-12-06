@@ -492,6 +492,7 @@ qboolean COM_ResolveGameDirPath(const char *game, char *resolved, size_t resolve
 qboolean COM_RemoveTree(const char *path);
 qboolean COM_GameDirHasPlayableContent(const char *game_path);
 qboolean COM_GameDirNameHasPlayableContent(const char *game);
+qboolean COM_GameDirNameHasCTFInstall(const char *game);
 qboolean COM_FindLooseFileInOtherGameDirs(const char *relpath, const char *companion, char *out, size_t outsize); // woods #siblingcopy
 qboolean COM_PackFileHeaderOkay(const char *path); // woods #siblingcopy
 qboolean COM_DetectGameDescription(const char *game, char *description, size_t description_size);

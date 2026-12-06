@@ -6167,6 +6167,55 @@ qboolean COM_GameDirNameHasPlayableContent(const char *game)
 		COM_GameDirHasPlayableContent(game_path);
 }
 
+static qboolean COM_GamePathHasCTFInstall(const char *game_path)
+{
+	char paksdir[MAX_OSPATH];
+
+	if (!game_path || !*game_path)
+		return false;
+
+	if (COM_GamePathIsFile(game_path, "progs/star.mdl") ||
+		COM_GamePathIsFile(game_path, "progs/v_star.mdl"))
+		return true;
+	if (COM_GamePathIsFile(game_path, "progs.dat") ||
+		COM_GamePathIsFile(game_path, "csprogs.dat"))
+		return true;
+	if (COM_DirHasMountablePackage(game_path))
+		return true;
+	if ((size_t)q_snprintf(paksdir, sizeof(paksdir), "%s/paks", game_path) <
+		sizeof(paksdir) && COM_DirHasMountablePackage(paksdir))
+		return true;
+
+	return false;
+}
+
+qboolean COM_GameDirNameHasCTFInstall(const char *game)
+{
+	static const char *prefixes[] = { "", "games", "mods" };
+	char game_path[MAX_OSPATH];
+	size_t i;
+
+	if (!game || !*game)
+		return false;
+	if (!strcmp(game, ".") || strstr(game, "..") || strstr(game, "/") || strstr(game, "\\") || strstr(game, ":"))
+		return false;
+
+	for (i = 0; i < Q_COUNTOF(prefixes); i++)
+	{
+		if (COM_GameDirExistsInRoot(com_basedir, prefixes[i], game,
+			NULL, 0, game_path, sizeof(game_path)) &&
+			COM_GamePathHasCTFInstall(game_path))
+			return true;
+		if (host_parms && host_parms->userdir && host_parms->userdir != host_parms->basedir &&
+			COM_GameDirExistsInRoot(host_parms->userdir, prefixes[i], game,
+				NULL, 0, game_path, sizeof(game_path)) &&
+			COM_GamePathHasCTFInstall(game_path))
+			return true;
+	}
+
+	return false;
+}
+
 static qboolean COM_PackEntryNameEquals(const char entry_name[56],
 	const char *expected)
 {

@@ -11692,6 +11692,7 @@ static const defaultbind_t quakebindnames[] = // woods use iw quake bind names
 	{"impulse 8",		"Thunderbolt",			KDM_ANY},
 	{"impulse 225",		"Laser Cannon",			KDM_ANY},
 	{"impulse 226",		"Mjolnir",				KDM_ANY},
+	{"impulse 22",		"Grappling Hook",		KDM_ANY},
 	{QUICKSAVE,			"Quick save",			KDM_ANY},
 	{QUICKLOAD,			"Quick load",			KDM_ANY},
 	{"menu_load",		"Load menu",			KDM_ANY},
@@ -11796,6 +11797,67 @@ static qboolean M_Keys_IsHipnoticOnlyCommand (const char *cmd)
 	return !strcmp(cmd, "impulse 225") || !strcmp(cmd, "impulse 226");
 }
 
+static qboolean M_Keys_IsCTFOnlyCommand (const char *cmd)
+{
+	return !strcmp(cmd, "impulse 22");
+}
+
+static qboolean M_Keys_HasCTFInstalled (void)
+{
+	if (COM_FileExists("progs/star.mdl", NULL) || COM_FileExists("progs/v_star.mdl", NULL))
+		return true;
+
+	if (cls.state == ca_connected)
+	{
+		char mode[32] = "";
+
+		if (cl.modtype == 2)
+			return true;
+		if (cl.serverinfo[0])
+			Info_GetKey(cl.serverinfo, "mode", mode, sizeof(mode));
+		if (mode[0])
+		{
+			if (!q_strcasecmp(mode, "ctf") || !q_strcasecmp(mode, "ctfdmm4"))
+				return true;
+		}
+		else if (cl.modetype == 1)
+		{
+			return true;
+		}
+	}
+
+	if (COM_GameDirNameHasCTFInstall("ctf") ||
+		COM_GameDirNameHasCTFInstall("crctf") ||
+		COM_GameDirNameHasCTFInstall("threewave"))
+		return true;
+
+	return false;
+}
+
+static qboolean M_Keys_CustomBindListHasCommand (const char *cmd)
+{
+	fshandle_t file;
+	char line[1024];
+	qboolean found = false;
+
+	if (!cmd || !cmd[0])
+		return false;
+	if (COM_FOpenFile("bindlist.lst", &file, NULL) < 0)
+		return false;
+
+	while (FS_fgets(line, sizeof(line), &file))
+	{
+		if (COM_Parse(line) && !strcmp(com_token, cmd))
+		{
+			found = true;
+			break;
+		}
+	}
+
+	FS_fclose(&file);
+	return found;
+}
+
 static const defaultbind_t *M_Keys_FindDefaultBind (const char *cmd)
 {
 	int i;
@@ -11833,6 +11895,8 @@ static void M_Keys_AddBindNameUnique (const char *cmd, const char *desc, keydevi
 static void M_Keys_AddDefaultBind (const defaultbind_t *defaultbind)
 {
 	if (!hipnotic && M_Keys_IsHipnoticOnlyCommand(defaultbind->cmd))
+		return;
+	if (M_Keys_IsCTFOnlyCommand(defaultbind->cmd) && !M_Keys_HasCTFInstalled())
 		return;
 
 	M_Keys_AddBindNameUnique(defaultbind->cmd, defaultbind->desc, defaultbind->devicemask);
@@ -24303,6 +24367,7 @@ static const char *MenuSearch_KeyKeywords(int index)
 	if (!strcmp(cmd, "impulse 8")) return "impulse 8 thunderbolt lightning gun lg shaft";
 	if (!strcmp(cmd, "impulse 225")) return "impulse 225 laser cannon hipnotic";
 	if (!strcmp(cmd, "impulse 226")) return "impulse 226 mjolnir hammer hipnotic";
+	if (!strcmp(cmd, "impulse 22")) return "impulse 22 grappling hook grapple ctf";
 	if (!strcmp(cmd, QUICKSAVE)) return "quicksave quick save checkpoint backup";
 	if (!strcmp(cmd, QUICKLOAD)) return "quickload quick load restore resume checkpoint";
 	if (!strcmp(cmd, "menu_load")) return "menu_load load savegame slots restore";
@@ -24358,7 +24423,11 @@ static qboolean MenuSearch_HostAvailable(int index)
 static qboolean MenuSearch_KeyAvailable(int index)
 {
 	const char *cmd = quakebindnames[index].cmd;
-	return hipnotic || !M_Keys_IsHipnoticOnlyCommand(cmd);
+	if (!hipnotic && M_Keys_IsHipnoticOnlyCommand(cmd))
+		return M_Keys_CustomBindListHasCommand(cmd);
+	if (M_Keys_IsCTFOnlyCommand(cmd) && !M_Keys_HasCTFInstalled())
+		return M_Keys_CustomBindListHasCommand(cmd);
+	return true;
 }
 
 static qboolean MenuSearch_ControllerAvailable(int index)
