@@ -266,6 +266,21 @@ int main(void) {
         f.models[0].visleafs = LittleLong(2);
         node_child(&f, 0, 0, -100); /* out-of-range leaf becomes solid leaf 0 in Mod_LoadNodes_* */
         check(&f, "world out-of-range leaf falls back to solid leaf 0", NULL);
+
+        /* Submodel clip headnode == numclipnodes sentinel (qbsp empty hull, ezQuake ca06ae9) */
+        for (int model = 0; model < 2; model++) {
+            for (int hull = 1; hull <= 2; hull++) {
+                f = fixture(format, 4, 2);
+                f.models[model].headnode[hull] = LittleLong(4); /* == numclipnodes: empty hull */
+                check(&f, "clip headnode == numclipnodes empty hull", NULL);
+                f = fixture(format, 4, 2);
+                f.models[model].headnode[hull] = LittleLong(5); /* > numclipnodes: rejected */
+                check(&f, "clip headnode > numclipnodes", "out of range clip headnode");
+            }
+        }
+        f = fixture(format, 4, 2);
+        f.models[1].headnode[0] = LittleLong(1); /* == numnodes on hull 0: still rejected */
+        check(&f, "render headnode0 == numnodes still rejected", "out of range headnode");
     }
     printf("PASS: %d BSP-preflight cases across BSP29 and both BSP2 formats\n", checks);
     return 0;

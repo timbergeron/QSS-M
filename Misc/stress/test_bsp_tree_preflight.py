@@ -52,6 +52,8 @@ def mutations(orig):
         # only BSP2 clipnodes can carry an out of range child.
         "submodel headnode0": (poke("<i", LUMP_MODELS, 36, 0x7ffffff), "out of range headnode"),
         "submodel clip headnode": (poke("<i", LUMP_MODELS, 40, 0x7ffffff), "out of range clip headnode"),
+        "submodel clip headnode == numclipnodes (must load)": (
+            poke("<i", LUMP_MODELS, 64 + 44, lump(orig, LUMP_CLIPNODES)[1] // CLIP), None),
         "world node past visible leafs": (
             poke("<H", LUMP_NODES, 4, 65535 - (struct.unpack_from("<i", orig, lump(orig, LUMP_MODELS)[0] + 52)[0] + 1)),
             "past visible leafs"),

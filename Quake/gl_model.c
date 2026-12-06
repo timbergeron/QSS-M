@@ -5456,7 +5456,8 @@ static const char *Mod_BSPClipHullsInvalid (const dheader_t *header, int bsp2, u
 		{
 			int root = LittleLong (heads[hull]);
 			int sp = 0;
-			if (root < 0 || state[root])
+			// root == numclipnodes is qbsp's empty single-leaf hull sentinel, normalized to CONTENTS_EMPTY at hull setup.
+			if (root < 0 || root == numclipnodes || state[root])
 				continue;
 			state[root] = 1;	// 0 unseen, 1 on this path, 2 checked
 			stack[sp].node = root;
@@ -5622,11 +5623,13 @@ static const char *Mod_BSPTreeInvalid (const dheader_t *header, int bsp2)
 			world_visleafs = visleafs;
 		}
 		// only hulls 1 and 2 are ever traced against: several compilers leave garbage in the unused hull 3
-		// headnode of otherwise fine maps (swk, jrdm1, dmfdm1..3, ...), so rejecting on it would break real maps
+		// headnode of otherwise fine maps (swk, jrdm1, dmfdm1..3, ...), so rejecting on it would break real maps.
+		// qbsp writes headnode == numclipnodes for an empty single-leaf hull when no model with clipnodes follows
+		// (e.g. CLOCK.BSP hull 2); those are normalized to CONTENTS_EMPTY during submodel hull setup.
 		for (j = 1; j < nheads && j <= 2; j++)
 		{
 			int head = LittleLong (hn[j]);
-			if (head >= (int)numclipnodes && numclipnodes)	// negative is a contents value, valid
+			if (head > (int)numclipnodes && numclipnodes)	// negative is a contents value, valid
 				return "a submodel with an out of range clip headnode";
 		}
 		if (firstface < 0 || nfaces < 0 || (unsigned int)firstface > numfaces || (unsigned int)nfaces > numfaces - (unsigned int)firstface)
@@ -5998,11 +6001,19 @@ visdone:
 		mod->hulls[0].firstclipnode = bm->headnode[0];
 		for (j=1 ; j<MAX_MAP_HULLS ; j++)
 		{
-			mod->hulls[j].firstclipnode = bm->headnode[j];
 			if (mod->hulls[j].clipnodes == mod->hulls[0].clipnodes)
+			{
+				mod->hulls[j].firstclipnode = bm->headnode[j];
 				mod->hulls[j].lastclipnode = mod->hulls[0].lastclipnode;
+			}
 			else
+			{
+				// qbsp writes headnode == numclipnodes for an empty single-leaf hull when no
+				// model with clipnodes follows (e.g. CLOCK.BSP hull 2); inspired by ezQuake ca06ae9.
+				mod->hulls[j].firstclipnode = (j <= 2 && bm->headnode[j] == mod->numclipnodes) ?
+					CONTENTS_EMPTY : bm->headnode[j];
 				mod->hulls[j].lastclipnode = mod->numclipnodes-1;
+			}
 		}
 
 		mod->firstmodelsurface = bm->firstface;
