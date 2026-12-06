@@ -3271,6 +3271,123 @@ static void Mod_LoadTexinfo (lump_t *l)
 	//johnfitz
 }
 
+static void Mod_LightmapMaxDims (int *max_w, int *max_h)
+{
+	*max_w = (gl_hardware_maxsize > 0) ? q_min(gl_hardware_maxsize, LMBLOCK_DEFAULT_WIDTH) : LMBLOCK_DEFAULT_WIDTH;
+	*max_h = (gl_hardware_maxsize > 0) ? q_min(gl_hardware_maxsize, LMBLOCK_DEFAULT_HEIGHT) : LMBLOCK_DEFAULT_HEIGHT;
+}
+
+static int Mod_ClampLMShift (int shift, int fallback)
+{
+	if (shift < 0 || shift > 16)
+		return fallback;
+	return shift;
+}
+
+static size_t Mod_BSPXStylesPerFace (int lumpsize, size_t elemsize, int numfaces)
+{
+	size_t rowbytes, perface;
+	if (lumpsize <= 0 || numfaces <= 0 || !elemsize)
+		return 0;
+	if ((size_t)numfaces > SIZE_MAX / elemsize)
+		return 0;
+	rowbytes = elemsize * (size_t)numfaces;
+	perface = (size_t)lumpsize / rowbytes;
+	if (perface == 0 || perface * rowbytes != (size_t)lumpsize)
+		return 0;
+	return perface;
+}
+
+static unsigned short Mod_DecodeLMStyle16 (unsigned short raw)
+{
+	unsigned short style = (unsigned short)LittleShort((short)raw);
+	return (style < MAX_LIGHTSTYLES) ? style : INVALID_LIGHTSTYLE;
+}
+
+static void Mod_ApplyDecoupledLM (msurface_t *out, const struct decoupled_lm_info_s *in, const char *modelname, int *out_lofs)
+{
+	unsigned short lmw = (unsigned short)LittleShort((short)in->lmsize[0]);
+	unsigned short lmh = (unsigned short)LittleShort((short)in->lmsize[1]);
+	int lofs = LittleLong((int)in->lmoffset);
+	int max_lm_width, max_lm_height;
+	int ext0, ext1, i, j;
+	float len0, len1, inv0, inv1;
+
+	for (i = 0; i < 2; i++)
+	{
+		for (j = 0; j < 4; j++)
+		{
+			out->lmvecs[i][j] = LittleFloat(in->lmvecs[i][j]);
+			if (!isfinite(out->lmvecs[i][j]))
+			{
+				Con_Warning("%s: Non-finite decoupled lightmap transform.\n", modelname);
+				memset(out->lmvecs, 0, sizeof(out->lmvecs));
+				out->lmvecscale[0] = out->lmvecscale[1] = 0.0f;
+				out->extents[0] = out->extents[1] = 0;
+				*out_lofs = -1;
+				return;
+			}
+		}
+	}
+
+	len0 = VectorLength(out->lmvecs[0]);
+	len1 = VectorLength(out->lmvecs[1]);
+	inv0 = (len0 > 0.0f && isfinite(len0)) ? (1.0f / len0) : 0.0f;
+	inv1 = (len1 > 0.0f && isfinite(len1)) ? (1.0f / len1) : 0.0f;
+	out->lmvecscale[0] = isfinite(inv0) ? inv0 : 0.0f;	//luxels->qu
+	out->lmvecscale[1] = isfinite(inv1) ? inv1 : 0.0f;
+
+	// ericw-tools writes 0x0 lmsize (with lmoffset -1) for unlit/sky/special faces.
+	if (lmw == 0 || lmh == 0)
+	{
+		memset(out->lmvecs, 0, sizeof(out->lmvecs));
+		out->lmvecscale[0] = out->lmvecscale[1] = 0.0f;
+		out->extents[0] = 0;
+		out->extents[1] = 0;
+		*out_lofs = -1;
+		return;
+	}
+
+	ext0 = (int)lmw - 1;
+	ext1 = (int)lmh - 1;
+
+	// Validate before narrowing to short (msurface_t::extents) so values > 32767 cannot wrap negative.
+	Mod_LightmapMaxDims(&max_lm_width, &max_lm_height);
+	if (ext0 >= max_lm_width || ext1 >= max_lm_height || ext0 > SHRT_MAX || ext1 > SHRT_MAX)
+	{
+		Con_Warning("%s: Bad surface extents (%i*%i, max %i*%u).\n", modelname, ext0, ext1, max_lm_width, (unsigned int)max_lm_height);
+		out->extents[0] = out->extents[1] = 1;
+		lofs = -1;
+	}
+	else
+	{
+		out->extents[0] = (short)ext0;
+		out->extents[1] = (short)ext1;
+	}
+	*out_lofs = lofs;
+}
+
+static byte *Mod_SurfaceLightSamples (byte *lightdata, size_t lightdatasamples, int lofs, int facestyles, int ext0, int ext1, qboolean hdr)
+{
+	size_t w, h, pixels, samples_needed;
+
+	if (lofs < 0 || !lightdata || facestyles < 0 || ext0 < 0 || ext1 < 0)
+		return NULL;
+	if ((size_t)lofs > lightdatasamples)
+		return NULL;
+	w = (size_t)ext0 + 1u;
+	h = (size_t)ext1 + 1u;
+	if (w > SIZE_MAX / h)
+		return NULL;
+	pixels = w * h;
+	if (facestyles && pixels > SIZE_MAX / (size_t)facestyles)
+		return NULL;
+	samples_needed = (size_t)facestyles * pixels;
+	if (samples_needed > lightdatasamples - (size_t)lofs)
+		return NULL;
+	return lightdata + ((size_t)lofs * (hdr ? 4u : 3u));
+}
+
 /*
 ================
 CalcSurfaceExtents
@@ -3286,6 +3403,7 @@ static void CalcSurfaceExtents (msurface_t *s, int lmshift)
 	mtexinfo_t	*tex;
 	int		bmins[2], bmaxs[2];
 	int lmscale;
+	int max_lm_width, max_lm_height;
 
 	mins[0] = mins[1] = FLT_MAX;
 	maxs[0] = maxs[1] = -FLT_MAX;
@@ -3329,30 +3447,72 @@ static void CalcSurfaceExtents (msurface_t *s, int lmshift)
 		}
 	}
 
-	lmscale = 1<<lmshift;
+	lmshift = Mod_ClampLMShift(lmshift, 4);
+	lmscale = 1 << lmshift;
 
-	const int max_lm_width = (gl_hardware_maxsize > 0) ? q_min(gl_hardware_maxsize, LMBLOCK_DEFAULT_WIDTH) : 0;
-	const int max_lm_height = (gl_hardware_maxsize > 0) ? q_min(gl_hardware_maxsize, LMBLOCK_DEFAULT_HEIGHT) : 0;
+	Mod_LightmapMaxDims(&max_lm_width, &max_lm_height);
 
 	for (i=0 ; i<2 ; i++)
 	{
-		bmins[i] = floor(mins[i]/lmscale);
-		bmaxs[i] = ceil(maxs[i]/lmscale);
+		double fmin, fmax;
+		float len;
+		if (s->numedges <= 0 || !isfinite(mins[i]) || !isfinite(maxs[i]) || mins[i] > maxs[i])
+		{
+			bmins[i] = 0;
+			bmaxs[i] = 1;
+		}
+		else
+		{
+			fmin = floor((double)mins[i] / (double)lmscale);
+			fmax = ceil((double)maxs[i] / (double)lmscale);
+			if (!isfinite(fmin) || !isfinite(fmax) ||
+				fmin < (double)INT_MIN || fmin > (double)INT_MAX ||
+				fmax < (double)INT_MIN || fmax > (double)INT_MAX)
+			{
+				bmins[i] = 0;
+				bmaxs[i] = 1;
+			}
+			else
+			{
+				bmins[i] = (int)fmin;
+				bmaxs[i] = (int)fmax;
+			}
+		}
 
 		s->lmvecs[i][0] = s->texinfo->vecs[i][0] / lmscale;
 		s->lmvecs[i][1] = s->texinfo->vecs[i][1] / lmscale;
 		s->lmvecs[i][2] = s->texinfo->vecs[i][2] / lmscale;
 		s->lmvecs[i][3] = s->texinfo->vecs[i][3] / lmscale - bmins[i];
+		if (!isfinite(s->lmvecs[i][0]) || !isfinite(s->lmvecs[i][1]) ||
+			!isfinite(s->lmvecs[i][2]) || !isfinite(s->lmvecs[i][3]))
+		{
+			s->lmvecs[i][0] = s->lmvecs[i][1] = s->lmvecs[i][2] = s->lmvecs[i][3] = 0.0f;
+			s->lmvecscale[i] = 0.0f;
+			s->extents[i] = 0;
+			continue;
+		}
 		if (mod_lightscale_broken.value)
 			s->lmvecscale[i] = 16;	//luxels->qu... except buggy so dlights have the wrong spread on large surfaces (blame shib7)
 		else
-			s->lmvecscale[i] = 1.0f/VectorLength(s->lmvecs[i]);	//luxels->qu
-		s->extents[i] = bmaxs[i] - bmins[i];
-
-		if ( !(tex->flags & TEX_SPECIAL) && s->extents[i] >= (i?max_lm_height:max_lm_width)) //johnfitz -- was 512 in glquake, 256 in winquake
 		{
-			s->extents[i] = 1;
-//			Sys_Error ("Bad surface extents");
+			float inv;
+			len = VectorLength(s->lmvecs[i]);
+			inv = (len > 0.0f && isfinite(len)) ? (1.0f / len) : 0.0f;
+			s->lmvecscale[i] = isfinite(inv) ? inv : 0.0f;	//luxels->qu
+		}
+		{
+			int64_t ext = (int64_t)bmaxs[i] - (int64_t)bmins[i];
+			int max_dim = i ? max_lm_height : max_lm_width;
+			if (!(tex->flags & TEX_SPECIAL))
+			{
+				if (ext < 0 || ext >= max_dim || ext > SHRT_MAX)
+					ext = 1;
+			}
+			else if (ext < 0)
+				ext = 1;
+			else if (ext > SHRT_MAX)
+				ext = SHRT_MAX;
+			s->extents[i] = (short)ext;
 		}
 	}
 }
@@ -3513,8 +3673,9 @@ static void Mod_LoadFaces (lump_t *l, qboolean bsp2)
 
 	unsigned char *lmshift = NULL, defaultshift = 4;
 	unsigned int *lmoffset = NULL;
-	unsigned char *lmstyle8 = NULL, stylesperface = 4;
+	unsigned char *lmstyle8 = NULL;
 	unsigned short *lmstyle16 = NULL;
+	size_t stylesperface = 4;
 	int lumpsize;
 	char scalebuf[16];
 	int facestyles;
@@ -3546,7 +3707,8 @@ static void Mod_LoadFaces (lump_t *l, qboolean bsp2)
 	if (!mod_ignorelmscale.value && count > 0)
 	{
 		decoupledlm = Q1BSPX_FindLump("DECOUPLED_LM", &lumpsize); //RGB packed data
-		if (decoupledlm && lumpsize == count*sizeof(*decoupledlm))
+		if (decoupledlm && lumpsize > 0 && (size_t)count <= SIZE_MAX / sizeof(*decoupledlm) &&
+			(size_t)lumpsize == (size_t)count * sizeof(*decoupledlm))
 		{	//basically stomps over the lmshift+lmoffset stuff above. lmstyle/lmstyle16+lit/hdr+lux info is still needed
 			lmshift = NULL;
 			lmoffset = NULL;
@@ -3556,37 +3718,42 @@ static void Mod_LoadFaces (lump_t *l, qboolean bsp2)
 			decoupledlm = NULL;
 
 			lmshift = Q1BSPX_FindLump("LMSHIFT", &lumpsize);
-			if (lumpsize != sizeof(*lmshift)*count)
+			if (lumpsize <= 0 || (size_t)lumpsize != sizeof(*lmshift) * (size_t)count)
 				lmshift = NULL;
 			lmoffset = Q1BSPX_FindLump("LMOFFSET", &lumpsize);
-			if (lumpsize != sizeof(*lmoffset)*count)
+			if (lumpsize <= 0 || (size_t)count > SIZE_MAX / sizeof(*lmoffset) ||
+				(size_t)lumpsize != sizeof(*lmoffset) * (size_t)count)
 				lmoffset = NULL;
 
 			if (Mod_ParseWorldspawnKey(loadmodel, "lightmap_scale", scalebuf, sizeof(scalebuf)))
 			{
 				char *e;
-				i = strtol(scalebuf, &e, 10);
-				if (i < 0 || *e)
+				long val = strtol(scalebuf, &e, 10);
+				if (val < 0 || *e)
 					Con_Warning("Incorrect value for lightmap_scale field - %s - should be texels-per-luxel (and power-of-two), use 16 (or omit) to match vanilla quake.\n", scalebuf);
-				else if (i == 0)
+				else if (val == 0)
 					;	//silently use default when its explicitly set to 0 or empty. a bogus value but oh well.
 				else
 				{
-					for(defaultshift = 0; i > 1; defaultshift++)
-						i >>= 1;
+					for (defaultshift = 0; val > 1 && defaultshift < 16; defaultshift++)
+						val >>= 1;
 				}
 			}
 		}
 		lmstyle16 = Q1BSPX_FindLump("LMSTYLE16", &lumpsize);
-		stylesperface = lumpsize/(sizeof(*lmstyle16)*count);
-		if (lumpsize != sizeof(*lmstyle16)*stylesperface*count)
+		stylesperface = Mod_BSPXStylesPerFace(lumpsize, sizeof(*lmstyle16), count);
+		if (!lmstyle16 || !stylesperface)
 			lmstyle16 = NULL;
+		else if (stylesperface > MAXLIGHTMAPS)
+			Con_Warning("%s: LMSTYLE16 lump provides %u styles, only the first %i will be used.\n", loadmodel->name, (unsigned int)stylesperface, MAXLIGHTMAPS);
 		if (!lmstyle16)
 		{
 			lmstyle8 = Q1BSPX_FindLump("LMSTYLE", &lumpsize);
-			stylesperface = lumpsize/(sizeof(*lmstyle8)*count);
-			if (lumpsize != sizeof(*lmstyle8)*stylesperface*count)
+			stylesperface = Mod_BSPXStylesPerFace(lumpsize, sizeof(*lmstyle8), count);
+			if (!lmstyle8 || !stylesperface)
 				lmstyle8 = NULL;
+			else if (stylesperface > MAXLIGHTMAPS)
+				Con_Warning("%s: LMSTYLE lump provides %u styles, only the first %i will be used.\n", loadmodel->name, (unsigned int)stylesperface, MAXLIGHTMAPS);
 		}
 	}
 
@@ -3640,19 +3807,25 @@ static void Mod_LoadFaces (lump_t *l, qboolean bsp2)
 		shift = defaultshift;
 		//bspx overrides (for lmscale)
 		if (lmshift)
-			shift = lmshift[surfnum];
+			shift = Mod_ClampLMShift(lmshift[surfnum], defaultshift);
 		if (lmoffset)
 			lofs = LittleLong(lmoffset[surfnum]);
 		if (lmstyle16)
-			for (i=0 ; i<stylesperface ; i++)
-				out->styles[i] = lmstyle16[surfnum*stylesperface+i];
+		{
+			int used = (stylesperface < MAXLIGHTMAPS) ? (int)stylesperface : MAXLIGHTMAPS;
+			for (i=0 ; i<used ; i++)
+				out->styles[i] = Mod_DecodeLMStyle16(lmstyle16[(size_t)surfnum * stylesperface + (size_t)i]);
+		}
 		else if (lmstyle8)
-			for (i=0 ; i<stylesperface ; i++)
+		{
+			int used = (stylesperface < MAXLIGHTMAPS) ? (int)stylesperface : MAXLIGHTMAPS;
+			for (i=0 ; i<used ; i++)
 			{
-				out->styles[i] = lmstyle8[surfnum*stylesperface+i];
+				out->styles[i] = lmstyle8[(size_t)surfnum * stylesperface + (size_t)i];
 				if (out->styles[i] == INVALID_LIGHTSTYLE_OLD)
 					out->styles[i] = INVALID_LIGHTSTYLE;
 			}
+		}
 		for ( ; i<MAXLIGHTMAPS ; i++)
 			out->styles[i] = INVALID_LIGHTSTYLE;
 
@@ -3666,31 +3839,8 @@ static void Mod_LoadFaces (lump_t *l, qboolean bsp2)
 
 		if (decoupledlm)
 		{
-			lofs = LittleLong(decoupledlm->lmoffset);
-			out->extents[0] = (unsigned short)LittleShort(decoupledlm->lmsize[0]) - 1;
-			out->extents[1] = (unsigned short)LittleShort(decoupledlm->lmsize[1]) - 1;
-			out->lmvecs[0][0] = LittleFloat(decoupledlm->lmvecs[0][0]);
-			out->lmvecs[0][1] = LittleFloat(decoupledlm->lmvecs[0][1]);
-			out->lmvecs[0][2] = LittleFloat(decoupledlm->lmvecs[0][2]);
-			out->lmvecs[0][3] = LittleFloat(decoupledlm->lmvecs[0][3]);
-			out->lmvecs[1][0] = LittleFloat(decoupledlm->lmvecs[1][0]);
-			out->lmvecs[1][1] = LittleFloat(decoupledlm->lmvecs[1][1]);
-			out->lmvecs[1][2] = LittleFloat(decoupledlm->lmvecs[1][2]);
-			out->lmvecs[1][3] = LittleFloat(decoupledlm->lmvecs[1][3]);
-			out->lmvecscale[0] = 1.0f/VectorLength(out->lmvecs[0]);	//luxels->qu
-			out->lmvecscale[1] = 1.0f/VectorLength(out->lmvecs[1]);
+			Mod_ApplyDecoupledLM(out, decoupledlm, loadmodel->name, &lofs);
 			decoupledlm++;
-
-			//make sure we don't segfault even if the texture coords get crappified.
-			{
-				const int max_lm_width = (gl_hardware_maxsize > 0) ? q_min(gl_hardware_maxsize, LMBLOCK_DEFAULT_WIDTH) : 0;
-				const int max_lm_height = (gl_hardware_maxsize > 0) ? q_min(gl_hardware_maxsize, LMBLOCK_DEFAULT_HEIGHT) : 0;
-				if (out->extents[0] >= max_lm_width || out->extents[1] >= max_lm_height)
-				{
-					Con_Warning("%s: Bad surface extents (%i*%i, max %i*%u).\n", scalebuf, out->extents[0], out->extents[1], max_lm_width, max_lm_height);
-					out->extents[0] = out->extents[1] = 1;
-				}
-			}
 		}
 		else
 			CalcSurfaceExtents (out, shift);
@@ -3711,14 +3861,8 @@ static void Mod_LoadFaces (lump_t *l, qboolean bsp2)
 		for (facestyles = 0 ; facestyles<MAXLIGHTMAPS && out->styles[facestyles] != INVALID_LIGHTSTYLE ; facestyles++)
 			;	//count the styles so we can bound-check properly.
 		out->lightofs = lofs;
-		if (lofs < 0 || !loadmodel->lightdata)
-			out->samples = NULL;
-		else if (lofs+facestyles*((out->extents[0])+1)*((out->extents[1])+1) > loadmodel->lightdatasamples)
-			out->samples = NULL; //corrupt...
-		else if (loadmodel->flags & MOD_HDRLIGHTING)
-			out->samples = loadmodel->lightdata + (lofs * 4); //spike -- hdr lighting data is 4-aligned
-		else
-			out->samples = loadmodel->lightdata + (lofs * 3); //johnfitz -- lit support via lordhavoc (was "+ i")
+		out->samples = Mod_SurfaceLightSamples(loadmodel->lightdata, loadmodel->lightdatasamples, lofs,
+			facestyles, out->extents[0], out->extents[1], (loadmodel->flags & MOD_HDRLIGHTING) != 0);
 
 		//johnfitz -- this section rewritten
 		if (!q_strncasecmp(out->texinfo->texture->name,"sky",3)) // sky surface //also note -- was Q_strncmp, changed to match qbsp
@@ -7805,16 +7949,11 @@ static qboolean Mod_RefreshLighting (qmodel_t *mod)
 	for (i = 0; i < mod->numsurfaces; i++)
 	{
 		msurface_t *surf = &mod->surfaces[i];
-		size_t count;
 		int styles;
 		for (styles = 0; styles < MAXLIGHTMAPS && surf->styles[styles] != INVALID_LIGHTSTYLE; styles++)
 			;
-		count = (size_t)styles * (surf->extents[0] + 1) * (surf->extents[1] + 1);
-		if (surf->lightofs < 0 || !pixels || (size_t)surf->lightofs > mod->lightdatasamples ||
-			count > mod->lightdatasamples - (size_t)surf->lightofs)
-			surf->samples = NULL;
-		else
-			surf->samples = pixels + (size_t)surf->lightofs * ((mod->flags & MOD_HDRLIGHTING) ? 4 : 3);
+		surf->samples = Mod_SurfaceLightSamples(pixels, mod->lightdatasamples, surf->lightofs,
+			styles, surf->extents[0], surf->extents[1], (mod->flags & MOD_HDRLIGHTING) != 0);
 		if (surf->flags & SURF_NOTEXTURE)
 		{
 			if (surf->samples)
