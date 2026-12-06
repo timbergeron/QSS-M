@@ -48,6 +48,10 @@ static qboolean History_SaveHistoryEnabled (void);
 
 // Enable SDL text input for legacy menus without a focused-text callback.
 static cvar_t in_menutextinput = {"in_menutextinput", "0", CVAR_ARCHIVE};
+static cvar_t cl_crmod_vote_keys = {"cl_crmod_vote_keys", "1", CVAR_ARCHIVE};
+static qboolean impulse_keydown[MAX_KEYS];
+static qboolean impulsemenu_keydown[MAX_KEYS];
+static int impulsemenu_held;
 
 keydest_t	key_dest;
 
@@ -2640,6 +2644,40 @@ static void Key_GamepadAltModifierUp (void)
 	key_gamepad_altmodifier_pressed = false;
 }
 
+static void Key_SetImpulseMenuModifier(int key, qboolean down)
+{
+	if (impulsemenu_keydown[key] == down)
+		return;
+	impulsemenu_keydown[key] = down;
+	impulsemenu_held += down ? 1 : -1;
+}
+
+static void Key_ResetImpulseMenuModifier(void)
+{
+	memset(impulsemenu_keydown, 0, sizeof(impulsemenu_keydown));
+	impulsemenu_held = 0;
+}
+
+static qboolean Key_ImpulseMenuCanStart(void)
+{
+	return windowhasfocus && key_dest == key_game && !con_forcedup &&
+		cls.state == ca_connected && cls.signon == SIGNONS && !cls.demoplayback;
+}
+
+static void Key_ImpulseMenuModifier_f(void)
+{
+	if (Cmd_IsUntrusted())
+		return;
+	if (Cmd_Argv(0)[0] == '-')
+	{
+		if (Cmd_Argc() == 1)
+			Key_ResetImpulseMenuModifier();
+		return;
+	}
+	if (Key_ImpulseMenuCanStart())
+		Con_Printf("To use the impulse menu modifier, bind a key directly to +impulsemenu.\n");
+}
+
 
 /*
 ===================
@@ -3206,6 +3244,7 @@ void Key_Init (void)
 	History_Init ();
 	Cvar_RegisterVariable (&cl_chat_autocomplete); // woods #chatcomplete
 	Cvar_RegisterVariable (&in_menutextinput);
+	Cvar_RegisterVariable (&cl_crmod_vote_keys);
 
 	key_blinktime = realtime; //johnfitz
 
@@ -3282,6 +3321,8 @@ void Key_Init (void)
 	Cmd_AddCommand ("in_unbind",Key_Unbind_f);	//spike -- purely for dp compat.
 	Cmd_AddCommand ("+altmodifier", Key_GamepadAltModifierDown);
 	Cmd_AddCommand ("-altmodifier", Key_GamepadAltModifierUp);
+	Cmd_AddCommand ("+impulsemenu", Key_ImpulseMenuModifier_f);
+	Cmd_AddCommand ("-impulsemenu", Key_ImpulseMenuModifier_f);
 }
 
 static struct {
@@ -3560,6 +3601,52 @@ static int Key_MenuChar (int key, int keycode)
 	return keycode;
 }
 
+static int Key_ImpulseMenuDigit(int key)
+{
+	static const int keypad[] = {K_KP_INS, K_KP_END, K_KP_DOWNARROW, K_KP_PGDN,
+		K_KP_LEFTARROW, K_KP_5, K_KP_RIGHTARROW, K_KP_HOME, K_KP_UPARROW, K_KP_PGUP};
+
+	if (key >= '0' && key <= '9')
+		return key - '0';
+#if !defined(PLATFORM_OSX) && !defined(PLATFORM_MAC)
+	if (!(SDL_GetModState() & SDL_KMOD_NUM))
+		return -1;
+#endif
+	for (int i = 0; i < countof(keypad); ++i)
+		if (key == keypad[i])
+			return i;
+	return -1;
+}
+
+static int Key_MenuImpulse(int key)
+{
+	char intermission[8], mod[64], modname[64];
+	int digit;
+
+	if (!Key_ImpulseMenuCanStart())
+		return 0;
+	if (!impulsemenu_held && (!cl_crmod_vote_keys.value || !cl.crmod_vote_slots ||
+		realtime >= cl.crmod_vote_until || Key_IsShortcutModifierDown() || keydown[K_ALT] || keydown[K_SHIFT]))
+		return 0;
+	digit = Key_ImpulseMenuDigit(key);
+	if (digit < 0)
+		return 0;
+	if (impulsemenu_held)
+		return digit ? digit : 10;
+	if (!digit || !(cl.crmod_vote_slots & (1u << (digit - 1))))
+		return 0;
+
+	Info_GetKey(cl.serverinfo, "intermission", intermission, sizeof(intermission));
+	if (q_strcasecmp(intermission, "on"))
+		return 0;
+	Info_GetKey(cl.serverinfo, "mod", mod, sizeof(mod));
+	Info_GetKey(cl.serverinfo, "modname", modname, sizeof(modname));
+	if (cl.modtype == 3 || q_strcasestr(mod, "crmod") || q_strcasestr(modname, "crmod") ||
+		q_strcasestr(COM_SkipPath(cl.server_gamedir), "crmod"))
+		return digit;
+	return 0;
+}
+
 /*
 ===================
 Key_Event
@@ -3589,6 +3676,9 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 	qboolean	kb_untrusted = false;	// woods #remotecmd
 	char	cmd[1024];
 	qboolean wasdown;  // woods #printscreen
+	qboolean impulse_release = false;
+	qboolean impulse_modifier = false;
+	int menu_impulse;
 
 	if (key < 0 || key >= MAX_KEYS)
 		return;
@@ -3866,6 +3956,12 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 
 	wasdown = keydown[key]; // woods #printscreen
 	keydown[key] = down;
+	if (!down)
+	{
+		impulse_release = impulse_keydown[key];
+		impulse_keydown[key] = false;
+		Key_SetImpulseMenuModifier(key, false);
+	}
 
 	if (key_inputgrab.active)
 	{
@@ -3954,9 +4050,15 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 		return;
 	}
 
+	if (down && Key_ImpulseMenuCanStart())
+	{
+		kb = Key_GetEffectiveBindingOrigin(key, &kb_untrusted);
+		impulse_modifier = kb && !kb_untrusted && !q_strcasecmp(kb, "+impulsemenu");
+	}
 	// The native scoreboard owns navigation only while its most recent draw
 	// established a scrollable viewport. The handler also pairs key releases.
-	if (Sbar_HandleScoreboardKey(key, down))
+	menu_impulse = down ? Key_MenuImpulse(key) : 0;
+	if (!impulse_modifier && !menu_impulse && Sbar_HandleScoreboardKey(key, down))
 		return;
 
 	// Startup demo reels keep the classic behavior where most keys open the menu,
@@ -4067,6 +4169,24 @@ void Key_EventWithKeycode (int key, qboolean down, int keycode)
 	//Spike -- give csqc a chance to handle (and swallow) key events.
 	if ((key_dest == key_game || !down) && CSQC_HandleKeyEvent(down, key, 0))
 		return;
+
+	if (impulse_release)
+		return;
+	if ((impulse_modifier || menu_impulse) && Key_ImpulseMenuCanStart())
+	{
+		impulse_keydown[key] = true;
+		if (impulse_modifier)
+		{
+			// Apply the modifier before the next key event in this frame.
+			Key_SetImpulseMenuModifier(key, true);
+		}
+		else
+		{
+			q_snprintf(cmd, sizeof(cmd), "impulse %d\n", menu_impulse);
+			Cbuf_AddText(cmd);
+		}
+		return;
+	}
 
 // key up events only generate commands if the game key binding is
 // a button command (leading + sign).  These will occur even in console mode,
@@ -4257,6 +4377,8 @@ void Key_ClearStates (void)
 	}
 
 	memset(key_gamepad_alttranslated, 0, sizeof(key_gamepad_alttranslated));
+	memset(impulse_keydown, 0, sizeof(impulse_keydown));
+	Key_ResetImpulseMenuModifier();
 }
 
 /*

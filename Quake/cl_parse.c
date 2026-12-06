@@ -4882,10 +4882,38 @@ static qboolean CL_QCFunctionReturnsValue(qcvm_t *vm, func_t fnum)
 	return false;
 }
 
+static unsigned int CL_CRModVoteSlots(const char *msg)
+{
+	const char *line, *title;
+	unsigned int slots = 0;
+
+	msg += strspn(msg, " \t\r\n");
+	line = strchr(msg, '\n');
+	title = strstr(msg, "Vote for the Next Map");
+	if (!line || !title || title >= line)
+		return 0;
+
+	for (int digit = 1; line && digit <= 9; ++digit)
+	{
+		const char *row = line + 1;
+		unsigned char label;
+		row += strspn(row, " \t\r\n\xa0");
+		label = (unsigned char)*row;
+		// CRMod uses gold digits and converts the selected row to red ASCII.
+		if (label != 18 + digit && label != '0' + 128 + digit)
+			break;
+		if ((row[1] & 0x7f) != ' ' && row[1] != '\t')
+			break;
+		slots |= 1u << (digit - 1);
+		line = strchr(row, '\n');
+	}
+	return slots;
+}
+
 static void CL_ParseCenterPrint(const char *msg)
 {
 	char *tmp;
-	qboolean consumed;
+	qboolean consumed = false;
 	if (cl.qcvm.extfuncs.CSQC_Parse_CenterPrint)
 	{	//let the csqc do it.
 		PR_SwitchQCVM(&cl.qcvm);
@@ -4902,10 +4930,11 @@ static void CL_ParseCenterPrint(const char *msg)
 		consumed = G_FLOAT(OFS_RETURN) ||
 			!CL_QCFunctionReturnsValue(qcvm, qcvm->extfuncs.CSQC_Parse_CenterPrint);
 		PR_SwitchQCVM(NULL);
-		if (!consumed)
-			SCR_CenterPrint(msg);
 	}
-	else
+	cl.crmod_vote_slots = consumed ? 0 : CL_CRModVoteSlots(msg);
+	if (cl.crmod_vote_slots)
+		cl.crmod_vote_until = realtime + 2.5; // CRMod refreshes the ballot every second.
+	if (!consumed)
 		SCR_CenterPrint(msg);
 }
 

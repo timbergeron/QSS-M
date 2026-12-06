@@ -482,6 +482,8 @@ typedef struct
 	vec3_t		listener_axis[3];
 
 	char serverinfo[8192];	// \key\value infostring data.
+	unsigned int crmod_vote_slots;
+	double crmod_vote_until;
 
 	teamscore_t*	teamscores;			// [13] - JPG for teamscores in status bar // woods #pqteam                  
 	qboolean		teamgame;			// JPG = true for match, false for individual // woods #pqteam

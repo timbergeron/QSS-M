@@ -6862,6 +6862,7 @@ void IN_SendKeyEvents (void)
 #endif
 				//S_BlockSound();
 				windowhasfocus=false;
+				Key_ClearStates ();
 				VID_Gamma_FocusLost();
 				if (CL_DemoScrubActive())
 					CL_DemoScrub_Cancel();
