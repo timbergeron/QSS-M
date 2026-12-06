@@ -441,6 +441,7 @@ typedef enum {
 	LP_VIEWMODEL,
 	LP_POWERUPSHELLS,
 	LP_ITEMBOB,
+	LP_SIMPLEITEMS,
 	LP_PONG,
 	LP_HINTS,
 	LP_DEMOBAR,
@@ -24264,7 +24265,7 @@ static const char * const menusearch_playerxray_labels[] = {
 static const char * const menusearch_extras_labels[] = {
 	"System Throttle", "Protocol Exts", "Download Policy", "Connection Retries",
 	"QC Extensions", "Prediction", "Auto Demo", "Port Ping Probe", "Spawn Trainer",
-	"Q3 Item Bobbing", "Reset Config", "Quake Pong", "Paused Hints", "Live Preview", "Menu Tooltips",
+	"Q3 Item Bobbing", "Simple Items", "Reset Config", "Quake Pong", "Paused Hints", "Live Preview", "Menu Tooltips",
 	"Discord", "Model Viewer", "Saving", "Keyboard Shortcuts", "Version Info"
 };
 static const char * const menusearch_discord_labels[] = {
@@ -26988,7 +26989,7 @@ Misc Menu
 */
 
 extern cvar_t pr_checkextension, r_replacemodels, gl_load24bit, cl_nopext, r_lerpmodels, r_lerpmove,
-sys_throttle, r_particles, sv_nqplayerphysics, cl_nopred, cl_autodemo, cl_smartspawn, cl_bobbing, cl_onload,
+sys_throttle, r_particles, sv_nqplayerphysics, cl_nopred, cl_autodemo, cl_smartspawn, cl_bobbing, gl_simpleitems, cl_onload,
 scr_hints, cl_portpingprobe_enable, sv_autoload, sv_autosave, sv_autosave_interval, allow_download,
 net_connectattempts;
 
@@ -27004,6 +27005,7 @@ static enum extras_e
 	EXTRAS_PORTPINGPROBE,
 	EXTRAS_SPAWNTRAINER,
 	EXTRAS_ITEMBOB,
+	EXTRAS_SIMPLEITEMS, // woods #simpleitems
 	EXTRAS_RESETCONFIG,
 	EXTRAS_PONG,
 	EXTRAS_HINTS,
@@ -27060,6 +27062,8 @@ static const char* M_Extras_GetItemText(int index) // Add this helper function
 		return "Spawn Trainer";
 	case EXTRAS_ITEMBOB:
 		return "Q3 Item Bobbing";
+	case EXTRAS_SIMPLEITEMS:
+		return "Simple Items";
 	case EXTRAS_RESETCONFIG:
 		return "Reset Config";
 	case EXTRAS_PONG:
@@ -27099,6 +27103,7 @@ static cvar_t *M_Extras_GetItemCvar(int index)
 	case EXTRAS_PORTPINGPROBE:	return &cl_portpingprobe_enable;
 	case EXTRAS_SPAWNTRAINER:	return &cl_smartspawn;
 	case EXTRAS_ITEMBOB:		return &cl_bobbing;
+	case EXTRAS_SIMPLEITEMS:	return &gl_simpleitems;
 	case EXTRAS_PONG:			return &cl_pong;
 	case EXTRAS_HINTS:			return &scr_hints;
 	case EXTRAS_LIVEPREVIEW:	return &ui_live_preview;
@@ -27157,6 +27162,8 @@ static int M_Extras_LivePreviewId(void)
 	{
 	case EXTRAS_ITEMBOB:
 		return CL_ViewingQ3ItemBobbingItem () ? LP_ITEMBOB : LP_NONE;
+	case EXTRAS_SIMPLEITEMS:
+		return R_ViewingSimpleItem () ? LP_SIMPLEITEMS : LP_NONE;
 	case EXTRAS_PONG:
 		return cls.demoplayback ? LP_NONE : LP_PONG;
 	case EXTRAS_HINTS:
@@ -27255,6 +27262,10 @@ static void M_Extras_AdjustSliders (int dir)
 	case EXTRAS_ITEMBOB:
 		M_LivePreview_WantAndKick (M_Extras_LivePreviewId (), M_Extras_RowY (extras_cursor));
 		Cvar_SetValue("cl_bobbing", !cl_bobbing.value);
+		break;
+	case EXTRAS_SIMPLEITEMS:
+		M_LivePreview_WantAndKick (M_Extras_LivePreviewId (), M_Extras_RowY (extras_cursor));
+		Cvar_SetValueQuick(&gl_simpleitems, !gl_simpleitems.value);
 		break;
 	case EXTRAS_RESETCONFIG:
 		if (!SCR_ModalMessage("Are you sure you want to\nreset your configuration?\n (^mn^m/^my^m)\n", 0.0f))
@@ -27441,6 +27452,11 @@ void M_Extras_Draw(void)
 		case EXTRAS_ITEMBOB:
 			text = "   Q3 Item Bobbing";
 			value = cl_bobbing.value ? "on" : "off";
+			break;
+
+		case EXTRAS_SIMPLEITEMS:
+			text = "      Simple Items";
+			value = gl_simpleitems.value ? "on" : "off";
 			break;
 
 		case EXTRAS_RESETCONFIG:
@@ -51747,6 +51763,7 @@ static const char *MenuSearch_ExtrasKeywords(int index)
 	case EXTRAS_PORTPINGPROBE: return "server query ping latency browser network";
 	case EXTRAS_SPAWNTRAINER: return "practice training spawn timing jump";
 	case EXTRAS_ITEMBOB: return "pickup animation items quake3 q3 floating";
+	case EXTRAS_SIMPLEITEMS: return "pickup icons flat 2d sprites armor weapons health ammo ezquake nquake";
 	case EXTRAS_RESETCONFIG: return "restore defaults factory reset configuration settings";
 	case EXTRAS_PONG: return "minigame easter egg arcade";
 	case EXTRAS_HINTS: return "help tips tutorial paused assistance";

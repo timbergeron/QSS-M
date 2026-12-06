@@ -2174,7 +2174,7 @@ static qboolean R_ShouldDrawEntity(entity_t *ent, qboolean alphapass)
 
 	// Determine if entity should be treated as translucent for sorting purposes -- woods #alphasort
 	// Original behavior: only alpha < 1 triggers alpha pass
-	is_translucent = (ENTALPHA_DECODE(ent->alpha) < 1);
+	is_translucent = (ENTALPHA_DECODE(ent->alpha) < 1) || R_SimpleItemTexture(ent); // woods #simpleitems
 
 	// Extended checks only when r_alphasort is enabled
 	if (r_alphasort.value && !is_translucent)
@@ -2264,7 +2264,15 @@ static void R_DrawEntityModel(entity_t *ent)
 		!(ent->model->type == mod_alias && (ent->eflags & EFLAGS_VIEWMODEL));
 	qboolean mirrored = (ent->csqc_renderflags & CSQC_RENDER_MIRRORED) != 0 &&
 		ent->model->type != mod_sprite;
+	gltexture_t *simpleitem = R_SimpleItemTexture(ent); // woods #simpleitems
 
+	if (simpleitem)
+	{
+		R_FlushSpriteBatch ();
+		R_FlushLiquidBrushes ();	// keep the translucent pass in order
+		R_DrawSimpleItem (ent, simpleitem);
+		return;
+	}
 	if (ent->model->type == mod_brush)
 	{
 		R_FlushSpriteBatch ();
@@ -2320,6 +2328,14 @@ Sprites use origin for simplicity.
 */
 static float R_CalculateEntityDistance(entity_t *ent)
 {
+	if (R_SimpleItemTexture(ent)) // woods #simpleitems
+	{
+		vec3_t center;
+
+		R_SimpleItemCenter(ent, center);
+		VectorSubtract(center, r_refdef.vieworg, center);
+		return DotProduct(center, vpn);
+	}
 	if (ent->model->type == mod_brush || ent->model->type == mod_alias)
 	{
 		// Use nearest point on AABB to view origin, projected onto view direction
@@ -2374,7 +2390,9 @@ static qboolean R_EntityAcrossWater (entity_t *ent)
 
 	if (!cl.worldmodel || !r_viewleaf)
 		return false;
-	if (ent->model->type == mod_sprite)
+	if (R_SimpleItemTexture (ent)) // woods #simpleitems
+		R_SimpleItemCenter (ent, center);
+	else if (ent->model->type == mod_sprite)
 		VectorCopy (ent->origin, center);
 	else
 	{
@@ -2384,6 +2402,20 @@ static qboolean R_EntityAcrossWater (entity_t *ent)
 	}
 	return R_ContentsIsLiquid (Mod_PointInLeaf (center, cl.worldmodel)->contents) !=
 		R_ContentsIsLiquid (r_viewleaf->contents);
+}
+
+/*
+=============
+R_SimpleItemBeforeWater -- woods #simpleitems
+
+For the unsorted passes: icons that must be drawn before water. Solid icons
+write depth, so they always can be. Faded ones don't, and water would paint over
+any that are on the camera's side of it.
+=============
+*/
+static qboolean R_SimpleItemBeforeWater (entity_t *ent)
+{
+	return ENTALPHA_DECODE(ent->alpha) == 1 || R_EntityAcrossWater (ent);
 }
 
 /*
@@ -2408,6 +2440,7 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 	int num_sorted = 0;
 	int num_brush = 0;
 	int num_alias = 0;
+	qboolean have_simpleitems = false;
 	int count = cl_numvisedicts;
 	entity_t *player = cl.viewentity > 0 && cl.viewentity < cl.num_entities ? &cl.entities[cl.viewentity] : NULL;
 	float playerpitch = player ? player->angles[0] : 0;
@@ -2480,6 +2513,19 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 		for (i = 0; i < cl_numvisedicts; i++)
 		{
 			currententity = cl_visedicts[i];
+
+			// Icons blend, so they wait for the opaque entities behind them, but
+			// still go before any water that must tint them. -- woods #simpleitems
+			if (R_SimpleItemTexture(currententity))
+			{
+				if (!alphapass)
+				{
+					have_simpleitems = true;
+					continue;
+				}
+				if (R_SimpleItemBeforeWater(currententity))
+					continue;
+			}
 
 			//johnfitz -- if alphapass is true, draw only alpha entites this time
 			//if alphapass is false, draw only nonalpha entities this time
@@ -2554,6 +2600,15 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 		}
 		if (!alphapass && num_alias > 0)
 			R_DrawAliasModelsInstanced(alias_ents, num_alias);
+		for (i = 0; have_simpleitems && i < cl_numvisedicts; i++) // woods #simpleitems
+		{
+			currententity = cl_visedicts[i];
+			if (!R_SimpleItemTexture(currententity) || !R_SimpleItemBeforeWater(currententity) ||
+				currententity->model->needload ||
+				R_HideExteriorEntity(currententity) || R_HideFirstPersonEntity(currententity))
+				continue;
+			R_DrawEntityModel(currententity);
+		}
 	}
 	else
 	{
@@ -3070,6 +3125,12 @@ void R_ShowTris (void)
 
 			if (currententity == &cl.entities[cl.viewentity]) // chasecam
 				currententity->angles[0] *= 0.3;
+
+			if (R_SimpleItemTexture (currententity)) // woods #simpleitems
+			{
+				R_DrawSimpleItem (currententity, R_SimpleItemTexture (currententity));
+				continue;
+			}
 
 			switch (currententity->model->type)
 			{
@@ -3677,6 +3738,8 @@ void R_DrawShadows (void)
 			R_HideFirstPersonEntity(currententity) || R_HideViewEntity(currententity))
 			continue;
 		if (!currententity->model) // woods
+			continue;
+		if (R_SimpleItemTexture(currententity)) // woods #simpleitems
 			continue;
 
 		switch (currententity->model->type) // woods #shadow

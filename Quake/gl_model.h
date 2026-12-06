@@ -661,6 +661,8 @@ typedef struct qmodel_s
 #define MOD_RFLAG_PLAYER			(1u << 5)
 #define MOD_RFLAG_LIQUIDONLY_TESTED	(1u << 6)
 #define MOD_RFLAG_LIQUIDONLY_OK		(1u << 7)
+#define MOD_RFLAG_SIMPLEITEM_TESTED	(1u << 8)
+#define MOD_RFLAG_SIMPLEITEM_SHIFT	24	// top byte: simple item table index + 1, see r_sprite.c
 
 typedef struct map_surface_areas_s
 {

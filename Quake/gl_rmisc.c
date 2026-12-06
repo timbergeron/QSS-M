@@ -270,6 +270,7 @@ void R_InvalidateOtherTextures (void)
 	shelltexture = NULL;
 	underwatertexture = NULL;
 	other_textures_initialized = false;
+	R_InvalidateSimpleItems (); // woods #simpleitems
 }
 
 void R_EnsureOtherTextures (void) // woods #powershell #caustics
@@ -278,6 +279,8 @@ void R_EnsureOtherTextures (void) // woods #powershell #caustics
 	enum srcformat fmt;
 	qboolean malloced;
 	byte* data;
+
+	R_EnsureSimpleItems (); // woods #simpleitems
 
 	if (other_textures_initialized)
 		return;
@@ -626,6 +629,7 @@ void R_Init (void)
 	Cvar_SetCallback (&r_drawflame, ClearParticles_f); // woods #drawflame
 	Cvar_RegisterVariable (&r_drawcandle);
 	Cvar_RegisterVariable (&r_alphasort); // woods #alphasort
+	R_InitSimpleItems (); // woods #simpleitems
 
 	Cvar_RegisterVariable (&gl_finish);
 	Cvar_RegisterVariable (&gl_clear);

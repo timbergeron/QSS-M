@@ -369,3 +369,348 @@ void R_DrawSpriteModel (entity_t *e)
 	if (!sprite_batch_active)
 		R_FlushSpriteBatch ();
 }
+
+/*
+==============================================================================
+
+SIMPLE ITEMS -- woods #simpleitems
+
+Draws pickups as flat icons instead of their 3D models. Icon names, size and
+placement follow ezQuake, so the simple_*.tga files that come with nQuake work
+unchanged. Pickups without an installed icon use the built-in ones (drawn in
+Misc/simpleitems), and keep their model if that is missing too.
+
+Icons have soft edges, so the entity code sends them through the translucent
+pass: the opaque pass draws sprites before doors and lifts, which would then
+paint over an icon standing in front of them.
+
+==============================================================================
+*/
+
+cvar_t	gl_simpleitems = {"gl_simpleitems", "0", CVAR_ARCHIVE};
+cvar_t	gl_simpleitems_size = {"gl_simpleitems_size", "16", CVAR_ARCHIVE};
+
+#define SIMPLEITEM_MAXSKINS 3
+
+// Only known pickups can be replaced: never players, projectiles or world brushes.
+static const struct
+{
+	const char	*model;
+	int			numskins;
+} simpleitems[] =
+{
+	{"maps/b_batt0.bsp", 1},
+	{"maps/b_batt1.bsp", 1},
+	{"maps/b_bh10.bsp", 1},
+	{"maps/b_bh25.bsp", 1},
+	{"maps/b_bh100.bsp", 1},
+	{"maps/b_nail0.bsp", 1},
+	{"maps/b_nail1.bsp", 1},
+	{"maps/b_rock0.bsp", 1},
+	{"maps/b_rock1.bsp", 1},
+	{"maps/b_shell0.bsp", 1},
+	{"maps/b_shell1.bsp", 1},
+	{"progs/armor.mdl", 3},
+	{"progs/backpack.mdl", 1},
+	{"progs/g_light.mdl", 1},
+	{"progs/g_nail.mdl", 1},
+	{"progs/g_nail2.mdl", 1},
+	{"progs/g_rock.mdl", 1},
+	{"progs/g_rock2.mdl", 1},
+	{"progs/g_shot.mdl", 1},
+	{"progs/invisibl.mdl", 1},
+	{"progs/invulner.mdl", 1},
+	{"progs/quaddama.mdl", 1},
+	{"progs/suit.mdl", 1},
+};
+
+static gltexture_t	*simpleitem_textures[Q_COUNTOF(simpleitems)][SIMPLEITEM_MAXSKINS];
+static qboolean		simpleitems_loaded;
+
+/*
+================
+R_SimpleItemIndex -- position in simpleitems[], or -1
+================
+*/
+static int R_SimpleItemIndex (qmodel_t *m)
+{
+	int want_gen = mod_generation + 1;
+
+	if (m->renderflags_modgen != want_gen)
+	{
+		m->renderflags_modgen = want_gen;
+		m->renderflags = 0;
+	}
+	if (!(m->renderflags & MOD_RFLAG_SIMPLEITEM_TESTED))
+	{
+		unsigned int i, item = 0;
+
+		for (i = 0; i < Q_COUNTOF(simpleitems); i++)
+			if (!strcmp (m->name, simpleitems[i].model))
+			{
+				item = i + 1;
+				break;
+			}
+		m->renderflags |= MOD_RFLAG_SIMPLEITEM_TESTED | (item << MOD_RFLAG_SIMPLEITEM_SHIFT);
+	}
+	return (int)(m->renderflags >> MOD_RFLAG_SIMPLEITEM_SHIFT) - 1;
+}
+
+/*
+================
+R_InvalidateSimpleItems -- the texture manager has already freed the icons
+================
+*/
+void R_InvalidateSimpleItems (void)
+{
+	memset (simpleitem_textures, 0, sizeof(simpleitem_textures));
+	simpleitems_loaded = false;
+}
+
+/*
+================
+R_EnsureSimpleItems -- loads the icons, once per game directory
+================
+*/
+void R_EnsureSimpleItems (void)
+{
+	char	base[MAX_QPATH], path[MAX_QPATH];
+	int		i, skin;
+
+	if (simpleitems_loaded || !gl_simpleitems.value)
+		return;
+	simpleitems_loaded = true;
+
+	for (i = 0; i < (int)Q_COUNTOF(simpleitems); i++)
+	{
+		const char *dir = !strncmp (simpleitems[i].model, "maps/", 5) ? "bmodels" : "models";
+
+		COM_StripExtension (COM_SkipPath (simpleitems[i].model), base, sizeof(base));
+		for (skin = 0; skin < simpleitems[i].numskins; skin++)
+		{
+			const unsigned flags = TEXPREF_ALLOWMISSING | TEXPREF_ALPHA | TEXPREF_MIPMAP | TEXPREF_CLAMP | TEXPREF_NOPICMIP;
+			gltexture_t *tex;
+
+			q_snprintf (path, sizeof(path), "textures/%s/simple_%s_%d", dir, base, skin);
+			tex = TexMgr_LoadImage (NULL, path, 0, 0, SRC_EXTERNAL, NULL, path, 0, flags);
+			if (!tex)
+			{
+				q_snprintf (path, sizeof(path), "textures/simple_%s_%d", base, skin);
+				tex = TexMgr_LoadImage (NULL, path, 0, 0, SRC_EXTERNAL, NULL, path, 0, flags);
+			}
+			if (!tex) // built-in icon from qssm.pak; a separate path, so installed ones always win
+			{
+				q_snprintf (path, sizeof(path), "textures/simpleitems/simple_%s_%d", base, skin);
+				tex = TexMgr_LoadImage (NULL, path, 0, 0, SRC_EXTERNAL, NULL, path, 0, flags);
+			}
+			simpleitem_textures[i][skin] = tex;
+		}
+	}
+}
+
+/*
+================
+R_SimpleItems_f -- toggling rescans, so newly installed icons are picked up
+================
+*/
+static void R_SimpleItems_f (cvar_t *var)
+{
+	int i, skin, count = 0;
+
+	for (i = 0; i < (int)Q_COUNTOF(simpleitems); i++)
+		for (skin = 0; skin < SIMPLEITEM_MAXSKINS; skin++)
+			if (simpleitem_textures[i][skin])
+				TexMgr_FreeTexture (simpleitem_textures[i][skin]);
+	R_InvalidateSimpleItems ();
+
+	if (!var->value || !cl.worldmodel)
+		return; // R_NewMap loads them
+	R_EnsureSimpleItems ();
+	for (i = 0; i < (int)Q_COUNTOF(simpleitems); i++)
+		for (skin = 0; skin < SIMPLEITEM_MAXSKINS; skin++)
+			count += simpleitem_textures[i][skin] != NULL;
+	if (!count)
+		Con_Printf ("no simple item icons found (textures/models/simple_*, textures/bmodels/simple_*)\n");
+}
+
+void R_InitSimpleItems (void)
+{
+	Cvar_RegisterVariable (&gl_simpleitems);
+	Cvar_SetCallback (&gl_simpleitems, R_SimpleItems_f);
+	Cvar_RegisterVariable (&gl_simpleitems_size);
+}
+
+/*
+================
+R_SimpleItemTexture
+
+The icon that replaces this entity's model, or NULL to draw the model. Every
+pass that draws or shadows entity models must agree on this.
+================
+*/
+gltexture_t *R_SimpleItemTexture (entity_t *e)
+{
+	int item, skin = 0;
+
+	if (!gl_simpleitems.value || !simpleitems_loaded || !r_refdef.drawworld)
+		return NULL;
+	if (!e->model || (e->model->type != mod_alias && e->model->type != mod_brush))
+		return NULL;
+	// held, attached or posed by a mod: not a pickup lying in the world
+	if (e == &cl.viewent || (e->eflags & EFLAGS_VIEWMODEL) || e->netstate.tagentity ||
+		(e->csqc_renderflags & (CSQC_RENDER_DEPTHHACK | CSQC_RENDER_AXIS)))
+		return NULL;
+	if ((item = R_SimpleItemIndex (e->model)) < 0)
+		return NULL;
+	if (e->model->type == mod_alias)
+	{
+		skin = e->skinnum;
+		if (skin < 0 || skin >= simpleitems[item].numskins)
+			return NULL; // a mod's own variant: don't show it as a different item
+	}
+	return simpleitem_textures[item][skin];
+}
+
+/*
+================
+R_SimpleItemCenter
+
+Middle of the icon, which is what sorting and water checks must use: the model
+it replaces can be elsewhere. Returns half the icon's width.
+================
+*/
+float R_SimpleItemCenter (entity_t *e, vec3_t org)
+{
+	float	scale = ENTSCALE_DECODE(e->netstate.scale);
+	float	size = CLAMP(1.0f, gl_simpleitems_size.value, 16.0f) * scale;
+
+	VectorCopy (e->origin, org);
+	if (e->model->type == mod_brush)
+	{
+		// item boxes have their origin at a corner, so use the middle of the box
+		vec3_t	angles, forward, side, vertical;
+
+		angles[PITCH] = angles[ROLL] = 0;
+		angles[YAW] = e->angles[YAW];
+		AngleVectors (angles, forward, side, vertical);
+		VectorMA (org, 0.5f * scale * (e->model->mins[0] + e->model->maxs[0]), forward, org);
+		VectorMA (org, -0.5f * scale * (e->model->mins[1] + e->model->maxs[1]), side, org);
+	}
+	org[2] += size; // stand on the floor
+	return size;
+}
+
+/*
+================
+R_ViewingSimpleItem -- is a pickup with an icon in view, whether or not icons are on
+================
+*/
+qboolean R_ViewingSimpleItem (void)
+{
+	int i;
+
+	if (cls.state != ca_connected || cls.signon != SIGNONS || !cl.worldmodel || !r_drawentities.value)
+		return false;
+	for (i = 0; i < cl_numvisedicts; i++)
+	{
+		entity_t *e = cl_visedicts[i];
+
+		if (e->model && !e->model->needload && e != &cl.viewent && !(e->eflags & EFLAGS_VIEWMODEL) &&
+			R_SimpleItemIndex (e->model) >= 0 && !R_CullModelForEntity (e))
+			return true;
+	}
+	return false;
+}
+
+static void R_EmitSimpleItem (vec3_t org, vec3_t up, vec3_t right, float size)
+{
+	static const float corners[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}; // up, right
+	vec3_t	point;
+	int		i;
+
+	glBegin (GL_QUADS);
+	for (i = 0; i < 4; i++)
+	{
+		VectorMA (org, corners[i][0] * size, up, point);
+		VectorMA (point, corners[i][1] * size, right, point);
+		glTexCoord2f (corners[i][1] * 0.5f + 0.5f, 0.5f - corners[i][0] * 0.5f);
+		glVertex3fv (point);
+	}
+	glEnd ();
+}
+
+/*
+================
+R_DrawSimpleItem
+================
+*/
+void R_DrawSimpleItem (entity_t *e, gltexture_t *tex)
+{
+	vec3_t	org, up, right, mins, maxs;
+	float	size = R_SimpleItemCenter (e, org);
+	float	alpha = ENTALPHA_DECODE(e->alpha);
+	int		i;
+
+	if (alpha <= 0.0f)
+		return;
+
+	for (i = 0; i < 3; i++)
+	{
+		mins[i] = org[i] - size * 1.5f; // covers the corners at any view angle
+		maxs[i] = org[i] + size * 1.5f;
+	}
+	if (R_CullBox (mins, maxs))
+		return;
+
+	// face the view plane, but ignore view roll
+	right[0] = vpn[1];
+	right[1] = -vpn[0];
+	right[2] = 0;
+	if (DotProduct (right, right) < 1e-6f)
+	{
+		VectorCopy (vright, right);
+		VectorCopy (vup, up);
+	}
+	else
+	{
+		VectorNormalize (right);
+		CrossProduct (right, vpn, up);
+		if (DotProduct (right, vright) < 0) // mirrored view
+			VectorScale (right, -1, right);
+	}
+
+	GL_DisableMultitexture ();
+	GL_Bind (tex);
+	glDisable (GL_CULL_FACE);
+	glEnable (GL_BLEND);
+	glBlendFunc (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	glEnable (GL_ALPHA_TEST);
+	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	glColor4f (e->netstate.colormod[0] / 32.0f, e->netstate.colormod[1] / 32.0f,
+		e->netstate.colormod[2] / 32.0f, alpha); // clamped to 1, as for sprites
+
+	if (alpha >= 1.0f)
+	{
+		// the solid part writes depth, so particles behind it stay behind it
+		glAlphaFunc (GL_GREATER, 0.9f);
+		R_EmitSimpleItem (org, up, right, size);
+		glDepthMask (GL_FALSE);
+		glAlphaFunc (GL_LEQUAL, 0.9f);
+		R_EmitSimpleItem (org, up, right, size);
+	}
+	else
+	{
+		glDepthMask (GL_FALSE);
+		glAlphaFunc (GL_GREATER, 0.0f);
+		R_EmitSimpleItem (org, up, right, size);
+	}
+
+	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	glDepthMask (GL_TRUE);
+	glDisable (GL_ALPHA_TEST);
+	glAlphaFunc (GL_GREATER, 0.666f);
+	glDisable (GL_BLEND);
+	if (gl_cull.value)
+		glEnable (GL_CULL_FACE);
+	glColor4f (1, 1, 1, 1);
+}

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+<g fill="#000" stroke="#000" stroke-width="9" stroke-linejoin="round" fill-rule="evenodd">
+<g transform="rotate(45 64 64)">
+<path d="M54 2H74V13H54Z"/>
+<path d="M44 20H84L97 33V42H31V33Z"/>
+<path d="M31 50H97V82H31Z"/>
+<path d="M31 90H97V97L84 110H44L31 97Z"/>
+</g>
+</g>
+<g fill="#2f9a33" fill-rule="evenodd">
+<g transform="rotate(45 64 64)">
+<path d="M54 2H74V13H54Z"/>
+<path d="M44 20H84L97 33V42H31V33Z"/>
+<path d="M31 50H97V82H31Z"/>
+<path d="M31 90H97V97L84 110H44L31 97Z"/>
+</g>
+</g>
+</svg>

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+<g fill="#000" stroke="#000" stroke-width="12.9" stroke-linejoin="round" fill-rule="evenodd">
+<g transform="translate(19.2 19.2) scale(0.7)">
+<path d="M23 7L34 32V78L40 92V118L32 108H14L6 118V92L12 78V32Z"/>
+<path d="M64 7L75 32V78L81 92V118L73 108H55L47 118V92L53 78V32Z"/>
+<path d="M105 7L116 32V78L122 92V118L114 108H96L88 118V92L94 78V32Z"/>
+</g>
+</g>
+<g fill="#2f9a33" fill-rule="evenodd">
+<g transform="translate(19.2 19.2) scale(0.7)">
+<path d="M23 7L34 32V78L40 92V118L32 108H14L6 118V92L12 78V32Z"/>
+<path d="M64 7L75 32V78L81 92V118L73 108H55L47 118V92L53 78V32Z"/>
+<path d="M105 7L116 32V78L122 92V118L114 108H96L88 118V92L94 78V32Z"/>
+</g>
+</g>
+</svg>

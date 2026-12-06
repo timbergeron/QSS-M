@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+<g fill="#000" stroke="#000" stroke-width="9" stroke-linejoin="round" fill-rule="evenodd">
+<g transform="rotate(45 64 64)">
+<path d="M42 8L59 38H52V110H32V38H25Z"/>
+<path d="M86 8L103 38H96V110H76V38H69Z"/>
+</g>
+</g>
+<g fill="#2686a0" fill-rule="evenodd">
+<g transform="rotate(45 64 64)">
+<path d="M42 8L59 38H52V110H32V38H25Z"/>
+<path d="M86 8L103 38H96V110H76V38H69Z"/>
+</g>
+</g>
+</svg>

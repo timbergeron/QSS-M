@@ -631,6 +631,13 @@ void R_DeleteBrushModelInstancingBuffers (void);
 void R_DrawSpriteModel (entity_t *e);
 void R_BeginSpriteBatch (void);
 void R_FlushSpriteBatch (void);
+void R_InitSimpleItems (void); // woods #simpleitems
+void R_EnsureSimpleItems (void);
+void R_InvalidateSimpleItems (void);
+gltexture_t *R_SimpleItemTexture (entity_t *e);
+float R_SimpleItemCenter (entity_t *e, vec3_t org);
+qboolean R_ViewingSimpleItem (void);
+void R_DrawSimpleItem (entity_t *e, gltexture_t *tex);
 void R_EndSpriteBatch (void);
 mspriteframe_t *R_GetSpriteFrame (entity_t *currentent); // woods #alphasort
 

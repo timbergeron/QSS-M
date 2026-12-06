@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+<g fill="#000" stroke="#000" stroke-width="9" stroke-linejoin="round" fill-rule="evenodd">
+<path d="M45 7H83V45H121V83H83V121H45V83H7V45H45Z"/>
+<path d="M32 9V32H9Z"/>
+<path d="M96 9V32H119Z"/>
+<path d="M32 119V96H9Z"/>
+<path d="M96 119V96H119Z"/>
+</g>
+<g fill="#2aa878" fill-rule="evenodd">
+<path d="M45 7H83V45H121V83H83V121H45V83H7V45H45Z"/>
+<path d="M32 9V32H9Z"/>
+<path d="M96 9V32H119Z"/>
+<path d="M32 119V96H9Z"/>
+<path d="M96 119V96H119Z"/>
+</g>
+</svg>
