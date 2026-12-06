@@ -52,16 +52,25 @@ Polys can have more verts than `numedges` after t-junction welds
 
 ## Lightmaps and dynamic lights
 
-- Lightmap atlas pages are 512 × up to 16384. Dirty regions are tracked as exact
-  rects (`R_LightmapMarkDirtyRect`, `#lmrect`); every dirty path must call it.
+- Lightmap atlas pages are 512 × up to 16384. Dirty texels are tracked in a
+  per-atlas tile bitmap (`dirtytiles` via `R_LightmapMarkDirtyRect`, `#lmtiles`)
+  and coalesced into upload rects; every dirty path must call
+  `R_LightmapMarkDirtyRect`.
 - Uploads stream through a scratch PBO. Client-memory `glTexSubImage2D` blocks
   Apple GL on a GPU sync.
 - With the scene cache, dlight lightmap rebuilds run on the worker thread
   (`RSceneCache_RunDlightJob`). **`R_BuildLightMap` must stay off the main
   thread**: moving it back halved fps in testing.
+- `R_BuildLightMapImpl` must not `alloca` full surface lightmaps: decoupled or
+  high-res BSPX lightmaps can reach megabytes and blow worker-thread stacks.
+  Keep the 34×34 stack fast path with a bounds-checked heap fallback.
 - `RSceneCache_MarkDlightSurfs` must stay in step with `R_MarkLights`.
 - `dlightbits` is a multi-word mask: reset the **whole** array when a surface
   enters a new dlight frame, not just word `num>>5`.
+- Dedicated servers never run `R_AnimateLight`, so SSQC `getlight` uses cached
+  `R_AnimateServerLight` (invalidated on `PF_lightstyle`, save load, and
+  `Host_ClearMemory`). In `LIGHTGRID_OCTREE`, occlusion is `numstyles == 0xff`
+  (matching `ericw-tools`), while style index `255` is a valid lightstyle.
 
 ## Gamma and FBOs
 
@@ -114,9 +123,21 @@ Switching straight from one VM to another `Sys_Error`s. The 2D HUD pass in
 - `max_word_length` (`host_cmd.c`) is a global shared by map-description parsing,
   the `maps` command and menus. Save and restore it if you change it.
 
-## Model files
+## Model files and particles
 
-Embedded BSP texture `source_offset` is an absolute offset into the file on disk;
-after `Mod_RealignBSPLumps` copies misaligned lumps it needs
-`mod_texturelump_shift`. `vid_restart` does not re-read textures from disk, so it
-can't verify texture-loading changes — use `imagedump`.
+- Embedded BSP texture `source_offset` is an absolute offset into the file on
+  disk; after `Mod_RealignBSPLumps` copies misaligned lumps it needs
+  `mod_texturelump_shift`. `vid_restart` does not re-read textures from disk,
+  so it can't verify texture-loading changes — use `imagedump`.
+- **BSP visleaf indexing is `1..model->numleafs` inclusive** (`leafs[0]` is the
+  solid leaf). Using `i < numleafs` silently drops the last visleaf.
+- **BSP index preflight (`Mod_BSPIndicesInvalid`)** must validate only
+  face-referenced edges: real maps (13 of 2,576 tested, e.g. `ctf3m8`,
+  `ctfgold8`, `bluera`) carry unreferenced edges with garbage vertex indices
+  and load fine; a whole-lump edge check rejects them.
+- **`MD5_ComputeNormals` builds normals inward** (Quake winding). The skeletal
+  shader flips them once into `lerpedNormal` for outlines and powerup shells.
+- `R_CalculateAliasModelRadius`'s MD3 branch divides by 64 twice; `r_outline`
+  is tuned around it, so don't "fix" it without retuning outlines.
+- **FTE textured particles are 45° diamonds:** `R_AddTexturedParticle` places
+  quad corners on `±pup`/`±pright`, so `rotationstart 225` displays upright.

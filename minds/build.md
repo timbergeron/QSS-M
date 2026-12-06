@@ -110,3 +110,23 @@ graphics, sounds — are source files under `Misc/qssm_pak/` and are packed into
 - `build.sh` takes its file list from `git ls-files`, so a **new file is
   silently left out until it is `git add`ed**.
 - Paths inside the pak are limited to 56 characters (`createpak.sh` errors out).
+
+## Init order, SDL3 and release traps
+
+- **`Con_Init` precedes `VID_Init`.** Any SDL video/cursor call inside
+  `Con_Init` (e.g. `SDL_CreateSystemCursor`) silently returns `NULL` all
+  session. Create or reload those resources in a post-`VID_Init` hook (such as
+  `Con_ReloadIBeamCursor`).
+- **SDL3 clipboard (`Quake/clipboard_sdl.c`):** `SDL_SetClipboardData` on
+  3.2.12 returns false on failure without clearing callback/userdata, so
+  userdata must be a serial handle, never a raw pointer. See the clipboard
+  section of `Misc/sdl3/README.md` for Wayland self-echo, Cocoa lazy-promise,
+  and BMP pitch traps.
+- **Release pipeline (`Misc/releases/publish-release.sh`):**
+  - Any `-<sha>` version suffix makes the updater treat the build as prerelease
+    and offer itself forever; `ci-version.sh` drops the suffix only when the
+    tag matches `quakedef.h`.
+  - `gh run download` unpacks `archive:false` artifacts — fetch raw via
+    `gh api .../actions/artifacts/<id>/zip` when checking artifact digests.
+  - Don't probe a new GitHub Pages release URL before the deploy finishes:
+    Fastly caches the 404 for 4 hours.

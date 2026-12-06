@@ -36,18 +36,25 @@ instead of testing a stale copy.
   `configs/`, mod root) on quit, so archived cvars from one run leak into the
   next, and testing against a real install changes the user's settings. Build
   the sandbox from symlinks to the real `id1/` paks; never symlink `id1/`
-  itself.
+  itself. Also place `qssm.pak` (and `quakespasm.pak`) in the **basedir root**,
+  not `id1/`, or engine assets (`shellmap.tga`, `descriptions.json`, particle
+  cfgs) silently fail to load.
 - **Shareware blocks loose files in subdirectories.** With only `pak0.pak`,
   `COM_FindFile` refuses loose paths containing `/`. Use registered paks.
 - **Argv is capped at 50 and quotes are lost** (`MAX_NUM_ARGVS`). Put settings
   in a cfg in the gamedir and `+exec` it, or the trailing `+map` silently
   vanishes and the engine sits at the console.
 - A leading `-` inside a `+command` is eaten by the argv parser; put such
-  commands in the cfg.
+  commands in the cfg. `r_part_maxparticles` is latched in `PScript_Startup`
+  (`+r_part_maxparticles` on the command line is ignored — set it in
+  `autoexec.cfg`).
 - Two `+map` arguments don't work — the second aborts the first mid-signon.
 - **`wait`-spam cfgs don't work for post-spawn actions.** The client's signon
   commands queue behind the waits, so it never spawns, and `setpos` runs
   pre-spawn and gets overwritten.
+- **No headless client via SDL env vars.** `SDL_VIDEODRIVER=dummy`/`offscreen`
+  still creates an OpenGL window/context; `-dedicated` is the only headless
+  path and is server-only.
 
 ## Recipes
 
@@ -83,8 +90,26 @@ HUD widgets that draw after `CSQC_DrawHud`. `screenshot tga` is uncompressed
 **Randomised crash finding:** `Misc/stress/` (`qssm_stress.py`). It needs engine
 `-stress` hooks applied first — see its README.
 
+**Unattended multi-stage scripts and clean quit:** `connect.cfg` auto-execs
+~0.9 s after every `signon 4` (map load, changelevel, demo, reconnect) — chain
+stages through `connect.cfg` + an `alias` instead of `wait`-spam or engine
+hooks. Plain `quit` opens a confirm dialog when `key_dest != key_console`
+(`signon 4` sets `key_game` when focused), so end unattended scripts with
+`menu_main; toggleconsole; quit`.
+
+**Updater and App Translocation (macOS):** the macOS update helper *is* the
+bundle's own executable, so relaunches must use `open -n` (plain `open`
+activates the live helper and drops `--args`). Reproducing App Translocation
+needs a **notarized** build zipped and quarantined **on the zip** before
+`ditto -x -k` (ad-hoc/Debug builds hang under AMFI; setting
+`com.apple.quarantine` directly on a notarized `.app` auto-approves and runs in
+place).
+
 ## macOS traps that look like engine hangs
 
+- **"Reopen windows?" modal:** after crashes or kills, macOS blocks launch
+  *before any engine code runs*, leaving a 0-byte `qconsole.log`. Pass
+  `-ApplePersistenceIgnoreState YES`.
 - **App Nap** throttles background windows. Pass `-NSAppSleepDisabled YES`.
 - `~/Library/Logs/DiagnosticReports/*.ips` is machine-global. Match the `pid`
   field to your run.

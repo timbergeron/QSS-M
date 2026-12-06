@@ -69,6 +69,11 @@ commit as the code.
 - Keep upstream style: tabs, `Q_` string helpers (`q_strlcpy`, `q_snprintf`),
   `Con_Printf`/`Con_DPrintf` for output, `Cvar_RegisterVariable` in the
   subsystem's init.
+- **C / macro footguns:** `VectorCopy(src, dst)` evaluates `dst` three times —
+  never pass `arr[n++]`. Never cast an out-of-range `float` directly to `byte`
+  (UB under UBSan, e.g. `(byte)ent->v.weapon` when > 255) — convert via `int`
+  first. `Con_Printf` inside `SCR_UpdateScreen` recurses into
+  `SCR_UpdateScreen`; use `Con_SafePrintf`.
 
 ## The traps that bite first
 

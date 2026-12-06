@@ -62,6 +62,17 @@ is the same `CL_ParseServerMessage`. Consequences:
 - Demo blocks are `[int length][3 floats viewangles][message]`; a parse error
   inside one block can be contained and the next length prefix re-syncs.
 
+## WebRTC/ICE and teardown traps
+
+- **Never generate a per-connection DTLS RSA keypair on the server frame**
+  (measured 306 ms whole-server freeze per browser offer/probe).
+  `ICE_CacheTempCredential` shares one pre-warmed temp identity per process and
+  deep-copies it into each ICE state.
+- **`Host_ClearMemory` teardown order:** `CL_FreeState()` must run **before**
+  `Hunk_FreeToLowMark(host_hunklevel)`. `cl.entities` and
+  `cl.static_entities[i].ent` live on the hunk, and `CL_ClearTrailStates()`
+  dereferences them (caught under Valgrind).
+
 ## Smoke test after touching any of this
 
 Use a throwaway basedir (see [testing.md](testing.md)), `developer 1` so the
