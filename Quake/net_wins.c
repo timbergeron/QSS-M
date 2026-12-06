@@ -242,6 +242,21 @@ sys_socket_t WINIPv4_Listen (qboolean state)
 
 //=============================================================================
 
+static void WINS_DisableUdpConnReset (sys_socket_t sock)
+{
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
+	BOOL bNewBehavior = FALSE;
+	DWORD dwBytesReturned = 0;
+
+	/* Prevent ICMP Port Unreachable responses (e.g. from a proxy/NAT route
+	 * still warming up) from injecting WSAECONNRESET into subsequent recvfrom
+	 * calls and aborting the per-frame receive drain. */
+	WSAIoctl (sock, SIO_UDP_CONNRESET, &bNewBehavior, sizeof(bNewBehavior),
+		NULL, 0, &dwBytesReturned, NULL, NULL);
+}
+
 sys_socket_t WINIPv4_OpenSocket (int port)
 {
 	sys_socket_t newsocket;
@@ -258,6 +273,8 @@ sys_socket_t WINIPv4_OpenSocket (int port)
 
 	if (ioctlsocket (newsocket, FIONBIO, &_true) == SOCKET_ERROR)
 		goto ErrorReturn;
+
+	WINS_DisableUdpConnReset (newsocket);
 
 	memset(&address, 0, sizeof(struct sockaddr_in));
 	address.sin_family = AF_INET;
@@ -441,9 +458,21 @@ int WINIPv4_Broadcast (sys_socket_t socketid, byte *buf, int len)
 int WINS_Write (sys_socket_t socketid, byte *buf, int len, struct qsockaddr *addr)
 {
 	int	ret;
+	int	addrsize;
 
-	ret = sendto (socketid, (char *)buf, len, 0, (struct sockaddr *)addr,
-							sizeof(struct qsockaddr));
+	if (addr->qsa_family == AF_INET)
+		addrsize = (int)sizeof(struct sockaddr_in);
+#ifdef IPPROTO_IPV6
+	else if (addr->qsa_family == AF_INET6)
+		addrsize = (int)sizeof(struct sockaddr_in6);
+#endif
+	else
+	{
+		Con_SafePrintf ("WINS_Write: unknown family\n");
+		return -1;
+	}
+
+	ret = sendto (socketid, (char *)buf, len, 0, (struct sockaddr *)addr, addrsize);
 	if (ret == SOCKET_ERROR)
 	{
 		int err = SOCKETERRNO;
@@ -978,6 +1007,8 @@ sys_socket_t  WINIPv6_OpenSocket (int port)
 
 	if (ioctlsocket (newsocket, FIONBIO, &_true) == SOCKET_ERROR)
 		goto ErrorReturn;
+
+	WINS_DisableUdpConnReset (newsocket);
 
 	memset(&address, 0, sizeof(address));
 	address.sin6_family = AF_INET6;

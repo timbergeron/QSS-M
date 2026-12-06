@@ -4429,6 +4429,100 @@ qboolean Datagram_SearchForHosts (qboolean xmit)
 
 extern char	lastcattempt[NET_NAMELEN]; // woods verbose connection info
 
+/* Each connect attempt lasts 2.5s before printing "still trying..." and
+ * decrementing net_connectattempts, matching classic NetQuake. Retransmit
+ * within each attempt on a stepped schedule (0.40 + 0.55 + 0.70 + 0.85 = 2.50s)
+ * so healthy servers (<400ms RTT) see no extra packets, a dropped CCREP_ACCEPT
+ * is retried well inside the 2.0s NetQuake server duplicate-connect window,
+ * and VPN/GPN tunnels (such as WTFast) that drop initial packets while setting
+ * up a route recover promptly instead of stalling 2.5-5.0s. */
+#define DATAGRAM_CONNECT_ATTEMPT_TIMEOUT	2.5
+#define DATAGRAM_CONNECT_RESEND_INITIAL		0.40
+#define DATAGRAM_CONNECT_RESEND_STEP		0.15
+#define DATAGRAM_CONNECT_RESEND_MAX			0.85
+#define DATAGRAM_CONNECT_RESEND_TAIL_GUARD	0.15
+#define DPGETCHALLENGE						"\xff\xff\xff\xffgetchallenge"
+
+static void Datagram_SendConnectRequest (sys_socket_t newsock, struct qsockaddr *serveraddr,
+	qboolean proquake_angle_hack, qboolean allowgetchallenge)
+{
+	SZ_Clear(&net_message);
+	// save space for the header, filled in later
+	MSG_WriteLong(&net_message, 0);
+	MSG_WriteByte(&net_message, CCREQ_CONNECT);
+	MSG_WriteString(&net_message, "QUAKE");
+	MSG_WriteByte(&net_message, NET_PROTOCOL_VERSION);
+	if (proquake_angle_hack)
+	{	/*Spike -- proquake compat. if both engines claim to be using mod==1 then 16bit client->server angles can be used. server->client angles remain 16bit*/
+		char *e;
+		int pwd;
+		if (!*password.string || !strcmp(password.string, "none"))
+			pwd = 0;	//no password specified, assume none.
+		else
+		{
+			pwd = strtol(password.string, &e, 0);
+			if (*e)	//something trailing = not a numer = hash it and send that.
+				pwd = Com_BlockChecksum(password.string, strlen(password.string));
+		}
+
+		MSG_WriteByte(&net_message, 1); /*'mod', 1=proquake*/
+		MSG_WriteByte(&net_message, 35); /*'mod' version*/  // woods for proquake version number on login, changed to 5 from 4
+		MSG_WriteByte(&net_message, 0); /*flags*/
+		MSG_WriteLong(&net_message, pwd); /*password*/
+
+		//FTE adds a 'getchallenge' hint here for a challenge response instead of nq protocols. QW or DP would expect only a getchallenge.
+		//by sending a getchallenge for fte servers, we can get the server to use dp-style handshakes, bypassing any serverside need for smurf pretection and thus the downsides of 'sv_listen_nq 1'
+		if (allowgetchallenge)
+		{
+			if (!strchr(com_protocolname.string, '\"'))
+				MSG_WriteString(&net_message, va("getchallenge %i \"%s\" qw=0 nq=1", 0, com_protocolname.string));
+		}
+	}
+	*((int *)net_message.data) = BigLong(NETFLAG_CTL | (net_message.cursize & NETFLAG_LENGTH_MASK));
+
+	if (allowgetchallenge)
+	{
+		//for dp compat. DP sends these in addition to the above packet.
+		//if the (DP) server is running using vanilla protocols, it replies to the above, otherwise to the following, requiring both to be sent.
+		//(challenges hinder a DOS issue known as smurfing, in that the client must prove that it owns the IP that it might be spoofing before any serious resources are used)
+		//FTE servers will ignore the following ccreq if they received a challenge recently. this allows using the challenge's protocol info instead (but only if the server has sv_listen_dp set).
+		//NOTE: QW clients include a \n here, DP does not. we don't support qw protocols, so we don't want to get mistaken for a qw client.
+		dfunc.Write (newsock, (byte*)DPGETCHALLENGE, strlen(DPGETCHALLENGE), serveraddr);
+	}
+
+	//and the regular ccreq_connect.
+	dfunc.Write (newsock, net_message.data, net_message.cursize, serveraddr);
+	SZ_Clear(&net_message);
+}
+
+static void Datagram_SendDPConnectResponse (sys_socket_t newsock, struct qsockaddr *serveraddr, const char *challenge)
+{
+	char buf[1024];
+
+	if (*password.string && !strchr(password.string, '\\') && !strchr(password.string, '\n'))
+		challenge = va("%s\\password\\%s", challenge, password.string);	//needs a password. note: this is NOT encrypted! plus the cvar may still be set from a different server/config, leaking that to an untrusted one!
+	if (*cl_name.string && !strchr(cl_name.string, '\\') && !strchr(cl_name.string, '\n'))
+		challenge = va("%s\\name\\%s", challenge, cl_name.string);	//give a name, so we don't get called 'unconnected'
+	q_snprintf(buf, sizeof(buf), "%c%c%c%cconnect\\protocol\\darkplaces 3\\protocols\\RMQ FITZ DP7 NEHAHRABJP3 QUAKE\\challenge\\%s", 255, 255, 255, 255, challenge);
+	dfunc.Write (newsock, (byte*)buf, strlen(buf), serveraddr);
+}
+
+static void Datagram_SaveRejectReason (char *dst, size_t dstsize, const char *text)
+{
+	size_t len;
+
+	if (!dst || !dstsize)
+		return;
+	if (!text)
+		text = "";
+	q_strlcpy(dst, text, dstsize);
+	len = strlen(dst);
+	while (len > 0 && (dst[len - 1] == '\n' || dst[len - 1] == '\r'))
+		dst[--len] = '\0';
+	if (!*dst)
+		q_strlcpy(dst, "Rejected", dstsize);
+}
+
 static qsocket_t *_Datagram_Connect (struct qsockaddr *serveraddr)
 {
 	struct qsockaddr readaddr;
@@ -4437,11 +4531,16 @@ static qsocket_t *_Datagram_Connect (struct qsockaddr *serveraddr)
 	int			ret;
 	int			reps;
 	double		start_time;
+	double		now;
+	double		resend_interval;
+	double		next_resend_time;
 	int			control;
 	const char		*reason;
+	char		reject_reason[64] = {0};
 	int port;
 	int probe_port_override;
 	qboolean allowgetchallenge = true;
+	qboolean saw_qw_challenge = false;
 
 	newsock = NET_PortPingProbe_TakePendingSocket(net_landriverlevel, &probe_port_override);
 	if (newsock != INVALID_SOCKET)
@@ -4473,64 +4572,20 @@ static qsocket_t *_Datagram_Connect (struct qsockaddr *serveraddr)
 		goto ErrorReturn;
 
 	sock->proquake_angle_hack = true;
+	Con_DWarning("Attempting to use ProQuake angle hack\n");
 
 	// send the connection request
 	SCR_UpdateScreen ();
-	start_time = net_time;
 
 	const int totalAttempts = q_max(1, (int)net_connectattempts.value); // woods, minimum 1 attempt #connectretry
 
 	for (reps = 0; reps < totalAttempts; reps++) // woods
 	{
-		SZ_Clear(&net_message);
-		// save space for the header, filled in later
-		MSG_WriteLong(&net_message, 0);
-		MSG_WriteByte(&net_message, CCREQ_CONNECT);
-		MSG_WriteString(&net_message, "QUAKE");
-		MSG_WriteByte(&net_message, NET_PROTOCOL_VERSION);
-		if (sock->proquake_angle_hack)
-		{	/*Spike -- proquake compat. if both engines claim to be using mod==1 then 16bit client->server angles can be used. server->client angles remain 16bit*/
-			char *e;
-			int pwd;
-			if (!*password.string || !strcmp(password.string, "none"))
-				pwd = 0;	//no password specified, assume none.
-			else
-			{
-				pwd = strtol(password.string, &e, 0);
-				if (*e)	//something trailing = not a numer = hash it and send that.
-					pwd = Com_BlockChecksum(password.string, strlen(password.string));
-			}
-
-			Con_DWarning("Attempting to use ProQuake angle hack\n");
-			MSG_WriteByte(&net_message, 1); /*'mod', 1=proquake*/
-			MSG_WriteByte(&net_message, 35); /*'mod' version*/  // woods for proquake version number on login, changed to 5 from 4
-			MSG_WriteByte(&net_message, 0); /*flags*/
-			MSG_WriteLong(&net_message, pwd); /*password*/
-
-			//FTE adds a 'getchallenge' hint here for a challenge response instead of nq protocols. QW or DP would expect only a getchallenge.
-			//by sending a getchallenge for fte servers, we can get the server to use dp-style handshakes, bypassing any serverside need for smurf pretection and thus the downsides of 'sv_listen_nq 1'
-			if (allowgetchallenge)
-			{
-				if (!strchr(com_protocolname.string, '\"'))
-					MSG_WriteString(&net_message, va("getchallenge %i \"%s\" qw=0 nq=1", 0, com_protocolname.string));
-			}
-		}
-		*((int *)net_message.data) = BigLong(NETFLAG_CTL | (net_message.cursize & NETFLAG_LENGTH_MASK));
-
-		if (allowgetchallenge)
-		{
-			//for dp compat. DP sends these in addition to the above packet.
-			//if the (DP) server is running using vanilla protocols, it replies to the above, otherwise to the following, requiring both to be sent.
-			//(challenges hinder a DOS issue known as smurfing, in that the client must prove that it owns the IP that it might be spoofing before any serious resources are used)
-			//FTE servers will ignore the following ccreq if they received a challenge recently. this allows using the challenge's protocol info instead (but only if the server has sv_listen_dp set).
-			//NOTE: QW clients include a \n here, DP does not. we don't support qw protocols, so we don't want to get mistaken for a qw client.
-			#define DPGETCHALLENGE "\xff\xff\xff\xffgetchallenge"
-			dfunc.Write (newsock, (byte*)DPGETCHALLENGE, strlen(DPGETCHALLENGE), serveraddr);
-		}
-
-		//and the regular ccreq_connect.
-		dfunc.Write (newsock, net_message.data, net_message.cursize, serveraddr);
-		SZ_Clear(&net_message);
+		Datagram_SendConnectRequest (newsock, serveraddr, sock->proquake_angle_hack, allowgetchallenge);
+		start_time = SetNetTime();
+		now = start_time;
+		resend_interval = DATAGRAM_CONNECT_RESEND_INITIAL;
+		next_resend_time = start_time + resend_interval;
 
 		do
 		{
@@ -4566,15 +4621,8 @@ static qsocket_t *_Datagram_Connect (struct qsockaddr *serveraddr)
 					const char *s = MSG_ReadString();
 					if (!strncmp(s, "challenge ", 10))
 					{	//either a q2 or dp server...
-						char buf[1024];
-						s+=10;
-
-						if (*password.string && !strchr(password.string, '\\') && !strchr(password.string, '\n'))
-							s = va("%s\\password\\%s", s, password.string);	//needs a password. note: this is NOT encrypted! plus the cvar may still be set from a different server/config, leaking that to an untrusted one!
-						if (*cl_name.string && !strchr(cl_name.string, '\\') && !strchr(cl_name.string, '\n'))
-							s = va("%s\\name\\%s", s, cl_name.string);	//give a name, so we don't get called 'unconnected'
-						q_snprintf(buf, sizeof(buf), "%c%c%c%cconnect\\protocol\\darkplaces 3\\protocols\\RMQ FITZ DP7 NEHAHRABJP3 QUAKE\\challenge\\%s", 255, 255, 255, 255, s);
-						dfunc.Write (newsock, (byte*)buf, strlen(buf), serveraddr);
+						Datagram_SendDPConnectResponse (newsock, serveraddr, s + 10);
+						next_resend_time = q_max(next_resend_time, SetNetTime() + DATAGRAM_CONNECT_RESEND_INITIAL);
 						ret = 0;
 						continue;
 					}
@@ -4582,6 +4630,7 @@ static qsocket_t *_Datagram_Connect (struct qsockaddr *serveraddr)
 					{	//qw server... but we were trying to look like dp cos we don't do qw...
 						//stop trying to look like dp so we don't confuse servers that prefer to send qw challenges inseead of nq ones.
 						allowgetchallenge = false;
+						saw_qw_challenge = true;
 						ret = 0;
 						continue;
 					}
@@ -4593,14 +4642,11 @@ static qsocket_t *_Datagram_Connect (struct qsockaddr *serveraddr)
 						goto dpserveraccepted;
 					}
 					else if (!strncmp(s, "reject ", 7))
-					{	//single line message, mostly.
+					{	//single line message, mostly. keep listening for an NQ accept, but report this reason if none arrives.
 						allowgetchallenge = false;
+						Datagram_SaveRejectReason(reject_reason, sizeof(reject_reason), s + 7);
 						ret = 0;
 						continue;
-						/*reason = s+7;
-						Con_Printf("%s\n", reason);
-						q_strlcpy(m_return_reason, reason, sizeof(m_return_reason));
-						goto ErrorReturn;*/
 					}
 					else if (!strncmp(s, "print\n", 6))
 					{	//qw rejections. just in case.
@@ -4627,8 +4673,19 @@ static qsocket_t *_Datagram_Connect (struct qsockaddr *serveraddr)
 					continue;
 				}
 			}
+
+			now = SetNetTime();
+			if (ret == 0 && now >= next_resend_time &&
+				(now - start_time) < (DATAGRAM_CONNECT_ATTEMPT_TIMEOUT - DATAGRAM_CONNECT_RESEND_TAIL_GUARD))
+			{
+				Con_DPrintf("connect: resending handshake (attempt %d/%d, +%.0fms)\n",
+					reps + 1, totalAttempts, (now - start_time) * 1000.0);
+				Datagram_SendConnectRequest (newsock, serveraddr, sock->proquake_angle_hack, allowgetchallenge);
+				resend_interval = q_min(resend_interval + DATAGRAM_CONNECT_RESEND_STEP, DATAGRAM_CONNECT_RESEND_MAX);
+				next_resend_time = now + resend_interval;
+			}
 		}
-		while (ret == 0 && (SetNetTime() - start_time) < 2.5);
+		while (ret == 0 && (SetNetTime() - start_time) < DATAGRAM_CONNECT_ATTEMPT_TIMEOUT);
 
 		if (ret)
 			break;
@@ -4639,17 +4696,18 @@ static qsocket_t *_Datagram_Connect (struct qsockaddr *serveraddr)
 			Con_SafePrintf("still trying... (%d attempt%s left)\n",attemptsLeft, attemptsLeft == 1 ? "" : "s");
 			SCR_UpdateScreen ();
 		}
-		start_time = SetNetTime();
 	}
 
 	if (ret == 0)
 	{
-		if (!allowgetchallenge)
+		if (*reject_reason)
+			reason = reject_reason;
+		else if (saw_qw_challenge)
 			reason = "QuakeWorld server";
 		else
 			reason = "No Response";
 		Con_Printf("%s\n", reason);
-		Q_strcpy(m_return_reason, reason);
+		q_strlcpy(m_return_reason, reason, sizeof(m_return_reason));
 		goto ErrorReturn;
 	}
 
@@ -4816,6 +4874,11 @@ typedef struct
 	int total_attempts;
 	int attempt;
 	double attempt_start_time;
+	double next_resend_time;
+	double resend_interval;
+	qboolean allowgetchallenge;
+	qboolean saw_qw_challenge;
+	char reject_reason[64];
 	char reason[64];
 	qboolean probe_target_attempted;
 	qboolean probe_fallback_started;
@@ -5021,42 +5084,35 @@ static void Datagram_ConnectAsyncStepToNextDriver(void)
 	datagram_connect_ctx.phase = DATAGRAM_CONNECT_PHASE_RESOLVE;
 	datagram_connect_ctx.attempt = 0;
 	datagram_connect_ctx.attempt_start_time = 0;
+	datagram_connect_ctx.next_resend_time = 0;
+	datagram_connect_ctx.resend_interval = 0;
+	datagram_connect_ctx.allowgetchallenge = true;
+	datagram_connect_ctx.saw_qw_challenge = false;
+	datagram_connect_ctx.reject_reason[0] = '\0';
 }
 
-static void Datagram_ConnectAsyncSendRequest(void)
+static void Datagram_ConnectAsyncSendRequest(qboolean reset_attempt_timer)
 {
-	char *e;
-	int pwd;
+	double now;
 
 	net_landriverlevel = datagram_connect_ctx.landriver;
-	SZ_Clear(&net_message);
-	MSG_WriteLong(&net_message, 0);
-	MSG_WriteByte(&net_message, CCREQ_CONNECT);
-	MSG_WriteString(&net_message, "QUAKE");
-	MSG_WriteByte(&net_message, NET_PROTOCOL_VERSION);
-	if (datagram_connect_ctx.sock->proquake_angle_hack)
+	Datagram_SendConnectRequest(datagram_connect_ctx.newsock,
+		&datagram_connect_ctx.serveraddr,
+		datagram_connect_ctx.sock->proquake_angle_hack,
+		datagram_connect_ctx.allowgetchallenge);
+	now = SetNetTime();
+	if (reset_attempt_timer)
 	{
-		if (!*password.string || !strcmp(password.string, "none"))
-			pwd = 0;
-		else
-		{
-			pwd = strtol(password.string, &e, 0);
-			if (*e)
-				pwd = Com_BlockChecksum(password.string, strlen(password.string));
-		}
-
-		Con_DWarning("Attempting to use ProQuake angle hack\n");
-		MSG_WriteByte(&net_message, 1);
-		MSG_WriteByte(&net_message, 35);
-		MSG_WriteByte(&net_message, 0);
-		MSG_WriteLong(&net_message, pwd);
+		datagram_connect_ctx.attempt_start_time = now;
+		datagram_connect_ctx.resend_interval = DATAGRAM_CONNECT_RESEND_INITIAL;
 	}
-
-	*((int *)net_message.data) = BigLong(NETFLAG_CTL | (net_message.cursize & NETFLAG_LENGTH_MASK));
-	dfunc.Write(datagram_connect_ctx.newsock, net_message.data, net_message.cursize, &datagram_connect_ctx.serveraddr);
-	SZ_Clear(&net_message);
-	dfunc.Write(datagram_connect_ctx.newsock, (byte*)"\xff\xff\xff\xffgetchallenge\n", strlen("\xff\xff\xff\xffgetchallenge\n"), &datagram_connect_ctx.serveraddr);
-	datagram_connect_ctx.attempt_start_time = SetNetTime();
+	else
+	{
+		datagram_connect_ctx.resend_interval = q_min(
+			datagram_connect_ctx.resend_interval + DATAGRAM_CONNECT_RESEND_STEP,
+			DATAGRAM_CONNECT_RESEND_MAX);
+	}
+	datagram_connect_ctx.next_resend_time = now + datagram_connect_ctx.resend_interval;
 }
 
 qboolean NET_DatagramConnectPending(void)
@@ -5294,6 +5350,7 @@ net_connect_result_t NET_DatagramConnectFrame(qsocket_t **outsock, const char **
 			datagram_connect_ctx.sock->socket = datagram_connect_ctx.newsock;
 			datagram_connect_ctx.sock->landriver = datagram_connect_ctx.landriver;
 			datagram_connect_ctx.sock->proquake_angle_hack = true;
+			Con_DWarning("Attempting to use ProQuake angle hack\n");
 			q_strlcpy(datagram_connect_ctx.sock->resolvedaddress,
 				dfunc.AddrToString(&datagram_connect_ctx.serveraddr, false),
 				sizeof(datagram_connect_ctx.sock->resolvedaddress));
@@ -5306,12 +5363,15 @@ net_connect_result_t NET_DatagramConnectFrame(qsocket_t **outsock, const char **
 			}
 
 			datagram_connect_ctx.attempt = 0;
+			datagram_connect_ctx.allowgetchallenge = true;
+			datagram_connect_ctx.saw_qw_challenge = false;
+			datagram_connect_ctx.reject_reason[0] = '\0';
 			datagram_connect_ctx.phase = DATAGRAM_CONNECT_PHASE_SEND_REQUEST;
 			break;
 		}
 
 		case DATAGRAM_CONNECT_PHASE_SEND_REQUEST:
-			Datagram_ConnectAsyncSendRequest();
+			Datagram_ConnectAsyncSendRequest(true);
 			datagram_connect_ctx.phase = DATAGRAM_CONNECT_PHASE_WAIT_RESPONSE;
 			return NET_CONNECT_PENDING;
 
@@ -5337,20 +5397,36 @@ net_connect_result_t NET_DatagramConnectFrame(qsocket_t **outsock, const char **
 
 				if (control == -1)
 				{
+					char *e;
 					const char *s = MSG_ReadString();
 					if (!strncmp(s, "challenge ", 10))
 					{
-						char buf[1024];
-						q_snprintf(buf, sizeof(buf), "%c%c%c%cconnect\\protocol\\darkplaces 3\\protocols\\RMQ FITZ DP7 NEHAHRABJP3 QUAKE\\challenge\\%s", 255, 255, 255, 255, s+10);
-						dfunc.Write(datagram_connect_ctx.newsock, (byte*)buf, strlen(buf), &datagram_connect_ctx.serveraddr);
+						Datagram_SendDPConnectResponse(datagram_connect_ctx.newsock,
+							&datagram_connect_ctx.serveraddr, s + 10);
+						datagram_connect_ctx.next_resend_time = q_max(
+							datagram_connect_ctx.next_resend_time,
+							SetNetTime() + DATAGRAM_CONNECT_RESEND_INITIAL);
 						continue;
 					}
-					if (!strcmp(s, "accept"))
+					else if (!strncmp(s, "c", 1) && strtol(s + 1, &e, 0) && !*e)
+					{
+						datagram_connect_ctx.allowgetchallenge = false;
+						datagram_connect_ctx.saw_qw_challenge = true;
+						continue;
+					}
+					else if (!strcmp(s, "accept"))
 					{
 						Q_memcpy(&datagram_connect_ctx.sock->addr, &datagram_connect_ctx.serveraddr, sizeof(struct qsockaddr));
 						datagram_connect_ctx.sock->proquake_angle_hack = false;
 						port = 0;
 						goto datagram_async_accept;
+					}
+					else if (!strncmp(s, "reject ", 7))
+					{
+						datagram_connect_ctx.allowgetchallenge = false;
+						Datagram_SaveRejectReason(datagram_connect_ctx.reject_reason,
+							sizeof(datagram_connect_ctx.reject_reason), s + 7);
+						continue;
 					}
 					continue;
 				}
@@ -5443,19 +5519,37 @@ datagram_async_accept:
 				break;
 			}
 
-			if ((SetNetTime() - datagram_connect_ctx.attempt_start_time) >= 2.5)
 			{
-				int attempts_left = datagram_connect_ctx.total_attempts - datagram_connect_ctx.attempt - 1;
-				if (attempts_left > 0)
+				double now = SetNetTime();
+				if ((now - datagram_connect_ctx.attempt_start_time) >= DATAGRAM_CONNECT_ATTEMPT_TIMEOUT)
 				{
-					Con_SafePrintf("still trying... (%d attempt%s left)\n", attempts_left, attempts_left == 1 ? "" : "s");
-					datagram_connect_ctx.attempt++;
-					datagram_connect_ctx.phase = DATAGRAM_CONNECT_PHASE_SEND_REQUEST;
-					return NET_CONNECT_PENDING;
+					int attempts_left = datagram_connect_ctx.total_attempts - datagram_connect_ctx.attempt - 1;
+					if (attempts_left > 0)
+					{
+						Con_SafePrintf("still trying... (%d attempt%s left)\n", attempts_left, attempts_left == 1 ? "" : "s");
+						datagram_connect_ctx.attempt++;
+						datagram_connect_ctx.phase = DATAGRAM_CONNECT_PHASE_SEND_REQUEST;
+						return NET_CONNECT_PENDING;
+					}
+					if (*datagram_connect_ctx.reject_reason)
+						Datagram_ConnectAsyncSetReason(datagram_connect_ctx.reject_reason);
+					else if (datagram_connect_ctx.saw_qw_challenge)
+						Datagram_ConnectAsyncSetReason("QuakeWorld server");
+					else
+						Datagram_ConnectAsyncSetReason("No Response");
+					Datagram_ConnectAsyncStepToNextDriver();
+					break;
 				}
-				Datagram_ConnectAsyncSetReason("No Response");
-				Datagram_ConnectAsyncStepToNextDriver();
-				break;
+
+				if (now >= datagram_connect_ctx.next_resend_time &&
+					(now - datagram_connect_ctx.attempt_start_time) < (DATAGRAM_CONNECT_ATTEMPT_TIMEOUT - DATAGRAM_CONNECT_RESEND_TAIL_GUARD))
+				{
+					Con_DPrintf("connect: resending handshake (attempt %d/%d, +%.0fms)\n",
+						datagram_connect_ctx.attempt + 1,
+						datagram_connect_ctx.total_attempts,
+						(now - datagram_connect_ctx.attempt_start_time) * 1000.0);
+					Datagram_ConnectAsyncSendRequest(false);
+				}
 			}
 
 			return NET_CONNECT_PENDING;
