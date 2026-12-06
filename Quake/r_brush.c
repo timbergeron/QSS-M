@@ -3323,6 +3323,8 @@ static void R_AddDynamicLights (const qmodel_t *model, msurface_t *surf, unsigne
 
 			local[0] = DotProduct (impact, surf->lmvecs[0]) + surf->lmvecs[0][3];
 			local[1] = DotProduct (impact, surf->lmvecs[1]) + surf->lmvecs[1][3];
+			if (!isfinite(local[0]) || !isfinite(local[1]))
+				continue;
 
 			// Clamp luxel loop to the region where |td| < minlight and |sd| < minlight.
 			// td/sd truncate toward zero before comparing with minlight, so pad by 1 in
@@ -3429,19 +3431,36 @@ static void R_BuildLightMapImpl (qmodel_t *model, msurface_t *surf, byte *dest, 
 
 	int			smax, tmax;
 	unsigned		r, g, b;
-	int			i, j, size;
+	int			i, j;
+	size_t		k, size;
 	unsigned	scale;
 	int			maps;
 	unsigned	*bl;
-	unsigned	*blocklights;	//moved this to stack, so workers working on the worldmodel won't fight the main thread processing the submodels.
+	unsigned	stack_blocklights[34 * 34 * 3];
+	unsigned	*heap_blocklights = NULL;
+	unsigned	*blocklights;
 
 	surf->cached_dlight = add_dlights;
 
 	smax = surf->extents[0]+1;
 	tmax = surf->extents[1]+1;
-	size = smax*tmax;
+	if (smax <= 0 || tmax <= 0 || (size_t)smax > SIZE_MAX / (size_t)tmax)
+		return;
+	size = (size_t)smax * (size_t)tmax;
 
-	blocklights = alloca(size*3*sizeof(*blocklights));	//alloca is unsafe, but at least we memset it... should probably memset in stack order in the hopes of getting a standard stack-overflow-segfault instead of poking completely outside what the system thinks is the stack in the case of massive surfs...
+	// Small lightmaps stay on the stack (zero allocation, worker-thread safe);
+	// oversized decoupled/high-res lightmaps use the heap to avoid blowing worker stacks.
+	if (size > countof(stack_blocklights) / 3)
+	{
+		if (size > SIZE_MAX / (3 * sizeof(*blocklights)))
+			Sys_Error ("R_BuildLightMap: lightmap too large (%i*%i)", smax, tmax);
+		heap_blocklights = (unsigned *) malloc (size * 3 * sizeof(*blocklights));
+		if (!heap_blocklights)
+			Sys_Error ("R_BuildLightMap: out of memory (%i*%i)", smax, tmax);
+		blocklights = heap_blocklights;
+	}
+	else
+		blocklights = stack_blocklights;
 
 	if (model->lightdata)
 	{
@@ -3450,7 +3469,7 @@ static void R_BuildLightMapImpl (qmodel_t *model, msurface_t *surf, byte *dest, 
 		if (ambient_light) // woods #rambient
 		{
 			bl = blocklights;
-			for (i = 0; i < size; ++i) {
+			for (k = 0; k < size; ++k) {
 				*bl++ = ambient_light;
 				*bl++ = ambient_light;
 				*bl++ = ambient_light;
@@ -3475,7 +3494,7 @@ static void R_BuildLightMapImpl (qmodel_t *model, msurface_t *surf, byte *dest, 
 				scale = lightstyles[surf->styles[maps]];
 				surf->cached_light[maps] = scale;	// 8.8 fraction
 				bl = blocklights;		//it sucks that blocklights is an int array. we can still massively overbright though, just not underbright quite as accurately (still quite a bit more than rgb8 precision there).
-				for (i=0 ; i<size ; i++)
+				for (k=0 ; k<size ; k++)
 				{
 					static const float rgb9e5tab[32] = {	//multipliers for the 9-bit mantissa, according to the biased mantissa
 						//aka: pow(2, biasedexponent - bias-bits) where bias is 15 and bits is 9
@@ -3504,7 +3523,7 @@ static void R_BuildLightMapImpl (qmodel_t *model, msurface_t *surf, byte *dest, 
 				bl = blocklights;
 				if (!initialized)
 				{
-					for (i=0 ; i<size ; i++)
+					for (k=0 ; k<size ; k++)
 					{
 						*bl++ = *lightmap++ * scale;
 						*bl++ = *lightmap++ * scale;
@@ -3514,7 +3533,7 @@ static void R_BuildLightMapImpl (qmodel_t *model, msurface_t *surf, byte *dest, 
 				}
 				else
 				{
-					for (i=0 ; i<size ; i++)
+					for (k=0 ; k<size ; k++)
 					{
 						*bl++ += *lightmap++ * scale;
 						*bl++ += *lightmap++ * scale;
@@ -3534,8 +3553,8 @@ static void R_BuildLightMapImpl (qmodel_t *model, msurface_t *surf, byte *dest, 
 	else
 	{
 	// set to full bright if no light data
-		for (i=0 ; i<size * 3; i++) // woods -- fix lightmap initialization for full bright surfaces
-			blocklights[i] = 0xffff;	//don't use memset, it oversaturates FAR too much with hdr...
+		for (k=0 ; k<size * 3; k++) // woods -- fix lightmap initialization for full bright surfaces
+			blocklights[k] = 0xffff;	//don't use memset, it oversaturates FAR too much with hdr...
 	}
 
 // bound, invert, and shift
@@ -3683,8 +3702,10 @@ static void R_BuildLightMapImpl (qmodel_t *model, msurface_t *surf, byte *dest, 
 		}
 		break;
 	default:
+		free (heap_blocklights);
 		Sys_Error ("R_BuildLightMap: bad lightmap format");
 	}
+	free (heap_blocklights);
 }
 
 void R_BuildLightMap (qmodel_t *model, msurface_t *surf, byte *dest, int stride, entity_t *currentent, int framecount, dlight_t *lights)
