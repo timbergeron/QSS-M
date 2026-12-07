@@ -306,6 +306,19 @@ static void HID_MouseShutdown(void)
 	Con_DPrintf("HID Mouse: Raw mouse input shutdown\n");
 }
 
+static qboolean HID_MouseHasMovement(void)
+{
+	qboolean pending;
+
+	if (!hid_mouse_active || !hid_mouse_mutex)
+		return false;
+
+	SDL_LockMutex(hid_mouse_mutex);
+	pending = (hid_mouse_x != 0 || hid_mouse_y != 0);
+	SDL_UnlockMutex(hid_mouse_mutex);
+	return pending;
+}
+
 static void HID_MouseGetMovement(int *m_x, int *m_y)
 {
 	if (!hid_mouse_active || !hid_mouse_mutex) {
@@ -6731,14 +6744,23 @@ static qboolean IN_IsUserInputEvent (const SDL_Event *event)
 
 qboolean IN_HasPendingEvents (void)
 {
-	/* Check SDL's internal queue directly (without pumping OS messages) so
-	 * events pushed by SDL 3.4's raw-input mouse thread—and queued events on
-	 * macOS/Linux—are detected even when the main thread's OS queue is empty. */
+#ifdef __APPLE__
+	if (hid_mouse_active && IN_UseHIDMouse () && HID_MouseHasMovement ())
+		return true;
+#endif
+#if !defined(_WIN32)
+	/* On Linux/macOS, Sys_HasPendingInput() does not peek the OS queue, so
+	 * pump OS events into SDL's queue before checking SDL_HasEvents(). On
+	 * Windows, Sys_HasPendingInput() already peeks the main thread's Win32
+	 * queue and SDL 3.4's raw-input mouse thread pushes directly into SDL's
+	 * queue without requiring an SDL_PumpEvents() call. */
+	SDL_PumpEvents ();
+#endif
 	return SDL_HasEvents (SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP) ||
 		SDL_HasEvents (SDL_EVENT_MOUSE_MOTION, SDL_EVENT_MOUSE_WHEEL);
 }
 
-void IN_SendKeyEvents (void)
+static void IN_SendKeyEvents_Internal (qboolean full)
 {
 	SDL_Event event;
 	int key;
@@ -6748,17 +6770,20 @@ void IN_SendKeyEvents (void)
 	char afktype[4];
 	sprintf(afktype, "%s", "AFK");
 
+	if (full)
+	{
 #if defined(_WIN32)
-	IN_CheckDirectInputControllers();
+		IN_CheckDirectInputControllers();
 #endif
 
-	if (is_long_pressing && !long_press_triggered && cl.modtype == 1 && cl.eyecam) // woods #eyemouse
-	{
-		Uint64 current_time = SDL_GetTicks();
-		if (current_time - press_start_time >= LONG_PRESS_TIME)
+		if (is_long_pressing && !long_press_triggered && cl.modtype == 1 && cl.eyecam) // woods #eyemouse
 		{
-			long_press_triggered = true;  // Prevent multiple triggers
-			Cbuf_AddText("+showscores\n");
+			Uint64 current_time = SDL_GetTicks();
+			if (current_time - press_start_time >= LONG_PRESS_TIME)
+			{
+				long_press_triggered = true;  // Prevent multiple triggers
+				Cbuf_AddText("+showscores\n");
+			}
 		}
 	}
 
@@ -6771,8 +6796,11 @@ void IN_SendKeyEvents (void)
 		}
 	}
 
-	IN_UpdateGrabs();
-	IN_CursorSelfHeal();
+	if (full)
+	{
+		IN_UpdateGrabs();
+		IN_CursorSelfHeal();
+	}
 
 #ifdef __APPLE__
 	/* IN_Move is not called while disconnected. Discard raw movement there
@@ -7008,7 +7036,7 @@ void IN_SendKeyEvents (void)
 			if (event.button.button < 1 ||
 				event.button.button > sizeof(buttonremap) / sizeof(buttonremap[0]))
 			{
-				Con_Printf ("Ignored event for mouse button %d\n",
+				Con_DPrintf ("Ignored event for mouse button %d\n",
 					event.button.button);
 				break;
 			}
@@ -7276,6 +7304,9 @@ void IN_SendKeyEvents (void)
 	if (display_changed)
 		VID_OnDisplayChange ();
 
+	if (!full)
+		return;
+
 	SDL_Window *window = (SDL_Window *)VID_GetWindow();
 	SDL_WindowFlags focus = window ? SDL_GetWindowFlags(window) : 0;
 	Key_UpdateQCInputFocus((focus & SDL_WINDOW_MOUSE_FOCUS) != 0,
@@ -7318,4 +7349,14 @@ void IN_SendKeyEvents (void)
 		}
 	}
 	was_in_eyecam = (cl.modtype == 1 && cl.eyecam);
+}
+
+void IN_SendKeyEvents (void)
+{
+	IN_SendKeyEvents_Internal (true);
+}
+
+void IN_PollPendingEvents (void)
+{
+	IN_SendKeyEvents_Internal (false);
 }

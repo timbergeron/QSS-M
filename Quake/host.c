@@ -4026,9 +4026,7 @@ static void Host_LateInputPoll (void)
 	if (!Sys_HasPendingInput () && !IN_HasPendingEvents ())
 		return;
 
-	Key_UpdateForDest ();
-	IN_UpdateInputMode ();
-	Sys_SendKeyEvents ();
+	IN_PollPendingEvents ();
 	Cbuf_Execute ();
 	if (cls.state == ca_connected && cls.signon == SIGNONS && !cls.demoplayback)
 	{
@@ -4193,6 +4191,15 @@ void _Host_Frame (double time)
 		{
 			CL_ReadFromServerPackets (true, true);
 			read_before_send = true;
+		}
+
+		if (cl_lowlatency.value > 0 && cls.state == ca_connected && cls.signon == SIGNONS &&
+			!cls.demoplayback && !cl.paused && key_dest == key_game &&
+			host_net_accumtime >= host_netinterval &&
+			(Sys_HasPendingInput () || IN_HasPendingEvents ()))
+		{
+			IN_PollPendingEvents ();
+			Cbuf_Execute ();
 		}
 
 		remote_wakeup = Host_RemoteNetWakeupActive ();

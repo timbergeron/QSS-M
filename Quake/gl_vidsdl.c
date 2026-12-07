@@ -142,6 +142,7 @@ qboolean gl_anisotropy_able = false; //johnfitz
 float gl_max_anisotropy; //johnfitz
 qboolean gl_texture_NPOT = false; //ericw
 qboolean gl_vbo_able = false; //ericw
+qboolean gl_pbo_able = false;
 qboolean gl_glsl_able = false; //ericw
 GLint gl_max_texture_units = 0; //ericw
 GLint gl_max_texture_image_units = 0;
@@ -2280,20 +2281,23 @@ static void GL_CheckExtensions (void)
 		}
 	}
 
-	/* PBO readbacks need GL 2.1 (or ARB_pixel_buffer_object) and sync objects. */
+	/* Sync objects (GL 3.2 or GL_ARB_sync) are used by gl_finish 2 and PBO readbacks. */
 	GL_FenceSyncFunc = NULL;
 	GL_ClientWaitSyncFunc = NULL;
 	GL_DeleteSyncFunc = NULL;
-	if (gl_vbo_able && GL_MapBufferFunc && GL_UnmapBufferFunc &&
-		(gl_version_major > 2 || (gl_version_major == 2 && gl_version_minor >= 1) ||
-		 GL_ParseExtensionList (gl_extensions, "GL_ARB_pixel_buffer_object")) &&
-		(gl_version_major > 3 || (gl_version_major == 3 && gl_version_minor >= 2) ||
-		 GL_ParseExtensionList (gl_extensions, "GL_ARB_sync")))
+	if (gl_version_major > 3 || (gl_version_major == 3 && gl_version_minor >= 2) ||
+		GL_ParseExtensionList (gl_extensions, "GL_ARB_sync"))
 	{
 		GL_FenceSyncFunc = (PFNGLFENCESYNCPROC) SDL_GL_GetProcAddress ("glFenceSync");
 		GL_ClientWaitSyncFunc = (PFNGLCLIENTWAITSYNCPROC) SDL_GL_GetProcAddress ("glClientWaitSync");
 		GL_DeleteSyncFunc = (PFNGLDELETESYNCPROC) SDL_GL_GetProcAddress ("glDeleteSync");
 	}
+
+	/* PBO readbacks additionally require VBOs, buffer mapping, and GL 2.1 / GL_ARB_pixel_buffer_object. */
+	gl_pbo_able = (gl_vbo_able && GL_MapBufferFunc && GL_UnmapBufferFunc &&
+		GL_FenceSyncFunc && GL_ClientWaitSyncFunc && GL_DeleteSyncFunc &&
+		(gl_version_major > 2 || (gl_version_major == 2 && gl_version_minor >= 1) ||
+		 GL_ParseExtensionList (gl_extensions, "GL_ARB_pixel_buffer_object")));
 
 	if (gl_version_major > 4 || (gl_version_major == 4 && gl_version_minor >= 4) || GL_ParseExtensionList(gl_extensions, "GL_ARB_buffer_storage"))
 	{
@@ -2871,9 +2875,44 @@ GL_EndRendering
 */
 void GL_EndRendering (void)
 {
+	static qboolean gl_finish_fence_warned = false;
+	static qboolean gl_finish_vsync_warned = false;
+
+	if ((int)gl_finish.value != 2)
+		gl_finish_vsync_warned = false;
+
 	if (!scr_skipupdate)
 	{
 		SDL_GL_SwapWindow(draw_context);
+		if ((int)gl_finish.value == 2 && !cls.demoplayback && !cls.timedemo)
+		{
+			if (vid_vsync.value || vid_vsync_applied)
+			{
+				if (!gl_finish_vsync_warned)
+				{
+					Con_Printf ("gl_finish 2: bypassed while vid_vsync is enabled\n");
+					gl_finish_vsync_warned = true;
+				}
+			}
+			else if (GL_FenceSyncFunc && GL_ClientWaitSyncFunc && GL_DeleteSyncFunc)
+			{
+				GLsync sync = GL_FenceSyncFunc (GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+				if (sync)
+				{
+					GL_ClientWaitSyncFunc (sync, GL_SYNC_FLUSH_COMMANDS_BIT, 50000000ULL);
+					GL_DeleteSyncFunc (sync);
+				}
+			}
+			else
+			{
+				if (!gl_finish_fence_warned)
+				{
+					Con_Printf ("gl_finish 2: GL sync objects unavailable, falling back to glFinish\n");
+					gl_finish_fence_warned = true;
+				}
+				glFinish ();
+			}
+		}
 	}
 }
 

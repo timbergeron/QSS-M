@@ -22,6 +22,8 @@ cl_main_src = (ROOT / "Quake/cl_main.c").read_text(encoding="utf-8", errors="rep
 cl_input_src = (ROOT / "Quake/cl_input.c").read_text(encoding="utf-8", errors="replace")
 net_main_src = (ROOT / "Quake/net_main.c").read_text(encoding="utf-8", errors="replace")
 net_dgrm_src = (ROOT / "Quake/net_dgrm.c").read_text(encoding="utf-8", errors="replace")
+in_sdl_src = (ROOT / "Quake/in_sdl.c").read_text(encoding="utf-8", errors="replace")
+gl_rmain_src = (ROOT / "Quake/gl_rmain.c").read_text(encoding="utf-8", errors="replace")
 
 
 def extract_function(text, declaration):
@@ -42,10 +44,20 @@ def extract_function(text, declaration):
     raise RuntimeError(f"Could not find closing brace for {declaration}")
 
 
-# Static assertions on cvar flags and socket reset invariants.
+# Static assertions on cvar flags, input hooks, and socket reset invariants.
 assert 'cl_lowlatency = {"cl_lowlatency", "0", CVAR_ARCHIVE | CVAR_PROTECTED}' in host_src or \
        'cl_lowlatency = {"cl_lowlatency", "1", CVAR_ARCHIVE | CVAR_PROTECTED}' in host_src, \
        "cl_lowlatency must be declared with CVAR_ARCHIVE | CVAR_PROTECTED"
+assert 'gl_finish = {"gl_finish","0",CVAR_ARCHIVE};' in gl_rmain_src, \
+       "gl_finish must be archived (CVAR_ARCHIVE)"
+
+in_has_pending_src = extract_function(in_sdl_src, "qboolean IN_HasPendingEvents (void)")
+assert "#if !defined(_WIN32)" in in_has_pending_src and "SDL_PumpEvents ();" in in_has_pending_src, \
+       "IN_HasPendingEvents must pump SDL events on Linux/macOS"
+
+key_down_src = extract_function(cl_input_src, "void KeyDown (kbutton_t *b)")
+assert "b->downseq = ++key_down_seq;" in key_down_src, \
+       "KeyDown must stamp monotonic downseq for cl_iDrive"
 
 new_qsocket_src = extract_function(net_main_src, "qsocket_t *NET_NewQSocket (void)")
 for field in ("reliable_min_rtt_cur", "reliable_min_rtt_prev",
@@ -74,6 +86,7 @@ production = "\n".join([
     extract_function(cl_main_src, "void CL_NoteCmdAck (int seq, double wall_now)"),
     extract_function(cl_main_src, "double CL_ComputeSendPhaseCorrection (double send_wall, double net_interval)"),
     extract_function(cl_input_src, "float CL_KeyState (kbutton_t *key, qboolean isfinal)"),
+    extract_function(cl_input_src, "void CL_BaseMove (usercmd_t *cmd, qboolean isfinal)"),
 ])
 
 
@@ -94,7 +107,17 @@ typedef uint64_t Uint64;
 #define CLAMP(a,b,c) ((b) < (a) ? (a) : (b) > (c) ? (c) : (b))
 
 typedef struct { float value; } cvar_t;
-typedef struct { int down[2]; int state; double downtime; double uptime; } kbutton_t;
+typedef struct { int down[2]; int state; double downtime; double uptime; uint64_t downseq; } kbutton_t;
+typedef struct { float viewangles[3]; float forwardmove; float sidemove; float upmove; } usercmd_t;
+#define Q_memset memset
+#define VectorCopy(a,b) do { (b)[0]=(a)[0]; (b)[1]=(a)[1]; (b)[2]=(a)[2]; } while (0)
+static cvar_t cl_forwardspeed = {200.0f}, cl_backspeed = {200.0f}, cl_sidespeed = {350.0f};
+static cvar_t cl_upspeed = {200.0f}, cl_noclip_speed = {600.0f}, cl_iDrive = {1.0f};
+static cvar_t cl_alwaysrun = {1.0f}, cl_movespeedkey = {2.0f};
+static kbutton_t in_strafe, in_right, in_left, in_moveright, in_moveleft;
+static kbutton_t in_up, in_down, in_klook, in_forward, in_back, in_speed;
+static qboolean CL_FastNoclipActive (void) { return false; }
+float CL_KeyState (kbutton_t *key, qboolean isfinal);
 
 enum { ca_disconnected, ca_connected };
 #define SIGNONS 4
@@ -170,7 +193,7 @@ static qsocket_t mock_sock;
 
 static struct { int state, signon, demoplayback, timedemo; qsocket_t *netcon; } cls = {ca_connected, SIGNONS, 0, 0, &mock_sock};
 static struct { int active; } sv = {0};
-static struct { double time, oldtime, mtime[2], lastcmdtime; } cl = {0.0, 0.0, {0.0, 0.0}, 0.0};
+static struct { double time, oldtime, mtime[2], lastcmdtime; float viewangles[3]; } cl = {0.0, 0.0, {0.0, 0.0}, 0.0, {0.0f, 0.0f, 0.0f}};
 static qboolean isDedicated = false;
 static qboolean netdiag_active = false;
 static double realtime = 0.0, oldrealtime = 0.0, host_frametime = 0.0;
@@ -1011,6 +1034,43 @@ static void test_negative_accum_disable_isolation_no_stall (void)
 	assert (host_net_accumtime >= host_netinterval);
 }
 
+static void test_idrive_same_frame_opposite_keys (void)
+{
+	usercmd_t cmd;
+
+	reset_state ();
+	memset (&in_strafe, 0, sizeof (in_strafe));
+	memset (&in_right, 0, sizeof (in_right));
+	memset (&in_left, 0, sizeof (in_left));
+	memset (&in_moveright, 0, sizeof (in_moveright));
+	memset (&in_moveleft, 0, sizeof (in_moveleft));
+	memset (&in_up, 0, sizeof (in_up));
+	memset (&in_down, 0, sizeof (in_down));
+	memset (&in_klook, 0, sizeof (in_klook));
+	memset (&in_forward, 0, sizeof (in_forward));
+	memset (&in_back, 0, sizeof (in_back));
+	memset (&in_speed, 0, sizeof (in_speed));
+
+	/* Both opposite strafe keys pressed in the SAME frame (identical downtime
+	 * == realtime), but moveright pressed after moveleft (downseq 2 > 1).
+	 * cl_iDrive must pick moveright instead of tying and cancelling to 0. */
+	cl_iDrive.value = 1.0f;
+	in_moveleft.state = 1 | 2;
+	in_moveleft.downtime = 5.0;
+	in_moveleft.downseq = 1;
+	in_moveright.state = 1 | 2;
+	in_moveright.downtime = 5.0;
+	in_moveright.downseq = 2;
+
+	CL_BaseMove (&cmd, false);
+	assert (cmd.sidemove > 0.0f);
+
+	/* Reverse order: moveleft pressed after moveright in same frame wins left. */
+	in_moveleft.downseq = 3;
+	CL_BaseMove (&cmd, false);
+	assert (cmd.sidemove < 0.0f);
+}
+
 int main (void)
 {
 	test_guardrails ();
@@ -1018,6 +1078,7 @@ int main (void)
 	test_late_snapshot_monotonic_cmd_timestamps ();
 	test_uncapped_negative_maxfps_throttle ();
 	test_button_edge_preservation ();
+	test_idrive_same_frame_opposite_keys ();
 	test_netfps_probe_model ();
 	test_phase_lock_convergence ();
 	test_classic_rtt_expiry_and_bucket_rotation ();

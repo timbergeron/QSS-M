@@ -686,6 +686,7 @@ typedef struct
 	int		state;			// low bit is down state
 	double	downtime;		// when KeyDown() last time called for that button -- woods #idrive
 	double	uptime;			// when KeyUp() last time called for that button -- woods #idrive
+	uint64_t downseq;		// monotonic press order for same-frame cl_iDrive tie-breaking
 } kbutton_t;
 
 extern	kbutton_t	in_mlook, in_klook;

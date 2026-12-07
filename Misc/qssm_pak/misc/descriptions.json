@@ -1085,7 +1085,7 @@
   {
    "name": "cl_lowlatency",
    "short": "Reduces remote multiplayer input and network latency (0 off, 1 low-latency wakeups/aim, 2 adds PEXT2 phase steering).",
-   "long": "Mode 1 decouples remote multiplayer move sends from render-frame caps, flushes reliable commands immediately on input, and drains fresh mouse motion right before rendering. Mode 2 additionally enables closed-loop server-tick phase steering on PEXT2 servers when RTT and jitter permit. Protected from server stuffcmds."
+   "long": "Mode 1 decouples remote multiplayer move sends from render-frame caps, flushes reliable commands immediately on input, and drains fresh keyboard/mouse input right before sending and rendering. Mode 2 additionally enables closed-loop server-tick phase steering on PEXT2 servers when RTT and jitter permit. Protected from server stuffcmds."
   },
   {
    "name": "cl_mapshots",
@@ -1848,8 +1848,8 @@
   },
   {
    "name": "gl_finish",
-   "short": "Waits for OpenGL to finish after each frame when enabled.",
-   "long": "Toggle the calling of the gl_finish() OpenGL function after each rendered frame."
+   "short": "Synchronizes CPU with OpenGL after each frame (0 off, 1 glFinish, 2 post-swap GPU fence).",
+   "long": "Controls per-frame OpenGL synchronization to reduce GPU frame-queue latency. 0 disables synchronization, 1 calls glFinish() each frame, and 2 waits on a post-swap GPU fence (glFenceSync) when VSync, demos, and timedemos are off."
   },
   {
    "name": "gl_flashblend",

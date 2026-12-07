@@ -97,6 +97,7 @@ int IN_GetLastActiveDeviceType (void);
 
 void IN_SendKeyEvents (void);
 // used as a callback for Sys_SendKeyEvents() by some drivers
+void IN_PollPendingEvents (void);
 qboolean IN_HasPendingEvents (void);
 
 qboolean IN_PasteClipboardFile (void);

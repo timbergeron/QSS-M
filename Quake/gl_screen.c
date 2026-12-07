@@ -7163,7 +7163,7 @@ static qboolean SCR_ScreenshotReadback (scr_screenshot_job_t *job)
 	GLint binding, alignment;
 	GLenum error;
 
-	if (!scr_screenshot_thread || !GL_FenceSyncFunc || !GL_ClientWaitSyncFunc ||
+	if (!scr_screenshot_thread || !gl_pbo_able || !GL_FenceSyncFunc || !GL_ClientWaitSyncFunc ||
 		!GL_DeleteSyncFunc || scr_screenshot_readback_count == SCR_SCREENSHOT_MAX_OUTSTANDING)
 		return false;
 

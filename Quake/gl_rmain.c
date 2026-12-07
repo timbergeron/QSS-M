@@ -88,7 +88,7 @@ cvar_t	r_wateralpha = {"r_wateralpha","1",CVAR_ARCHIVE};
 cvar_t	r_dynamic = {"r_dynamic","1",CVAR_ARCHIVE};
 cvar_t	r_novis = {"r_novis","0",CVAR_ARCHIVE};
 
-cvar_t	gl_finish = {"gl_finish","0",CVAR_NONE};
+cvar_t	gl_finish = {"gl_finish","0",CVAR_ARCHIVE};
 cvar_t	gl_clear = {"gl_clear","1",CVAR_NONE};
 cvar_t	gl_cull = {"gl_cull","1",CVAR_NONE};
 cvar_t	gl_smoothmodels = {"gl_smoothmodels","1",CVAR_NONE};
@@ -4917,7 +4917,7 @@ void R_RenderView (void)
 		rs_brushpolys = rs_aliaspolys = rs_skypolys =
 		rs_dynamiclightmaps = rs_aliaspasses = rs_skypasses = rs_brushpasses = 0;
 	}
-	else if (gl_finish.value)
+	else if (gl_finish.value && (int)gl_finish.value != 2)
 		glFinish ();
 
 	if (lightmaps_latecached)

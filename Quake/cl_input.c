@@ -95,6 +95,8 @@ static void In_Water(int contents) // woods #detectwater
 	}
 }
 
+static uint64_t	key_down_seq;
+
 void KeyDown (kbutton_t *b)
 {
 	int		k;
@@ -136,6 +138,7 @@ void KeyDown (kbutton_t *b)
 		return;		// still down
 	b->state |= 1 + 2;	// down + impulse down
 	b->downtime = realtime; // woods #idrive
+	b->downseq = ++key_down_seq;
 }
 
 void KeyUp (kbutton_t *b)
@@ -501,9 +504,9 @@ void CL_BaseMove (usercmd_t *cmd, qboolean isfinal)
 
 			if (s1 && s2)
 			{
-				if (in_right.downtime > in_left.downtime)
+				if (in_right.downseq > in_left.downseq)
 					s2 = 0;
-				if (in_right.downtime < in_left.downtime)
+				else if (in_right.downseq < in_left.downseq)
 					s1 = 0;
 			}
 			cmd->sidemove += side_speed * s1;
@@ -513,9 +516,9 @@ void CL_BaseMove (usercmd_t *cmd, qboolean isfinal)
 		s2 = CL_KeyState (&in_moveleft, isfinal);
 		if (s1 && s2)
 		{
-			if (in_moveright.downtime > in_moveleft.downtime)
+			if (in_moveright.downseq > in_moveleft.downseq)
 				s2 = 0;
-			if (in_moveright.downtime < in_moveleft.downtime)
+			else if (in_moveright.downseq < in_moveleft.downseq)
 				s1 = 0;
 		}
 		cmd->sidemove += side_speed * s1;
@@ -524,9 +527,9 @@ void CL_BaseMove (usercmd_t *cmd, qboolean isfinal)
 		s2 = CL_KeyState (&in_down, isfinal);
 		if (s1 && s2)
 		{
-			if (in_up.downtime > in_down.downtime)
+			if (in_up.downseq > in_down.downseq)
 				s2 = 0;
-			if (in_up.downtime < in_down.downtime)
+			else if (in_up.downseq < in_down.downseq)
 				s1 = 0;
 		}
 
@@ -539,9 +542,9 @@ void CL_BaseMove (usercmd_t *cmd, qboolean isfinal)
 			s2 = CL_KeyState (&in_back, isfinal);
 			if (s1 && s2)
 			{
-				if (in_forward.downtime > in_back.downtime)
+				if (in_forward.downseq > in_back.downseq)
 					s2 = 0;
-				if (in_forward.downtime < in_back.downtime)
+				else if (in_forward.downseq < in_back.downseq)
 					s1 = 0;
 			}
 			cmd->forwardmove += forward_speed * s1;
