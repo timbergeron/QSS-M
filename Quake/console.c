@@ -2252,6 +2252,7 @@ static void Con_Print (const char *txt)
 	qboolean	gold_digits;
 	qboolean	boundary, skipnotify;
 	static int fixline = 0; // woods #confilter
+	static qboolean backpackline = false; // inside a "You get ..." line #confilter
 	conautolink_t	autolink; // woods #conurl
 	const char	*src;
 	qboolean	in_url;
@@ -2368,8 +2369,15 @@ static void Con_Print (const char *txt)
 		if ((!strcmp(txt, "Smoothing ")) || (!strcmp(txt, "OFF "))) // "smoothing OFF" woods #observer
 			strncpy(cl.observer, "n", sizeof(cl.observer));
 
+		// Backpack contents arrive as separate prints that reuse the weapon pickup
+		// names ("You get " "the " "Rocket Launcher" ", " ...): keep the whole line.
+		if (!strcmp(txt, "You get "))
+			backpackline = true;
+		else if (strchr(txt, '\n'))
+			backpackline = false;
+
 		if     // other messages, exact cases
-			((
+			(!backpackline && (
 				!strcmp(txt, "Quad Damage is wearing off\n") ||
 				!strcmp(txt, "Protection is almost burned out\n") ||
 				!strcmp(txt, "no weapon.\n") ||
@@ -2383,7 +2391,7 @@ static void Con_Print (const char *txt)
 				!strcmp(txt, "Super Nailgun") ||
 				!strcmp(txt, "Thunderbolt") ||
 				!strcmp(txt, "Double-barrelled Shotgun") ||
-				!strcmp(txt, "nailgun") ||
+				!q_strcasecmp(txt, "nailgun") || // "Nailgun" in some mods
 				!strcmp(txt, "nails") ||
 				!strcmp(txt, "cells") ||
 				!strcmp(txt, "rockets") ||
