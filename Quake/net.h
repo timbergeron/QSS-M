@@ -44,6 +44,11 @@ extern int		net_hostport;
 
 extern cvar_t		hostname;
 
+#define MAX_AUTO_HOSTNAME	16	// same limit as the Setup field and slist column
+qboolean NET_HostnameIsAuto (void);
+void	NET_BuildAutoHostname (const char *playername, char *out, size_t outsize);
+void	NET_SetAutoHostname (const char *playername);
+
 extern	double		net_time;
 extern	sizebuf_t	net_message;
 extern	int		net_activeconnections;

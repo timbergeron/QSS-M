@@ -5535,7 +5535,9 @@ static void SV_SpawnServer_Load (const char *server)
 	SV_BuildReconnectMessage (&reconnect_named_msg, reconnect_named_data, sizeof(reconnect_named_data), server);
 
 	// let's not have any servers with no name
-	if (hostname.string[0] == 0)
+	if (cls.state != ca_dedicated && NET_HostnameIsAuto ())
+		NET_SetAutoHostname (cl_name.string);
+	else if (hostname.string[0] == 0)
 		Cvar_Set ("hostname", "UNNAMED");
 	scr_centertime_off = 0;
 

@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "arch_def.h"
 #include "net_sys.h"
 #include "quakedef.h"
+#include "q_ctype.h"
 #include "net_defs.h"
 #include "net_dgrm.h"
 #ifdef _WIN32
@@ -161,6 +162,65 @@ cvar_t	net_getdomainname = {"net_getdomainname","0",CVAR_NONE};
 cvar_t	net_connectattempts = {"net_connectattempts","3",CVAR_ARCHIVE}; // woods #connectretry
 cvar_t	hostname = {"hostname", "UNNAMED", CVAR_SERVERINFO};
 cvar_t	net_master_ignore = {"net_master_ignore", "159.196.122.212", CVAR_ARCHIVE};
+
+static char	auto_hostname[MAX_AUTO_HOSTNAME];	// last hostname derived from the player name
+
+/*
+===================
+NET_HostnameIsAuto
+
+True while nobody has chosen a hostname, so it may follow the player name.
+===================
+*/
+qboolean NET_HostnameIsAuto (void)
+{
+	return !hostname.string[0] || !strcmp (hostname.string, "UNNAMED") ||
+		(auto_hostname[0] && !strcmp (hostname.string, auto_hostname));
+}
+
+/*
+===================
+NET_BuildAutoHostname
+
+"woods" -> "woods (sv)". The suffix is dropped when it would not fit whole,
+and default, unreadable or oversized names give "UNNAMED".
+===================
+*/
+void NET_BuildAutoHostname (const char *playername, char *out, size_t outsize)
+{
+	static const char suffix[] = " (sv)";
+	char	name[64];
+	size_t	len = 0;
+	qboolean readable = false;
+
+	for (; *playername && len < sizeof(name) - 1; playername++)
+	{
+		unsigned char c = (unsigned char)dequake[(unsigned char)*playername];
+
+		if (c < 32 || c > 126 || c == '"' || c == '\\')
+			continue;	// not safe in serverinfo
+		if (c == ' ' && !len)
+			continue;
+		if (q_isalnum (c))
+			readable = true;
+		name[len++] = (char)c;
+	}
+	while (len && name[len - 1] == ' ')
+		len--;
+	name[len] = '\0';
+
+	if (!readable || len >= MAX_AUTO_HOSTNAME || !q_strcasecmp (name, "player"))
+		q_strlcpy (out, "UNNAMED", outsize);
+	else
+		q_snprintf (out, outsize, "%s%s", name,
+			len + sizeof(suffix) <= MAX_AUTO_HOSTNAME ? suffix : "");
+}
+
+void NET_SetAutoHostname (const char *playername)
+{
+	NET_BuildAutoHostname (playername, auto_hostname, sizeof(auto_hostname));
+	Cvar_SetQuick (&hostname, auto_hostname);
+}
 
 // these two macros are to make the code more readable
 #define sfunc	net_drivers[sock->driver]

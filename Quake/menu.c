@@ -9046,7 +9046,8 @@ void M_Menu_Setup_f (void)
 		from_namemaker = !from_namemaker;
 	else
 		q_strlcpy(setup_myname, cl_name.string, sizeof(setup_myname));
-	q_strlcpy(setup_hostname, hostname.string, sizeof(setup_hostname));
+	// an automatic hostname is drawn as a hint, leaving the field empty
+	q_strlcpy(setup_hostname, NET_HostnameIsAuto() ? "" : hostname.string, sizeof(setup_hostname));
 	setup_top = setup_oldtop = CL_PLColours_Parse(cl_topcolor.string);
 	setup_bottom = setup_oldbottom = CL_PLColours_Parse(cl_bottomcolor.string);
 	M_TextField_Init(&setup_hostname_field, setup_hostname, 15, false);
@@ -9166,7 +9167,14 @@ void M_Setup_Draw (void)
 	M_Print (64, setup_cursor_table[SETUP_CURSOR_HOSTNAME], "Hostname");
 	M_DrawTextBox (160, setup_cursor_table[SETUP_CURSOR_HOSTNAME] - 8, 16, 1);
 	M_TextField_DrawHighlight(&setup_hostname_field, 168, setup_cursor_table[SETUP_CURSOR_HOSTNAME]);
-	M_Print (168, setup_cursor_table[SETUP_CURSOR_HOSTNAME], setup_hostname);
+	if (setup_hostname[0])
+		M_Print (168, setup_cursor_table[SETUP_CURSOR_HOSTNAME], setup_hostname);
+	else
+	{
+		char auto_name[MAX_AUTO_HOSTNAME];
+		NET_BuildAutoHostname(setup_myname, auto_name, sizeof(auto_name));
+		M_PrintRGBA(168, setup_cursor_table[SETUP_CURSOR_HOSTNAME], auto_name, CL_PLColours_Parse("0xffffff"), 0.5f, false);
+	}
 
 	M_Print (64, setup_cursor_table[SETUP_CURSOR_NAME], "Your name");
 	M_DrawTextBox (160, setup_cursor_table[SETUP_CURSOR_NAME] - 8, 16, 1);
@@ -9490,7 +9498,9 @@ forward:
 		// setup_cursor == SETUP_CURSOR_ACCEPT (OK)
 		if (Q_strcmp(cl_name.string, setup_myname) != 0)
 			Cbuf_AddText ( va ("name \"%s\"\n", setup_myname) );
-		if (Q_strcmp(hostname.string, setup_hostname) != 0)
+		if (!setup_hostname[0])
+			NET_SetAutoHostname(setup_myname);
+		else if (Q_strcmp(hostname.string, setup_hostname) != 0)
 			Cvar_Set("hostname", setup_hostname);
 		if (!CL_PLColours_Equals(setup_top, setup_oldtop) || !CL_PLColours_Equals(setup_bottom, setup_oldbottom))
 			Cbuf_AddText( va ("color %s %s\n", CL_PLColours_ToString(setup_top), CL_PLColours_ToString(setup_bottom)) );
