@@ -28,6 +28,10 @@ source = r'''
 #include "q_ctype.h"
 #include <assert.h>
 #include <strings.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #define vsnprintf_func vsnprintf
 #define DOWNLOAD_MODS_MAX_URL 1024
 #define DOWNLOAD_MODS_MAX_MANIFEST_BYTES (1024 * 1024)
@@ -37,6 +41,18 @@ static unsigned int modmetadata_revision;
 static qboolean modmetadata_initialized;
 static char modmetadata_source[DOWNLOAD_MODS_MAX_URL];
 quakeparms_t *host_parms;
+qboolean isDedicated;
+enum m_state_e m_state = m_downloadmods;
+char com_basedir[MAX_OSPATH];
+void COM_MarkLoadCacheStale(void) {}
+int Sys_FileType(const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0) return FS_ENT_NONE;
+    return S_ISDIR(st.st_mode) ? FS_ENT_DIRECTORY : FS_ENT_FILE;
+}
+static void touch(const char *path) {
+    FILE *file = fopen(path, "wb"); assert(file); fclose(file);
+}
 static char configured_source[1024] = "https://example.com/one";
 static int fetches, clears, rebuilds;
 static void M_DownloadMods_StartFetch(qboolean force) { (void)force; fetches++; }
@@ -54,7 +70,8 @@ static qboolean M_DownloadMods_ApplyManifestJson(const char *text, int *count) {
 }
 void Sys_Error(const char *fmt, ...) { (void)fmt; abort(); }
 '''
-source += '\n'.join(function(common, n) for n in ('Vec_Grow', 'Vec_Free', 'q_strcasecmp', 'q_vsnprintf', 'q_snprintf', 'UTF8_WriteCodePoint'))
+source += '\n'.join(function(common, n) for n in ('Vec_Grow', 'Vec_Free', 'q_strcasecmp', 'q_vsnprintf', 'q_snprintf', 'UTF8_WriteCodePoint',
+    'COM_UserRoot', 'COM_TryMkdir', 'COM_BackupsFilePath'))
 source += '\n' + '\n'.join(function(menu, n) for n in (
     'M_DownloadMods_InstallDirNameOkay', 'M_DownloadMods_ManifestString',
     'M_ModMetadata_ApplyJson', 'M_ModMetadata_CachePath', 'M_ModMetadata_SaveCache',
@@ -68,6 +85,9 @@ static void expect(const char *dir, const char *title) {
 }
 int main(int argc, char **argv) {
     quakeparms_t parms = {0}; host_parms = &parms; parms.userdir = argv[1];
+    isDedicated = true;
+    assert(M_ModMetadata_Revision() == 0 && fetches == 0);
+    isDedicated = false;
     assert(M_ModMetadata_Revision() == 1);
     assert(fetches == 1 && clears == 1 && rebuilds == 1);
     const char *valid = "{\"mods\":[{\"install_dir\":\"newjam\",\"title\":\"New Jam\"}]}";
@@ -94,6 +114,37 @@ int main(int argc, char **argv) {
     q_strlcpy(configured_source, "https://example.com/one", sizeof(configured_source));
     expect("newjam", "New Jam"); /* source switch restores its cached catalogue */
     char path[MAX_OSPATH]; assert(M_ModMetadata_CachePath(path, sizeof(path)));
+    assert(strstr(path, "/id1/backups/modmetadata.cache"));
+    /* a cache from an older build moves, and never replaces a newer one */
+    char legacy[MAX_OSPATH]; q_snprintf(legacy, sizeof(legacy), "%s/modmetadata.cache", argv[1]);
+    assert(rename(path, legacy) == 0);
+    VEC_FREE(modmetadata_items); modmetadata_initialized = false;
+    expect("newjam", "New Jam");
+    assert(Sys_FileType(path) && !Sys_FileType(legacy));
+    touch(legacy);
+    VEC_FREE(modmetadata_items); modmetadata_initialized = false;
+    expect("newjam", "New Jam");
+    assert(!Sys_FileType(legacy));
+    /* -basedir without a separate userdir: the executable's cache is not ours */
+    char found[MAX_OSPATH];
+    parms.basedir = parms.userdir;
+    q_snprintf(com_basedir, sizeof(com_basedir), "%s/other", argv[1]);
+    COM_TryMkdir(com_basedir);
+    touch(legacy);
+    assert(M_ModMetadata_CachePath(found, sizeof(found)));
+    assert(!strncmp(found, com_basedir, strlen(com_basedir)) && strstr(found, "/id1/backups/"));
+    assert(!Sys_FileType(found) && Sys_FileType(legacy));
+    touch(found);
+    assert(M_ModMetadata_CachePath(found, sizeof(found)) && Sys_FileType(legacy));
+    remove(legacy);
+    /* id1/backups cannot be created: not fatal, and the old file stays in use */
+    q_snprintf(com_basedir, sizeof(com_basedir), "%s/blocked", argv[1]);
+    COM_TryMkdir(com_basedir);
+    q_snprintf(legacy, sizeof(legacy), "%s/id1", com_basedir); touch(legacy);
+    q_snprintf(legacy, sizeof(legacy), "%s/modmetadata.cache", com_basedir); touch(legacy);
+    assert(M_ModMetadata_CachePath(found, sizeof(found)));
+    assert(!strcmp(found, legacy) && Sys_FileType(legacy));
+    parms.basedir = NULL; com_basedir[0] = 0;
     FILE *file = fopen(path, "wb"); assert(file);
     fprintf(file, "%s\n{broken", modmetadata_source); fclose(file);
     M_ModMetadata_LoadCache(); expect("newjam", "New Jam");

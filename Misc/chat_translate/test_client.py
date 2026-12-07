@@ -45,8 +45,11 @@ class ClientMock(MockProvider):
 async def main(sanitize=False):
     common = (ROOT / "Quake/common.c").read_text()
     # The Unicode fallback is production code too, not a test approximation.
-    unicode = '#include "quakedef.h"\n'
+    unicode = '#include "quakedef.h"\n#include <sys/stat.h>\n'
     unicode += function(common, "size_t UTF8_WriteCodePoint(")
+    unicode += function(common, "const char *COM_UserRoot (")
+    unicode += function(common, "static void COM_TryMkdir (")
+    unicode += function(common, "qboolean COM_BackupsFilePath (")
     start = common.index("static uint32_t UTF8_ReadCodePoint")
     unicode += common[start:common.index("\nvoid SetChatInfo", start)]
     with tempfile.TemporaryDirectory(prefix="qssm-translate-") as directory:
@@ -60,7 +63,11 @@ async def main(sanitize=False):
         types_end = menu.index("} menulist_t;", types_start) + len("} menulist_t;")
         ticker_start = menu.rfind("typedef struct", 0, menu.index("} menuticker_t;"))
         ticker_end = menu.index("} menuticker_t;", ticker_start) + len("} menuticker_t;")
-        (directory / "translation-list-types.inc").write_text(menu[types_start:types_end] + "\n" + menu[ticker_start:ticker_end])
+        bounds = "\n".join(line for line in menu.splitlines()
+                           if line.startswith(("static int m_left", "#define M_LIST_COLS",
+                                               "#define M_EXTRA_ROWS", "#define M_BOTTOM(")))
+        (directory / "translation-list-types.inc").write_text(
+            bounds + "\n" + menu[types_start:types_end] + "\n" + menu[ticker_start:ticker_end])
         lists_start = menu.index("void M_List_AutoScroll(")
         lists_end = menu.index("void M_DeletePrevWord(", lists_start)
         (directory / "translation-list.inc").write_text(menu[lists_start:lists_end] +
@@ -81,7 +88,9 @@ async def main(sanitize=False):
         compiler = shlex.split(os.environ.get("CC", "cc"))
         sanitizers = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if sanitize else []
         subprocess.run([*compiler, "-std=gnu11", "-g", "-Wall", "-Wextra", "-Werror",
-                        "-Wno-missing-field-initializers", "-DQSSM_TRANSLATE_TEST",
+                        "-Wno-missing-field-initializers",
+                        "-Wno-unused-function",  # list helpers this menu does not call
+                        "-DQSSM_TRANSLATE_TEST",
                         "-I" + str(ROOT / "Quake"), "-I" + str(directory), str(HERE / "client_harness.c"), str(source),
                         "-o", str(binary), *sanitizers, *flags, "-lm"], check=True)
         provider = ClientMock()

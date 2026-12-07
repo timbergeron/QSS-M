@@ -2548,6 +2548,68 @@ void COM_CreatePath (char *path)
 	}
 }
 
+/*
+============
+COM_UserRoot
+
+The directory holding the user's game directories: the userdir where there is
+a separate one, otherwise the basedir in use (which honours -basedir).
+============
+*/
+const char *COM_UserRoot (void)
+{
+	return host_parms && host_parms->userdir && host_parms->userdir != host_parms->basedir ?
+		host_parms->userdir : com_basedir;
+}
+
+// Sys_mkdir is fatal on failure; a read-only install must still start.
+static void COM_TryMkdir (const char *path)
+{
+	COM_MarkLoadCacheStale ();
+#ifdef _WIN32
+	CreateDirectoryA (path, NULL);
+#else
+	(void) mkdir (path, 0777);
+#endif
+}
+
+/*
+============
+COM_BackupsFilePath
+
+Builds the path of a mod-independent engine file in id1/backups, creating the
+directory if possible. A file still at the legacy path (optional) is moved
+there first. An existing new file always wins, and if the move fails the legacy
+path is returned so its data stays in use.
+============
+*/
+qboolean COM_BackupsFilePath (char *path, size_t path_size, const char *filename, const char *legacy)
+{
+	const char *root = COM_UserRoot ();
+	char dir[MAX_OSPATH];
+
+	if (!*root || (size_t)q_snprintf (path, path_size, "%s/id1/backups/%s", root, filename) >= path_size ||
+		(size_t)q_snprintf (dir, sizeof(dir), "%s/id1/backups", root) >= sizeof(dir))
+	{
+		path[0] = '\0';
+		return false;
+	}
+	if (!(Sys_FileType (dir) & FS_ENT_DIRECTORY))
+	{
+		char *leaf = strrchr (dir, '/');
+		*leaf = '\0';
+		COM_TryMkdir (dir);
+		*leaf = '/';
+		COM_TryMkdir (dir);
+	}
+
+	if (legacy && *legacy && !(Sys_FileType (path) & FS_ENT_FILE) &&
+		(Sys_FileType (legacy) & FS_ENT_FILE) && rename (legacy, path) != 0 &&
+		!(Sys_FileType (path) & FS_ENT_FILE))
+		return (size_t)q_strlcpy (path, legacy, path_size) < path_size;
+	return true;
+}
+
 struct com_negative_cache_entry_s
 {
 	char *key1;

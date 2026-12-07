@@ -40005,6 +40005,16 @@ static qboolean M_DownloadMods_Rmdir(const char *path)
 #endif
 }
 
+/* rmdir only succeeds once empty, so another instance's files are safe. */
+static void M_DownloadMods_RemoveEmptyStagingRoot(void)
+{
+	char root[MAX_OSPATH];
+
+	if (!isDedicated && com_basedir[0] && (size_t)q_snprintf(root,
+		sizeof(root), "%s/qssm-downloads", com_basedir) < sizeof(root))
+		M_DownloadMods_Rmdir(root);
+}
+
 static qboolean M_DownloadMods_PathInStagingRoot(const char *path)
 {
 	char staging_root[MAX_OSPATH];
@@ -40310,6 +40320,8 @@ static void M_DownloadMods_RemoveTempFiles(void)
 		unlink(downloadmodinstall.joined_zip);
 		downloadmodinstall.joined_zip[0] = '\0';
 	}
+
+	M_DownloadMods_RemoveEmptyStagingRoot();
 }
 
 static void M_DownloadMods_FinishInstall(qboolean success, const char *message)
@@ -41043,6 +41055,7 @@ void M_DownloadMods_Shutdown(void)
 
 	if (!mutex)
 	{
+		M_DownloadMods_RemoveEmptyStagingRoot(); /* left by older builds */
 		M_DownloadMods_ShutdownFetch();
 		return;
 	}
@@ -42175,12 +42188,21 @@ done:
 }
 
 /* The first line binds the cached JSON to its exact configured source. Keep
- * this outside gamedirs so changing mods never changes the cached catalogue. */
+ * this in the shared id1/backups so changing mods never changes the cached catalogue. */
 static qboolean M_ModMetadata_CachePath(char *path, size_t size)
 {
-	const char *root = host_parms ? host_parms->userdir : NULL;
-	return root && *root && (size_t)q_snprintf(path, size,
-		"%s/modmetadata.cache", root) < size;
+	char legacy[MAX_OSPATH];
+
+	/* Older builds kept this at the top of the user directory. With -basedir
+	 * that was beside the executable, which belongs to another install. */
+	if ((size_t)q_snprintf(legacy, sizeof(legacy),
+		"%s/modmetadata.cache", COM_UserRoot()) >= sizeof(legacy))
+		legacy[0] = '\0';
+	if (!COM_BackupsFilePath(path, size, "modmetadata.cache", legacy))
+		return false;
+	if (legacy[0] && strcmp(path, legacy))
+		remove(legacy); /* superseded, and only a cache */
+	return true;
 }
 
 static void M_ModMetadata_SaveCache(const char *text)
@@ -42248,8 +42270,12 @@ done:
 static void M_ModMetadata_EnsureSource(void)
 {
 	char source[DOWNLOAD_MODS_MAX_URL];
-	qboolean source_ok = M_DownloadMods_ManifestUrl(source, sizeof(source));
+	qboolean source_ok;
 
+	if (isDedicated)
+		return; /* titles are only shown by the menus and Discord */
+
+	source_ok = M_DownloadMods_ManifestUrl(source, sizeof(source));
 	if (!source_ok)
 		source[0] = '\0';
 	if (modmetadata_initialized && !strcmp(source, modmetadata_source))

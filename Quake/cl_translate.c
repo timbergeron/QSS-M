@@ -1892,15 +1892,9 @@ void CL_Translate_Init (void)
 	SDL_SetAtomicInt(&tr_generation, 1);
 	SDL_SetAtomicInt(&tr_stopping, 0);
 	{
-		char directory[MAX_OSPATH];
-		const char *root = host_parms && host_parms->userdir && host_parms->userdir != host_parms->basedir ?
-			host_parms->userdir : com_basedir;
-		tr_rules_path[0] = 0;
-		if (root && *root && (size_t)q_snprintf(directory, sizeof(directory), "%s/id1", root) < sizeof(directory))
-		{
-			Sys_mkdir(directory);
-			if ((size_t)q_snprintf(tr_rules_path, sizeof(tr_rules_path), "%s/chat_translate_rules.txt", directory) >= sizeof(tr_rules_path)) tr_rules_path[0] = 0;
-		}
+		char legacy[MAX_OSPATH];
+		if ((size_t)q_snprintf(legacy, sizeof(legacy), "%s/id1/chat_translate_rules.txt", COM_UserRoot()) >= sizeof(legacy)) legacy[0] = 0;
+		if (!COM_BackupsFilePath(tr_rules_path, sizeof(tr_rules_path), "chat_translate_rules.txt", legacy)) tr_rules_path[0] = 0;
 		TR_LoadRules();
 		tr_rules_dirty = true;
 		tr_rules_paused = false;

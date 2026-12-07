@@ -325,6 +325,8 @@ qboolean COM_DownloadPackageNameOkay(const char *filename);
 void COM_DefaultExtension (char *path, const char *extension, size_t len); // woods #locext
 const char *COM_FileGetExtension (const char *in); /* doesn't return NULL */
 void COM_CreatePath (char *path);
+const char *COM_UserRoot (void);
+qboolean COM_BackupsFilePath (char *path, size_t path_size, const char *filename, const char *legacy);
 qboolean ZIP_Extract(const char *zipfile, const char *outdir);
 qboolean ZIP_ExtractMod(const char *zipfile, const char *outdir);
 typedef qboolean (*zip_cancel_fn_t)(void);

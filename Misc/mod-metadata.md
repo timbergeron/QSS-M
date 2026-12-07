@@ -24,11 +24,13 @@ blank first line. Otherwise the manifest title wins, followed by the engine's
 existing content detection. Unknown folders retain the existing folder label.
 Renamed folders can still be identified by the built-in content detection.
 
-`modmetadata.cache` in the engine user directory stores the source URL and JSON.
+`id1/backups/modmetadata.cache` in the engine user directory stores the source URL
+and JSON. A cache left at the top of that directory by an older build is moved there.
 Invalid or failed responses retain the last valid metadata and cache. Writes use
 a temporary file and replacement; switching repositories clears the in-memory
 metadata and accepts disk data only for the matching source URL. The cache holds
-one source at a time. Dedicated servers do not start the background fetch.
+one source at a time. Dedicated servers neither read the cache nor
+start the background fetch.
 
 Verify the metadata lookup and cache lifecycle with:
 

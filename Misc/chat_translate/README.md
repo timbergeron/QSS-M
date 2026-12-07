@@ -34,7 +34,7 @@ editing those preferences makes no translation request. Add Player and Send
 remain disabled outside multiplayer.
 Changing a saved player's language updates their rule. Removing the player
 forgets it. **Remove All** and `translate off` also forget all saved rules.
-Rules live in `id1/chat_translate_rules.txt` under the engine's user directory,
+Rules live in `id1/backups/chat_translate_rules.txt` under the engine's user directory,
 independent of the current mod; configs, aliases, and server commands cannot
 create them.
 

@@ -449,17 +449,34 @@ static FILE *QWatch_OpenPrivateTokenFile(const char *path)
 #endif
 }
 
+/* One token for every mod, so changing games does not break pairing. Older
+ * builds kept one per game directory: adopt the active game's, else id1's. */
+static qboolean QWatch_TokenPath(char *path, size_t size)
+{
+	char legacy[MAX_OSPATH];
+
+	if (!com_gamedir[0] || (size_t)q_snprintf(legacy, sizeof(legacy), "%s/qwatch.token", com_gamedir) >= sizeof(legacy))
+		legacy[0] = '\0';
+	if (!COM_BackupsFilePath(path, size, "qwatch.token", legacy))
+		return false;
+	if (Sys_FileType(path) & FS_ENT_FILE)
+		return true;
+	if ((size_t)q_snprintf(legacy, sizeof(legacy), "%s/id1/qwatch.token", COM_UserRoot()) >= sizeof(legacy))
+		legacy[0] = '\0';
+	return COM_BackupsFilePath(path, size, "qwatch.token", legacy);
+}
+
 static void QWatch_LoadToken(void)
 {
 	char path[MAX_OSPATH];
 	FILE *file;
 	size_t length;
+	qboolean have_path = QWatch_TokenPath(path, sizeof(path));
 
 	qwatch_token_loaded = false;
 	qwatch_token[0] = '\0';
-	if (com_gamedir[0])
+	if (have_path)
 	{
-		q_snprintf(path, sizeof(path), "%s/qwatch.token", com_gamedir);
 		file = fopen(path, "rb");
 		if (file)
 		{
@@ -488,9 +505,8 @@ static void QWatch_LoadToken(void)
 			Con_Printf("Aura could not obtain secure random data; pairing is disabled.\n");
 			return;
 		}
-		if (com_gamedir[0])
+		if (have_path)
 		{
-			q_snprintf(path, sizeof(path), "%s/qwatch.token", com_gamedir);
 			file = QWatch_OpenPrivateTokenFile(path);
 			if (file)
 			{
@@ -789,9 +805,7 @@ static void QWatch_ProcessClient(qwatch_client_t *client, double now)
 static void QWatch_Status_f(void)
 {
 	char path[MAX_OSPATH];
-	if (com_gamedir[0])
-		q_snprintf(path, sizeof(path), "%s/qwatch.token", com_gamedir);
-	else
+	if (!QWatch_TokenPath(path, sizeof(path)))
 		q_strlcpy(path, "qwatch.token", sizeof(path));
 	Con_Printf("qwatch_aura %s, port %d, %s\n", qwatch_aura.value ? "on" : "off",
 		qwatch_bound_port, qwatch_bound_port ? "listening" : "not listening");

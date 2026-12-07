@@ -34,9 +34,10 @@ discovery, one-time pairing, and a read-only chunked Aura stream:
 
 Pairing codes and bearer tokens use operating-system secure randomness. Codes
 are single-use, expire after five minutes, and lock after repeated failures.
-The engine stores its token in the active game directory as `qwatch.token`
-with owner-only permissions on Unix-like systems. `qwatch_status` never prints
-the bearer token.
+The engine stores one token for all mods as `id1/backups/qwatch.token` with
+owner-only permissions on Unix-like systems. A token saved by an older build in the
+active game directory or `id1` is moved there. `qwatch_status` never prints the
+bearer token.
 
 Aura collects no analytics, tracking information, telemetry, timers, text, or
 entity data. Traffic is intentionally limited to the local network, but it is

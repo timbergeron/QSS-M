@@ -1501,6 +1501,14 @@ static void M_Update_PruneStageRoot(const char *current_stage_dir)
 		closedir(dir);
 	}
 #endif
+
+	/* Fails harmlessly while any staging directory remains. */
+	if (!current_stage_dir)
+#ifdef _WIN32
+		RemoveDirectoryA(root);
+#else
+		rmdir(root);
+#endif
 }
 
 static qboolean M_Update_GetFreeDiskSpace(const char *path,

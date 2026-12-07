@@ -10,6 +10,13 @@ client_state_t cl;
 quakeparms_t *host_parms;
 char com_basedir[MAX_OSPATH];
 void Sys_mkdir (const char *path) { assert(SDL_CreateDirectory(path)); }
+void COM_MarkLoadCacheStale (void) {}
+int Sys_FileType (const char *path)
+{
+	SDL_PathInfo info;
+	if (!SDL_GetPathInfo(path, &info)) return FS_ENT_NONE;
+	return info.type == SDL_PATHTYPE_DIRECTORY ? FS_ENT_DIRECTORY : FS_ENT_FILE;
+}
 qboolean ctrlpressed;
 cvar_t cl_contentfilter = {"cl_contentfilter", "0"};
 char dequake[256];
@@ -170,6 +177,12 @@ void M_PrintScroll (int x, int y, int width, const char *text, double time, qboo
 }
 void M_ForceMousemove (void) {}
 qboolean Key_IsShortcutModifierDown (void) { return ctrlpressed; }
+/* A window that only fits the classic slot, matching the bounds asserted above. */
+void Draw_GetMenuCanvas (menucanvas_t *canvas)
+{
+	memset(canvas, 0, sizeof(*canvas));
+	canvas->right = 320; canvas->bottom = 200;
+}
 #include "translation-list.inc"
 void M_TextField_Init (menu_textfield_t *field, char *buffer, int maximum, qboolean digits)
 { field->text = buffer; field->max_len = maximum; field->cursor = (int)strlen(buffer); field->sel_start = -1; field->digits_only = digits; }
@@ -1453,6 +1466,21 @@ int main (void)
 	host_parms = &parameters;
 	assert(SDL_Init(0)); main_thread = SDL_GetCurrentThreadID();
 	assert(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
+	M_UpdateBounds();
+	assert(!m_left && !m_top && m_width == 320 && m_height == 200);
+	{	/* rules saved by an older build move to id1/backups */
+		char legacy[MAX_OSPATH], expected[MAX_OSPATH];
+		FILE *file;
+		q_snprintf(legacy, sizeof(legacy), "%s/id1", parameters.userdir); Sys_mkdir(legacy);
+		q_strlcat(legacy, "/chat_translate_rules.txt", sizeof(legacy));
+		q_snprintf(expected, sizeof(expected), "%s/id1/backups/chat_translate_rules.txt", parameters.userdir);
+		file = fopen(legacy, "wb"); assert(file);
+		fputs("QSSM_TRANSLATE_RULES 2\nes 426f62 426f62\n", file); fclose(file);
+		world(); CL_Translate_Init();
+		assert(!strcmp(tr_rules_path, expected) && tr_rule_count == 1);
+		assert(!Sys_FileType(legacy) && Sys_FileType(expected) == FS_ENT_FILE);
+		CL_Translate_Shutdown(); assert(!remove(expected));
+	}
 	world(); CL_Translate_Init();
 	assert(Cmd_FindCommand("translate") && command.completion);
 	unit_tests(); everyone_tests(); integration_tests(); menu_tests(); menu_card_tests(); menu_name_tests(); saved_name_case_tests(); saved_name_formatting_tests(); offline_menu_tests(); offline_console_save_tests(); absent_console_save_tests(); console_save_tests(); persistence_tests();
