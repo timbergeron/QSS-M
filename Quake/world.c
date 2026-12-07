@@ -470,25 +470,33 @@ SV_AreaTriggerEdicts ( edict_t *ent, areanode_t *node, edict_t **list, int *list
 ====================
 SV_TouchLinks
 
-ericw -- copy the touching edicts to an array (on the hunk) so we can avoid
+ericw -- copy the touching edicts to an array so we can avoid
 iteating the trigger_edicts linked list while calling PR_ExecuteProgram
 which could potentially corrupt the list while it's being iterated.
 Based on code from Spike.
+
+The array must not be on the hunk: a touch function can precache a brush model,
+and freeing back to our mark would free that model too.
 ====================
 */
 void SV_TouchLinks (edict_t *ent)
 {
-	edict_t		**list;
+	edict_t		*stacklist[256];
+	edict_t		**list = stacklist;
 	edict_t		*touch;
 	int		old_self, old_other;
 	int		i, listcount;
-	int		mark;
-	
-	mark = Hunk_LowMark ();
-	list = (edict_t **) Hunk_AllocNoFill (qcvm->num_edicts*sizeof(edict_t *));
-	
+
 	listcount = 0;
-	SV_AreaTriggerEdicts (ent, qcvm->areanodes, list, &listcount, qcvm->num_edicts);
+	SV_AreaTriggerEdicts (ent, qcvm->areanodes, list, &listcount, (int)countof(stacklist));
+	if (listcount == (int)countof(stacklist))
+	{	// possibly truncated, so gather again with room for everything
+		list = (edict_t **) malloc (qcvm->num_edicts*sizeof(edict_t *));
+		if (!list)
+			Sys_Error ("SV_TouchLinks: out of memory");
+		listcount = 0;
+		SV_AreaTriggerEdicts (ent, qcvm->areanodes, list, &listcount, qcvm->num_edicts);
+	}
 
 	for (i = 0; i < listcount; i++)
 	{
@@ -523,10 +531,13 @@ void SV_TouchLinks (edict_t *ent)
 
 		pr_global_struct->self = old_self;
 		pr_global_struct->other = old_other;
+
+		if (ent->free)
+			break;	// removed by that touch, so it can't touch anything else
 	}
 
-// free hunk-allocated edicts array
-	Hunk_FreeToLowMark (mark);
+	if (list != stacklist)
+		free (list);
 }
 
 

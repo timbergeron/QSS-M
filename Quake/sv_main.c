@@ -3920,7 +3920,7 @@ void SV_WriteEntitiesToClient (client_t *client, sizebuf_t *msg)
 		if (val && val->function)
 		{
 			pr_global_struct->self = EDICT_TO_PROG(ent);	//ent being customised
-			pr_global_struct->other = EDICT_TO_PROG(client);//player they're being customised for
+			pr_global_struct->other = EDICT_TO_PROG(clent);//player they're being customised for
 			PR_ExecuteProgram(val->function);
 			if (!G_FLOAT(OFS_RETURN))
 				continue;
@@ -3956,16 +3956,16 @@ void SV_WriteEntitiesToClient (client_t *client, sizebuf_t *msg)
 		}
 
 		val = GetEdictFieldValue(ent, qcvm->extfields.nodrawtoclient);
-		if (val && val->edict == EDICT_TO_PROG(client))
+		if (val && val->edict == EDICT_TO_PROG(clent))
 			continue;
 		val = GetEdictFieldValue(ent, qcvm->extfields.drawonlytoclient);
-		if (val && val->edict && val->edict != EDICT_TO_PROG(client))
+		if (val && val->edict && val->edict != EDICT_TO_PROG(clent))
 			continue;
 		val = GetEdictFieldValue(ent, qcvm->extfields.viewmodelforclient);
 		if (val && val->edict)	//can't handle this this for this player. can't cleanly attach it to their view so don't even treat it like drawonlytoclient.
 			continue;
 		val = GetEdictFieldValue(ent, qcvm->extfields.exteriormodeltoclient);
-		if (val && val->edict == EDICT_TO_PROG(client))	//can't handle this for this player. pretend its nodrawtoclient.
+		if (val && val->edict == EDICT_TO_PROG(clent))	//can't handle this for this player. pretend its nodrawtoclient.
 			continue;
 
 		// johnfitz -- max size for protocol 15 is 18 bytes, not 16 as originally

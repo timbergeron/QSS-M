@@ -195,6 +195,7 @@ static struct { int state, signon, demoplayback, timedemo; qsocket_t *netcon; } 
 static struct { int active; } sv = {0};
 static struct { double time, oldtime, mtime[2], lastcmdtime; float viewangles[3]; } cl = {0.0, 0.0, {0.0, 0.0}, 0.0, {0.0f, 0.0f, 0.0f}};
 static qboolean isDedicated = false;
+static cvar_t sys_ticrate = {0.05f};
 static qboolean netdiag_active = false;
 static double realtime = 0.0, oldrealtime = 0.0, host_frametime = 0.0;
 static int host_framecount = 1;
@@ -1071,8 +1072,47 @@ static void test_idrive_same_frame_opposite_keys (void)
 	assert (cmd.sidemove < 0.0f);
 }
 
+/* The dedicated loop has already waited sys_ticrate: no wakeup may be skipped,
+   whatever host_maxfps says, or rates above 72 Hz run at half speed. */
+static void test_dedicated_ticrate (void)
+{
+	const float rates[] = {0.01f, 0.0125f, 0.0138f, 0.05f, 0.15f};
+	const float caps[] = {250.0f, 72.0f, 30.0f, 0.0f, -72.0f};
+	unsigned r, c;
+	int i;
+
+	for (r = 0; r < sizeof(rates) / sizeof(rates[0]); r++)
+		for (c = 0; c < sizeof(caps) / sizeof(caps[0]); c++)
+		{
+			reset_state ();
+			isDedicated = true;
+			host_netinterval = 0.0f;
+			sys_ticrate.value = rates[r];
+			host_maxfps.value = caps[c];
+			Max_Fps_f (&host_maxfps);
+			assert (host_netinterval == 0.0f);
+			for (i = 0; i < 100; i++)
+			{
+				assert (Host_FilterTime (rates[r]));
+				assert (fabs (host_frametime - rates[r]) < 1e-9);
+			}
+			/* a stall still advances the game by a bounded step */
+			assert (Host_FilterTime (3.0) && host_frametime == 0.2);
+		}
+
+	/* sys_ticrate 0 never waits, so the filter has to hold it to 72 Hz */
+	reset_state ();
+	isDedicated = true;
+	sys_ticrate.value = 0.0f;
+	assert (!Host_FilterTime (0.001));
+	assert (Host_FilterTime (0.013));
+	sys_ticrate.value = 0.05f;
+	isDedicated = false;
+}
+
 int main (void)
 {
+	test_dedicated_ticrate ();
 	test_guardrails ();
 	test_wakeup_wait_effects_and_controller_parity ();
 	test_late_snapshot_monotonic_cmd_timestamps ();

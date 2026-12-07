@@ -2651,9 +2651,11 @@ const char *Sys_ConsoleInput (void) // woods #arrowkeys #serverhistory
     timeout.tv_sec = 0;
     timeout.tv_usec = 0;
 
-    while (select (1, &set, NULL, NULL, &timeout))
+    while (select (1, &set, NULL, NULL, &timeout) > 0)
     {
         ssize_t len = read(0, &c, 1);
+        if (len < 0 && (errno == EINTR || errno == EAGAIN))
+            return NULL;	// not end of input; try again next frame
         if (len != 1)
         {
 			con_eof = true;

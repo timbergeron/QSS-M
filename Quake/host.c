@@ -220,6 +220,9 @@ Max_Fps_f -- ericw
 */
 static void Max_Fps_f (cvar_t *var)
 {
+	if (isDedicated)
+		return;	// sys_ticrate alone paces a dedicated server
+
 	if (var->value < 0)
 	{
 		if (!host_netinterval)
@@ -892,6 +895,9 @@ void	Host_FindMaxClients (void)
 		svs.maxclients = 16;
 	else if (svs.maxclients > MAX_SCOREBOARD)
 		svs.maxclients = MAX_SCOREBOARD;
+
+	if (isDedicated)
+		host_netinterval = 0;	// every dedicated frame is a server tick
 
 	svs.maxclientslimit = MAX_SCOREBOARD;
 	svs.clients = (struct client_s *) Hunk_AllocName (svs.maxclientslimit*sizeof(client_t), "clients");
@@ -3028,12 +3034,23 @@ void Host_Throttle (double elapsed)
 /* Returns false if the time is too short to run a frame. */
 qboolean Host_FilterTime (double time)
 {
+	double	interval;
+
 	realtime += time;
-	if (host_framecount > 0 && realtime - oldrealtime < Host_FrameInterval ())
+	// QSSM_Main already waited out sys_ticrate on a dedicated server. A second limit
+	// here would skip every other tick of any faster rate. It is only needed when
+	// sys_ticrate is 0 or less, which never waits.
+	if (isDedicated)
+		interval = sys_ticrate.value > 0 ? 0 : 1.0/72;
+	else
+		interval = Host_FrameInterval ();
+	if (host_framecount > 0 && realtime - oldrealtime < interval)
 		return false;
 
 	host_frametime = realtime - oldrealtime;
 	oldrealtime = realtime;
+	if (isDedicated)
+		host_frametime = CLAMP (0.0001, host_frametime, 0.2);
 
 	//johnfitz -- host_timescale is more intuitive than host_framerate
 	if (host_timescale.value > 0)
@@ -3041,7 +3058,7 @@ qboolean Host_FilterTime (double time)
 	//johnfitz
 	else if (host_framerate.value > 0)
 		host_frametime = host_framerate.value;
-	else if (host_maxfps.value > 0)// don't allow really long or short frames
+	else if (host_maxfps.value > 0 && !isDedicated)// don't allow really long or short frames
 		host_frametime = CLAMP (0.0001, host_frametime, 0.1); //johnfitz -- use CLAMP
 
 	return true;
