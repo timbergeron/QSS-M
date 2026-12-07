@@ -104,7 +104,7 @@ source += common[start:end] + function(common, "const searchpath_t *COM_FileSear
 for declaration in (
     "qboolean COM_IsPackageExtension(",
     "static qboolean COM_PackageDirNameToPackageName(const char *pakdir, char *pakfile, size_t pakfile_size)\n{",
-    "static qboolean COM_AddPackage(",
+    "static void COM_MountPack(", "static qboolean COM_AddPackage(",
 ):
     source += function(common, declaration)
 for declaration in (
