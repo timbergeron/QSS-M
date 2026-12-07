@@ -52406,6 +52406,43 @@ static const char * const menu_tooltip_skywind[SKYWIND_ITEMS] = {
 	"Seconds per drift cycle. Longer feels calmer.",
 };
 
+/* Player Xray packs every row into one r_player_xray cvar. */
+static const char * const menu_tooltip_playerxray[PLAYERXRAY_ITEMS] = {
+	[PLAYERXRAY_TARGETS]	= "Chooses which players show through walls. Only works while observing or watching demos",
+	[PLAYERXRAY_STYLE]		= "Fills in the hidden part of a player, or draws only an outline",
+	[PLAYERXRAY_ALPHA]		= "How solid the silhouettes look. Lower is more see-through",
+	[PLAYERXRAY_DISTANCE]	= "How far away players can be and still show through walls. 0 shows none",
+	[PLAYERXRAY_COLORMODE]	= "Split uses the enemy and team colors below. Player colors uses each player's own shirt and pants",
+	[PLAYERXRAY_ENEMYCOLOR]	= "Silhouette color for enemies when Color Mode is split",
+	[PLAYERXRAY_TEAMCOLOR]	= "Silhouette color for teammates when Color Mode is split",
+	[PLAYERXRAY_MATCHSIZE]	= "Largest team match where silhouettes still show. Smaller limits keep big games uncluttered",
+};
+
+/* Multiplayer rows have no cvar provider. Rows left out stay quiet. */
+static const char * const menu_tooltip_setup[NUM_SETUP_CMDS] = {
+	[SETUP_CURSOR_HOSTNAME]		= "The name other players see for games you host",
+	[SETUP_CURSOR_NAMEHISTORY]	= "Pick a name you've used before",
+	[SETUP_CURSOR_NAMEMAKER]	= "Build a name with colored letters and special characters",
+};
+
+static const char * const menu_tooltip_join[] = {
+	[LANCONFIG_CURSOR_PORT]					= "Port to use when an address doesn't include one. Most servers use 26000",
+	[LANCONFIG_CURSOR_JOINGAME_SEARCH_LAN]	= "Finds games on your local network",
+	[LANCONFIG_CURSOR_JOINGAME_SEARCH_WEB]	= "Browse public servers on the internet",
+	[LANCONFIG_CURSOR_JOINGAME_HISTORY]		= "Rejoin a server you've connected to before",
+	[LANCONFIG_CURSOR_JOINGAME_BOOKMARKS]	= "Servers you've saved",
+	[LANCONFIG_CURSOR_JOINGAME_JOIN]		= "Type a server address, then press Enter. Add :port if it isn't using the port above",
+};
+
+static const char * const menu_tooltip_gameoptions[NUM_GAMEOPTIONS] = {
+	[GAMEOPTIONS_MAXPLAYERS]	= "The most players who can be in the game at once, including you",
+	[GAMEOPTIONS_PUBLIC]		= "Lists your game in the public server browser so anyone can find it",
+	[GAMEOPTIONS_TEAMPLAY]		= "Teams up players by pants color, with or without friendly fire",
+	[GAMEOPTIONS_SKILL]			= "Sets how tough monsters are, or bots in mods that have them",
+	[GAMEOPTIONS_FRAGLIMIT]		= "The map changes when a player reaches this many frags",
+	[GAMEOPTIONS_TIMELIMIT]		= "The map changes after this many minutes",
+};
+
 static struct
 {
 	enum m_state_e	state;
@@ -52456,7 +52493,6 @@ static const menusearch_provider_t *M_Tooltip_Current(int *index, int *bottom)
 	case m_sky:			provider = MENUSEARCH_PROVIDER_SKY; *index = sky_cursor; break;
 	case m_voip:		provider = MENUSEARCH_PROVIDER_VOIP; *index = voip_cursor; break;
 	case m_crosshair:	if (!crosshairmenu.search.len) { provider = MENUSEARCH_PROVIDER_CROSSHAIR; *index = crosshair_cursor; } break;
-	case m_playerxray:	provider = MENUSEARCH_PROVIDER_PLAYERXRAY; *index = playerxray_cursor; break;
 	case m_extras:
 		if (!extrasmenu.list.search.len)
 		{
@@ -52508,19 +52544,84 @@ static const char *M_Tooltip_Text(const menusearch_provider_t *p, int index)
 	return text;
 }
 
+/* Rows whose cvar is shared, or doesn't describe what the row does. */
+static const char *M_Tooltip_Override(int index)
+{
+	switch (m_state)
+	{
+	case m_mouse:
+		if (index == MOUSE_ALWAYSMLOOK)
+			return "Lets the mouse look up and down. When off, moving it up or down walks you forward or back";
+		if (index == MOUSE_PITCHMODE)
+			return "Look straight up and down, or use original Quake's tighter limits";
+		break;
+	case m_game:
+		if (index == GAME_TEXTURELESS)
+			return "Replaces wall and floor textures with flat colors";
+		break;
+	case m_saving:
+		if (index == SAVING_INDICATOR)
+			return "Shows a disk icon in the top right corner while the game is saving";
+		break;
+	case m_demooptions:
+		if (index == DEMOOPTIONS_MINFRAMES)
+			return "Hides demos with fewer frames than this from the demo list";
+		if (index == DEMOOPTIONS_MINFRAMES_DELETE)
+			return "Hide only keeps short demos on disk. Hide & delete also deletes new recordings that are too short";
+		break;
+	default:
+		break;
+	}
+	return NULL;
+}
+
+static const char *M_Tooltip_LanConfig(int index)
+{
+	if (!StartingGame)
+		return (index >= 0 && index < (int)Q_COUNTOF(menu_tooltip_join)) ? menu_tooltip_join[index] : NULL;
+	// the Room row comes and goes, so the rows after it shift
+	if (index == LANCONFIG_CURSOR_PORT)
+		return "The network port your server uses. The default is 26000";
+	if (index == M_LanConfig_NewGameProtocolCursor())
+		return "15 works with the oldest clients. 666 and 999 support bigger maps and mods. FTE+ adds extras for clients that support them";
+	if (M_LanConfig_ShowRoomField() && index == LANCONFIG_CURSOR_NEWGAME_ROOM)
+		return "Room name others can use to find your game. Use / to get one automatically, or leave empty to turn it off";
+	return NULL;
+}
+
 /* The caption for the row under the cursor, or NULL. */
 static const char *M_Tooltip_Caption(int *index, int *bottom)
 {
 	const menusearch_provider_t *p;
+	const char *text;
 
-	if (m_state == m_skywind)
+	*bottom = 0;
+	switch (m_state)
 	{
+	case m_skywind:
 		*index = skywind_cursor;
-		*bottom = 0;
 		return (*index >= 0 && *index < SKYWIND_ITEMS) ? menu_tooltip_skywind[*index] : NULL;
+	case m_playerxray:
+		*index = playerxray_cursor;
+		return (*index >= 0 && *index < PLAYERXRAY_ITEMS) ? menu_tooltip_playerxray[*index] : NULL;
+	case m_setup:
+		*index = setup_cursor;
+		return (*index >= 0 && *index < NUM_SETUP_CMDS) ? menu_tooltip_setup[*index] : NULL;
+	case m_lanconfig:
+		*index = lanConfig_cursor;
+		*bottom = StartingGame ? 148 : 156;	// clear the side plaque, or the address box, which may be empty
+		return M_Tooltip_LanConfig(*index);
+	case m_gameoptions:
+		*index = gameoptions_cursor;
+		return (*index >= 0 && *index < NUM_GAMEOPTIONS) ? menu_tooltip_gameoptions[*index] : NULL;
+	default:
+		break;
 	}
 	p = M_Tooltip_Current(index, bottom);
-	return p ? M_Tooltip_Text(p, *index) : NULL;
+	if (!p)
+		return NULL;
+	text = M_Tooltip_Override(*index);
+	return text ? text : M_Tooltip_Text(p, *index);
 }
 
 /* Greedy word wrap at width cols. Returns the line count, or maxlines + 1
