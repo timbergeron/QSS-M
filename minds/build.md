@@ -116,6 +116,10 @@ graphics, sounds — are source files under `Misc/qssm_pak/` and are packed into
   an unpacked `qssm.pakdir`. These load on top, so a file missing from
   `qssm.pakdir` comes from the bundle. Xcode builds bundle it too, so **rebuild the
   app after `build.sh`**; plain `make` and MSVC builds have none and use the loose pak.
+- **The AppImage is its own build** (`appimage` job in `linux.yml`, on Ubuntu 22.04
+  for an old glibc, with `-DQSSM_APPIMAGE`). It runs from a read-only mount, so
+  `Sys_GetExecutablePath` is not where the user's files are: use `com_basedir`.
+  `Misc/appimage/build.sh` embeds the pak after `linuxdeploy`, which would damage it.
 - **Pak paths must be lowercase.** The zip loader lowercases names, so
   `embed_pak.py` refuses others. List the contents with `unzip -l QSS-M-l64`.
 - **The engine never loads `quakespasm.pak`, but the release zips must contain it**

@@ -16,7 +16,7 @@ cd Quake/
 MAKEARGS="-j8"
 
 # Make Linux64
-export QSS_CFLAGS="$(qssm_build_cflags)"
+export QSS_CFLAGS="$(qssm_build_cflags) ${QSSM_EXTRA_CFLAGS:-}"
 # $ORIGIN lets a libSDL3.so.0 packaged beside the executable be found first;
 # make turns $$ into $ and the quotes keep the shell from expanding it.
 export QSS_LDFLAGS="-Wl,--allow-multiple-definition -Wl,-rpath,'\$\$ORIGIN'"

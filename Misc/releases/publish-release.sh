@@ -63,6 +63,7 @@ trap 'rm -rf "$WORK"' EXIT
 # workflow file | artifact name | release asset platform | required root entries
 PACKAGES="macos.yml|QSS-M-macOS.zip|macos|qssm.pak quakespasm.pak
 linux.yml|QSS-M-l64.zip|linux64|QSS-M-l64 qssm.pak quakespasm.pak
+linux.yml|QSS-M-l64.AppImage|linux64|
 windows-mingw.yml|QSS-M-w64.zip|win64|QSS-M-w64.exe qssm.pak quakespasm.pak
 windows-mingw.yml|QSS-M-w32.zip|win32|QSS-M-w32.exe qssm.pak quakespasm.pak"
 
@@ -87,15 +88,26 @@ while IFS='|' read -r workflow artifact platform required <&3; do
 	fi
 
 	# The packages are uploaded with archive: false, so the artifact's raw
-	# bytes are the package zip itself. (gh run download would unpack it.)
+	# bytes are the package itself. (gh run download would unpack it.)
 	read -r artifact_id digest <<<"$(gh api "repos/$REPO/actions/runs/$run_id/artifacts" \
 		-q ".artifacts[] | select(.name == \"$artifact\") | \"\(.id) \(.digest)\"")"
 	[ -n "${artifact_id:-}" ] || { echo "run $run_id has no artifact $artifact" >&2; exit 1; }
 
-	out="$WORK/QSS-M_v${VERSION}_${platform}.zip"
+	out="$WORK/QSS-M_v${VERSION}_${platform}.${artifact##*.}"
 	gh api "repos/$REPO/actions/artifacts/$artifact_id/zip" > "$out"
 	actual="sha256:$(shasum -a 256 "$out" | cut -d' ' -f1)"
 	[ "$actual" = "$digest" ] || { echo "$artifact digest $actual != $digest" >&2; exit 1; }
+
+	# Its contents are compressed and CI has already run it; check the type 2
+	# AppImage signature and take the version from the zip of the same run.
+	if [ "${artifact##*.}" = AppImage ]; then
+		[ "$(dd if="$out" bs=1 skip=8 count=3 2>/dev/null | od -An -tx1 | tr -d ' \n')" = 414902 ] ||
+			{ echo "$out is not an AppImage" >&2; exit 1; }
+		chmod +x "$out"
+		echo "ok  $(basename "$out")  $(shasum -a 256 "$out" | cut -c1-16)  run $run_id"
+		ASSETS+=("$out")
+		continue
+	fi
 
 	# The 1.7.0 in-game updater requires these at the archive root.
 	listing=$(unzip -Z1 "$out")
@@ -141,7 +153,7 @@ if [ "$DRY_RUN" = 1 ]; then
 fi
 
 cp "${ASSETS[@]}" "$SITE_DIR/releases/"
-echo "Staged ${#ASSETS[@]} zips in $SITE_DIR/releases (not committed)"
+echo "Staged ${#ASSETS[@]} packages in $SITE_DIR/releases (not committed)"
 
 if gh release view "$VERSION" -R "$REPO" >/dev/null 2>&1; then
 	echo "release $VERSION already exists; uploading assets with --clobber"

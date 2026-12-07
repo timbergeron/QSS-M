@@ -204,6 +204,70 @@ qboolean Sys_GetExecutablePath(char *out, size_t outsize)
 	return false;
 }
 
+#if defined(__linux__)
+/* Programs started from some other AppImage inherit its APPIMAGE and APPDIR, so
+ * also require that this executable is inside that mount. */
+qboolean Sys_GetAppImagePath(char *out, size_t outsize)
+{
+	const char *appimage = getenv("APPIMAGE");
+	const char *appdir = getenv("APPDIR");
+	char executable[MAX_OSPATH];
+	char *mount;
+	size_t len;
+	qboolean inside;
+
+	if (!out || outsize == 0)
+		return false;
+	out[0] = '\0';
+	if (!appimage || appimage[0] != '/' || !appdir || !*appdir)
+		return false;
+	if (!Sys_GetExecutablePath(executable, sizeof(executable)))
+		return false;
+
+	mount = realpath(appdir, NULL);
+	if (!mount)
+		return false;
+	len = strlen(mount);
+	inside = len > 1 && !strncmp(executable, mount, len) && executable[len] == '/';
+	free(mount);
+	if (!inside)
+		return false;
+
+	if (q_strlcpy(out, appimage, outsize) >= outsize)
+	{
+		out[0] = '\0';
+		return false;
+	}
+	return true;
+}
+#endif
+
+#ifdef QSSM_APPIMAGE
+/* The bundled libcurl and GnuTLS only know the build distro's certificate path. */
+const char *Sys_GetCABundle(void)
+{
+	static const char *const paths[] =
+	{
+		"/etc/ssl/certs/ca-certificates.crt",	/* Debian, Ubuntu, Arch, Gentoo, NixOS */
+		"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",	/* Fedora, RHEL */
+		"/etc/pki/tls/certs/ca-bundle.crt",	/* older Fedora, RHEL */
+		"/etc/ssl/ca-bundle.pem",	/* openSUSE */
+		"/etc/ssl/cert.pem"
+	};
+	const char *override = getenv("SSL_CERT_FILE");
+	size_t i;
+
+	if (override && *override && access(override, R_OK) == 0)
+		return override;
+	for (i = 0; i < sizeof(paths) / sizeof(paths[0]); i++)
+	{
+		if (access(paths[i], R_OK) == 0)
+			return paths[i];
+	}
+	return NULL;
+}
+#endif
+
 unsigned long Sys_GetProcessId(void)
 {
 	return (unsigned long)getpid();
@@ -977,6 +1041,14 @@ static void Sys_GetBasedir (char *argv0, char *dst, size_t dstsize)
 	char executable[MAX_OSPATH];
 	char resolved[MAX_OSPATH];
 
+#if defined(__linux__)
+	/* An AppImage runs from a read-only mount; its data is beside the file. */
+	if (Sys_GetAppImagePath(executable, sizeof(executable)))
+	{
+		Sys_PathDirName(executable, dst, dstsize);
+		if (dst[0]) return;
+	}
+#endif
 	/* Match the self-contained Windows/macOS policy: the default data root is
 	 * beside the executable, independent of a desktop launcher's working dir. */
 	if (Sys_GetExecutablePath(executable, sizeof(executable)))

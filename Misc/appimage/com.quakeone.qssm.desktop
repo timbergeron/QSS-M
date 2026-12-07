@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=QSS-M
+GenericName=Quake
+Comment=Quake engine for multiplayer and single player
+Exec=QSS-M-l64
+Icon=com.quakeone.qssm
+Terminal=false
+Categories=Game;ActionGame;
+StartupWMClass=com.quakeone.qssm
