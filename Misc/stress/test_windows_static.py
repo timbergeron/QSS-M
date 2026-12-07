@@ -480,10 +480,12 @@ int main(int argc, char **argv) {
                 (package / "SDL3.dll").write_bytes(b"old runtime")
                 (package / "libcurl.dll").write_bytes(b"old runtime")
                 self.assertEqual(validate(), 0)
-                for name in names:
+                # The executable carries its own paks, so loose ones are optional.
+                for name in names[1:]:
                     (package / name).unlink()
-                    self.assertEqual(validate(), 1, name)
-                    (package / name).write_bytes(b"data")
+                    self.assertEqual(validate(), 0, name)
+                (package / executable).unlink()
+                self.assertEqual(validate(), 1, executable)
 
 
 if __name__ == "__main__":

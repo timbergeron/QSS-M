@@ -312,6 +312,7 @@ int COM_CheckParmNext (int last, const char *parm);
 void COM_Init (void);
 void COM_InitArgv (int argc, char **argv);
 void COM_InitFilesystem (void);
+void COM_CheckEnginePak (void);
 
 const char *COM_SkipPath (const char *pathname);
 const char *COM_SkipColon (const char* str); // woods #texturepointer

@@ -200,6 +200,8 @@ jobs:
           $prefix = "build/windows-static/msvc-$($env:PLATFORM_SHORT)-Release/prefix"
           Copy-Item "$prefix/third-party-licenses.txt" $zipdir
           Copy-Item "Windows/static-sources.json" $zipdir
+          python Misc/embed_pak.py (Join-Path $zipdir $env:EXE_NAME) Quake/quakespasm.pak Quake/qssm.pak
+          if ($LASTEXITCODE -ne 0) { throw "Unable to embed the engine paks" }
           python Windows/verify-static.py (Join-Path $zipdir $env:EXE_NAME)
           if ($LASTEXITCODE -ne 0) { throw "Unexpected DLL dependency" }
           Copy-Item "Quake\qssm.pak" $zipdir
@@ -215,6 +217,8 @@ jobs:
               throw "Required runtime file missing from archive staging: $requiredFile"
             }
           }
+          python Misc/embed_pak.py --verify (Join-Path $zipdir $env:EXE_NAME) Quake/quakespasm.pak Quake/qssm.pak
+          if ($LASTEXITCODE -ne 0) { throw "The packaged executable is missing its engine paks" }
 
       - name: Prepare build logs
         if: always()

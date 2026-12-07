@@ -86,11 +86,15 @@ verify_app()
 	local framework="$app/Contents/Frameworks/SDL3.framework/Versions/A/SDL3"
 	local bad_dependency
 	local entitlements
+	local pak
 
 	[ -d "$app" ] || fail "application bundle not found at $app"
 	[ -f "$plist" ] || fail "bundle Info.plist not found at $plist"
 	[ -f "$executable" ] || fail "bundle executable not found at $executable"
 	[ -f "$framework" ] || fail "embedded SDL3 framework not found at $framework"
+	for pak in qssm.pak quakespasm.pak; do
+		[ -s "$app/Contents/Resources/$pak" ] || fail "$pak not found in $app/Contents/Resources"
+	done
 
 	plutil -lint "$plist" >/dev/null
 	require_equal CFBundleIdentifier "$(plist_value "$plist" CFBundleIdentifier)" "$EXPECTED_BUNDLE_ID"
@@ -155,5 +159,9 @@ TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/qssm-release.XXXXXX")
 trap 'rm -rf "$TEMP_DIR"' EXIT
 ditto -x -k "$ARCHIVE_PATH" "$TEMP_DIR"
 verify_app "$TEMP_DIR/QSS-M.app"
+for pak in qssm.pak quakespasm.pak; do
+	cmp "$TEMP_DIR/$pak" "$TEMP_DIR/QSS-M.app/Contents/Resources/$pak" ||
+		fail "the app's $pak differs from the loose one in the archive"
+done
 
 echo "Verified QSS-M macOS ${EXPECTED_VERSION} (${EXPECTED_BUILD_NUMBER}) release archive"

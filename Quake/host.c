@@ -4512,6 +4512,8 @@ void Host_Init (void)
 
 	host_initialized = true;
 	Con_Printf ("\n========= Quake Initialized =========\n\n");
+	if (!isDedicated)
+		COM_CheckEnginePak ();
 
 	if (Host_Setjmp (host_abortserver) )
 		return;			// something bad happened		

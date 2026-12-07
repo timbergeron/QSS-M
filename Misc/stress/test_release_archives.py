@@ -8,6 +8,7 @@ No toolchain, engine build, or writes to the source checkout are required.
 from pathlib import Path
 import os
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -33,8 +34,13 @@ class ReleaseArchiveTests(unittest.TestCase):
             retired_docs = ("Quakespasm.html", "Quakespasm.txt", "Quakespasm-Music.txt",
                             "Quakespasm-Spiked.txt")
             write(root / "LICENSE.txt", "current license\n")
-            for name in ("quakespasm.pak", "qssm.pak", "gamecontrollerdb.txt"):
-                write(root / "Quake" / name, "current data\n")
+            write(root / "Quake/gamecontrollerdb.txt", "current data\n")
+            pak = (struct.pack("<4sii", b"PACK", 18, 64) + b"assets" +
+                   struct.pack("<56sii", b"gfx/test.lmp", 12, 6))
+            for name in ("quakespasm.pak", "qssm.pak"):
+                (root / "Quake" / name).write_bytes(pak)
+            (root / "Misc").mkdir()
+            shutil.copy2(ROOT / "Misc/embed_pak.py", root / "Misc/embed_pak.py")
             write(root / "bin/make", "#!/bin/sh\nfor arg do [ \"$arg\" != clean ] || exit 0; done\nprintf 'fresh engine\\n' > quakespasm\n", True)
             write(root / "bin/git", "#!/bin/sh\ncase \"$*\" in\n*--format=%ct*) echo 1700000000;;\n*--format=%cd*) echo 2026-09-14;;\n*) echo 0123456789012345678901234567890123456789;;\nesac\n", True)
             if target != "l64":
@@ -75,7 +81,10 @@ class ReleaseArchiveTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             with zipfile.ZipFile(archive) as package:
-                self.assertEqual(package.read(exe), b"fresh engine\n")
+                self.assertEqual(package.read(exe), b"fresh engine\n" + b"".join(
+                    pak + struct.pack("<16sI8s", name, len(pak), b"QSSM-PAK")
+                    for name in (b"quakespasm.pak", b"qssm.pak")))
+                self.assertEqual(package.read("qssm.pak"), pak)
                 self.assertEqual(package.read("LICENSE.txt"), b"current license\n")
                 self.assertNotIn("SDL2.dll", package.namelist())
                 self.assertNotIn("retired-codec.dll", package.namelist())

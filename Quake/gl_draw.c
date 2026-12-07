@@ -595,7 +595,7 @@ static qboolean Draw_FindPackFileByPakName (const char *pakname, const char *pat
 	{
 		pack_t *pak = search->pack;
 
-		if (!pak || q_strcasecmp(COM_SkipPath(pak->filename), pakbase))
+		if (!pak || q_strcasecmp(COM_SkipPath(search->purename), pakbase))
 			continue;
 
 		for (i = 0; i < pak->numfiles; i++)
@@ -653,7 +653,7 @@ static byte *Draw_LoadMallocPackFile (const char *path, const draw_packfile_ref_
 	{
 		free(buf);
 		Sys_Error ("Draw_LoadMallocPackFile: Error reading %s from %s",
-			path, COM_SkipPath(ref->search->pack->filename));
+			path, COM_SkipPath(ref->search->purename));
 	}
 
 	if (size)
@@ -786,7 +786,7 @@ static qpic_t	*Draw_TryCachePicEx (const char *cachename, const char *path, unsi
 	}
 	if (packfile && file_size < sizeof(int) * 2)
 		Sys_Error ("Draw_TryCachePicEx: %s from %s is too small for a qpic header",
-			path, COM_SkipPath(packfile->search->pack->filename));
+			path, COM_SkipPath(packfile->search->purename));
 	SwapPic (dat);
 
 	// HACK HACK HACK --- we need to keep the bytes for
@@ -828,7 +828,7 @@ static qpic_t	*Draw_TryCachePicEx (const char *cachename, const char *path, unsi
 			required_size = sizeof(int) * 2 + pixel_count;
 			if (file_size < required_size)
 				Sys_Error ("Draw_TryCachePicEx: %s from %s is truncated",
-					path, COM_SkipPath(packfile->search->pack->filename));
+					path, COM_SkipPath(packfile->search->purename));
 
 			indexed_source = (byte *)Z_Malloc ((int)pixel_count);
 			memcpy(indexed_source, dat->data, pixel_count);

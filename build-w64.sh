@@ -31,10 +31,12 @@ if [ ! -f quakespasm.exe ]; then
 	exit 1
 fi
 mv quakespasm.exe QSS-M-w64.exe
+python3 "$SCRIPT_DIR/Misc/embed_pak.py" QSS-M-w64.exe quakespasm.pak qssm.pak
 
 # Recreate the archive so removed runtimes do not survive a rebuild.
 rm -f QSS-M-w64.zip
 # shellcheck disable=SC2086
 zip -9j QSS-M-w64.zip ../LICENSE.txt quakespasm.pak qssm.pak gamecontrollerdb.txt ../QSS-M-Revision.txt QSS-M-w64.exe ../build/windows-static/mingw-x64/prefix/third-party-licenses.txt ../Windows/static-sources.json
 python3 "$SCRIPT_DIR/Windows/verify-static.py" QSS-M-w64.exe --archive QSS-M-w64.zip
+python3 "$SCRIPT_DIR/Misc/embed_pak.py" --verify QSS-M-w64.exe quakespasm.pak qssm.pak
 make -f Makefile.w64 clean

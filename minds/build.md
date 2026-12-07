@@ -109,6 +109,18 @@ graphics, sounds — are source files under `Misc/qssm_pak/` and are packed into
   `bash Misc/qssm_pak/build.sh`.** CI runs it; Xcode and Make builds don't.
 - `build.sh` takes its file list from `git ls-files`, so a **new file is
   silently left out until it is `git add`ed**.
+- **Release builds use their own paks, never the loose ones.** `qssm.pak` and
+  `quakespasm.pak` are bundled with the engine (macOS: `QSS-M.app/Contents/Resources`;
+  Windows and Linux: appended to the executable by `Misc/embed_pak.py`), and the
+  loose copies beside it are ignored. Override single files from `id1` or a mod,
+  or the whole pak with `qssm.pk3` or an unpacked `qssm.pakdir`. Xcode builds
+  bundle them too, so **rebuild the app after `build.sh`**; plain `make` and MSVC
+  builds have none and use the loose paks.
+- **Keep the loose paks in the zips for now:** updaters up to 1.7.0 reject a
+  package without them. Newer ones don't need them.
+- **Embed after stripping.** `strip` drops the appended paks, and anything added
+  after them (an Authenticode signature, for example) hides them from the engine.
+  `embed_pak.py --verify` catches both; keep it last in every packaging path.
 - Paths inside the pak are limited to 56 characters (`createpak.sh` errors out).
 
 ## Init order, SDL3 and release traps

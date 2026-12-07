@@ -2691,36 +2691,26 @@ static qboolean M_Update_FindMacOSBundleInExtract(const char *extract_dir,
 		error_size);
 }
 
+/* Loose paks are optional: the engine carries its own. Packages still include
+ * them because updaters up to 1.7.0 reject one without. */
 static qboolean M_Update_ValidateExtracted(const updatereleaseinfo_t *info,
 	const char *extract_dir, char *error, size_t error_size)
 {
 	if (!strcmp(info->platform, "linux64"))
 	{
 		return M_Update_RequireFile(extract_dir, "QSS-M-l64", error,
-			error_size) &&
-			M_Update_RequireFile(extract_dir, "qssm.pak", error,
-			error_size) &&
-			M_Update_RequireFile(extract_dir, "quakespasm.pak", error,
 			error_size);
 	}
 
 	if (!strcmp(info->platform, "win64"))
 	{
 		return M_Update_RequireFile(extract_dir, "QSS-M-w64.exe", error,
-			error_size) &&
-			M_Update_RequireFile(extract_dir, "qssm.pak", error,
-			error_size) &&
-			M_Update_RequireFile(extract_dir, "quakespasm.pak", error,
 			error_size);
 	}
 
 	if (!strcmp(info->platform, "win32"))
 	{
 		return M_Update_RequireFile(extract_dir, "QSS-M-w32.exe", error,
-			error_size) &&
-			M_Update_RequireFile(extract_dir, "qssm.pak", error,
-			error_size) &&
-			M_Update_RequireFile(extract_dir, "quakespasm.pak", error,
 			error_size);
 	}
 
@@ -2729,11 +2719,7 @@ static qboolean M_Update_ValidateExtracted(const updatereleaseinfo_t *info,
 		char bundle_name[64];
 
 		return M_Update_FindMacOSBundleInExtract(extract_dir,
-			bundle_name, sizeof(bundle_name), error, error_size) &&
-			M_Update_RequireFile(extract_dir, "qssm.pak", error,
-			error_size) &&
-			M_Update_RequireFile(extract_dir, "quakespasm.pak", error,
-			error_size);
+			bundle_name, sizeof(bundle_name), error, error_size);
 	}
 
 	q_snprintf(error, error_size, "unsupported update platform: %s",
@@ -3106,11 +3092,7 @@ static qboolean M_Update_BuildApplyFileList(updateapplymanifest_t *manifest,
 		for (i = 0; files && files[i]; i++)
 		{
 			if (!M_Update_FileExists(extract_dir, files[i]))
-			{
-				q_snprintf(error, error_size,
-					"staged package missing %s", files[i]);
-				return false;
-			}
+				continue;
 			if (!M_Update_AddApplyFile(manifest, files[i], files[i],
 				false, error, error_size))
 				return false;

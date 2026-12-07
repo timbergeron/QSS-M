@@ -117,9 +117,11 @@
 		668A0119277D0C13009D9427 /* r_part_fte.c in Sources */ = {isa = PBXBuildFile; fileRef = 668A0117277D0C13009D9427 /* r_part_fte.c */; };
 		668A011C277D0C30009D9427 /* snd_voip.c in Sources */ = {isa = PBXBuildFile; fileRef = 668A011A277D0C30009D9427 /* snd_voip.c */; };
 		66991C071DBAB4A600C373C0 /* quakespasm.pak in CopyFiles */ = {isa = PBXBuildFile; fileRef = 66991C061DBAB48000C373C0 /* quakespasm.pak */; };
+		B7A34950C8B7481FACD99568 /* quakespasm.pak in Resources */ = {isa = PBXBuildFile; fileRef = 66991C061DBAB48000C373C0 /* quakespasm.pak */; };
 		66991C081DBAB4A600C373C0 /* LICENSE.txt in CopyFiles */ = {isa = PBXBuildFile; fileRef = 66991C021DBAB47000C373C0 /* LICENSE.txt */; };
 		850566E12A6071F200C2FCA3 /* libxmp.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 850566E02A6071F200C2FCA3 /* libxmp.a */; };
 		8558644E2B8421810016F8F6 /* qssm.pak in CopyFiles */ = {isa = PBXBuildFile; fileRef = 8558644D2B8421770016F8F6 /* qssm.pak */; };
+		EDEB62CC08C14F1DB3BAD747 /* qssm.pak in Resources */ = {isa = PBXBuildFile; fileRef = 8558644D2B8421770016F8F6 /* qssm.pak */; };
 		85AC9B2C2A70521E00228EF3 /* pmove.c in Sources */ = {isa = PBXBuildFile; fileRef = 85AC9B2A2A70521E00228EF3 /* pmove.c */; };
 		85AC9B2D2A70521E00228EF3 /* pmovetst.c in Sources */ = {isa = PBXBuildFile; fileRef = 85AC9B2B2A70521E00228EF3 /* pmovetst.c */; };
 		85C58F442B9D79580010F658 /* json.c in Sources */ = {isa = PBXBuildFile; fileRef = 85C58F432B9D79580010F658 /* json.c */; };
@@ -1009,6 +1011,8 @@
 				664D988B19CF6B78000D395C /* Launcher.xib in Resources */,
 				664D988C19CF6B78000D395C /* QuakeSpasm.icns in Resources */,
 				C0DE00010000000000000001 /* QSSAboutMenuIcon.png in Resources */,
+				EDEB62CC08C14F1DB3BAD747 /* qssm.pak in Resources */,
+				B7A34950C8B7481FACD99568 /* quakespasm.pak in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

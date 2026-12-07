@@ -76,6 +76,7 @@ jobs:
       - name: Test packaging and update validation
         run: |
           python3 -m unittest discover -s Misc/stress -p test_release_archives.py
+          python3 -m unittest discover -s Misc/stress -p test_embedded_paks.py
           python3 -m unittest discover -s Misc/stress -p test_windows_static.py
 
       - name: Build and verify package

@@ -156,12 +156,13 @@ jobs:
 
       # Launching from the source tree could hide a missing bundled runtime; the
       # runner has no system SDL3, so check resolution from a clean unpack.
-      - name: Verify bundled SDL3 runtime
+      - name: Verify bundled SDL3 runtime and paks
         if: matrix.sdl.package
         run: |
           set -euxo pipefail
           stage=$(mktemp -d)
           unzip -q Quake/QSS-M-l64.zip -d "$stage"
+          python3 Misc/embed_pak.py --verify "$stage/QSS-M-l64" Quake/quakespasm.pak Quake/qssm.pak
           readelf -d "$stage/QSS-M-l64" | grep -E 'R(UN)?PATH.*\[\$ORIGIN\]'
           ldd "$stage/QSS-M-l64" | tee "$stage/ldd.txt"
           grep -F "libSDL3.so.0 => $stage/libSDL3.so.0" "$stage/ldd.txt"

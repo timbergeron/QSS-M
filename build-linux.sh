@@ -23,6 +23,7 @@ export QSS_LDFLAGS="-Wl,--allow-multiple-definition -Wl,-rpath,'\$\$ORIGIN'"
 make clean
 make $MAKEARGS
 mv quakespasm QSS-M-l64
+python3 "$SCRIPT_DIR/Misc/embed_pak.py" QSS-M-l64 quakespasm.pak qssm.pak
 # Recreate the archive so removed runtimes do not survive a rebuild.
 rm -f QSS-M-l64.zip
 zip -9j QSS-M-l64.zip ../LICENSE.txt quakespasm.pak qssm.pak gamecontrollerdb.txt ../QSS-M-Revision.txt QSS-M-l64
