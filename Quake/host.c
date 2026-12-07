@@ -250,6 +250,36 @@ static void Max_Fps_f (cvar_t *var)
 
 /*
 ================
+Max_Fps_Completion_f -- multiples of the display refresh rate, plus -72 and 0
+================
+*/
+static void Max_Fps_Completion_f (cvar_t *cvar, const char *partial)
+{
+	const int	maxfps = 4000;
+	int			rate = vid.refreshrate > 0 ? vid.refreshrate : 60;
+	int			i;
+
+	(void)cvar;
+
+	Con_SetTabHintDisplayOnly (); // any number is valid: Enter must not turn 100 into 1008
+
+	Con_AddToTabList ("-72", partial, "uncapped, 72 netfps", NULL);
+	Con_AddToTabList ("0", partial, "uncapped, 72 netfps", NULL);
+	for (i = 1; i * rate <= maxfps; i++)
+	{
+		char value[16], type[32];
+
+		q_snprintf (value, sizeof(value), "%d", i * rate);
+		if (i == 1)
+			q_strlcpy (type, "refresh rate", sizeof(type));
+		else
+			q_snprintf (type, sizeof(type), "%dx", i);
+		Con_AddToTabList (value, partial, type, NULL);
+	}
+}
+
+/*
+================
 Host_NetfpsProbe
 
 Samples rendered host-frame cadence and simulates the renderer/network
@@ -1109,6 +1139,7 @@ void Host_InitLocal (void)
 	Cvar_RegisterVariable (&cl_idlefps); // #idlefps
 	Cvar_RegisterVariable (&cl_lowlatency);
 	Cvar_SetCallback (&host_maxfps, Max_Fps_f);
+	Cvar_SetCompletion (&host_maxfps, Max_Fps_Completion_f);
 	Cvar_RegisterVariable (&host_timescale); //johnfitz
 
 	Cvar_RegisterVariable (&cl_nocsqc);	//spike

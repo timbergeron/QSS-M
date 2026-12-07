@@ -77,6 +77,7 @@ void Con_DedicatedTabComplete(char* text, size_t buf_size, int* textlen, int* cu
 void Con_DedicatedResetTabState(void);
 void Con_AddToTabList (const char* name, const char* partial, const char* type, const char* param); // woods #iwtabcomplete -- add arg #demolistsort
 void Con_AddToTabListMatched (const char* name, const char* partial, const char* type, const char* param, const char* match_name); // woods -- match against alt name, insert original
+void Con_SetTabHintDisplayOnly (void);
 void Con_AddModelNamesToTabList (const char *partial, qboolean list_completion); // woods #iwtabcomplete -- cl.model_name[] helper
 void Con_ModelName_List_Completion_f (cvar_t *cvar, const char *partial); // woods #iwtabcomplete
 void Con_SoundPath_Completion_f (cvar_t *cvar, const char *partial); // woods #iwtabcomplete -- paths under sound/

@@ -3600,6 +3600,14 @@ static char	bash_partial[80];
 static qboolean	bash_singlematch;
 static int tablist_omitted_count;
 static int tablist_limited_count;
+static qboolean tablist_hint_display_only;
+
+// Called by completion callbacks whose values are only suggestions, so that
+// Enter runs the typed text instead of committing the visible hint.
+void Con_SetTabHintDisplayOnly (void)
+{
+	tablist_hint_display_only = true;
+}
 
 static console_match_rank_t Con_MatchRank (const char *name, const char *partial)
 {
@@ -7099,6 +7107,7 @@ static void BuildTabList (const char* partial)
 	tablist = NULL;
 	tablist_omitted_count = 0;
 	tablist_limited_count = 0;
+	tablist_hint_display_only = false;
 
 	bash_partial[0] = 0;
 	bash_singlematch = 1;
@@ -7492,7 +7501,8 @@ void Con_TabComplete (tabcomplete_t mode)
 		const char *source = selected ? selected->matchname : match;
 
 		// Enter may only add a hint that continues the start of every match
-		key_tabhint_midname = q_strcasestr (source, partial) != source ||
+		key_tabhint_midname = tablist_hint_display_only ||
+			q_strcasestr (source, partial) != source ||
 			!Con_TabListSharesPrefix(source);
 		if (!(selected && Con_CopyTabHint(selected, partial, key_tabhint, sizeof(key_tabhint))))
 		{
