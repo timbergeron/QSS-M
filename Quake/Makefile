@@ -385,7 +385,7 @@ QS_APP_DIR=$(shell finddir B_APPS_DIRECTORY)/QuakeSpasm/
 install:	quakespasm
 	mkdir -p $(QS_APP_DIR)
 	cp quakespasm $(QS_APP_DIR)
-	cp quakespasm.pak $(QS_APP_DIR)
+	cp qssm.pak $(QS_APP_DIR)
 else
 install:	quakespasm
 	cp quakespasm /usr/local/games/quake

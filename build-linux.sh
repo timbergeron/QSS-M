@@ -23,10 +23,12 @@ export QSS_LDFLAGS="-Wl,--allow-multiple-definition -Wl,-rpath,'\$\$ORIGIN'"
 make clean
 make $MAKEARGS
 mv quakespasm QSS-M-l64
-python3 "$SCRIPT_DIR/Misc/embed_pak.py" QSS-M-l64 quakespasm.pak qssm.pak
+python3 "$SCRIPT_DIR/Misc/embed_pak.py" QSS-M-l64 qssm.pak
 # Recreate the archive so removed runtimes do not survive a rebuild.
 rm -f QSS-M-l64.zip
+bash "$SCRIPT_DIR/Misc/qs_pak/build.sh" . # only for the 1.7.0 updater
 zip -9j QSS-M-l64.zip ../LICENSE.txt quakespasm.pak qssm.pak gamecontrollerdb.txt ../QSS-M-Revision.txt QSS-M-l64
+rm -f quakespasm.pak
 if [ -n "${SDL3_RUNTIME:-}" ]; then
 	# Package the SDL3 runtime this executable was linked against.
 	zip -9j QSS-M-l64.zip "$SDL3_RUNTIME"

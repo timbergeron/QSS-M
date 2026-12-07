@@ -32,8 +32,7 @@ for name in ("pak0.pak", "pak1.pak"):
     src = args.paks.resolve() / name
     if src.exists():
         (base / "id1" / name).symlink_to(src)
-for name in ("qssm.pak", "quakespasm.pak"):
-    (base / name).symlink_to(ROOT / "Quake" / name)
+(base / "qssm.pak").symlink_to(ROOT / "Quake/qssm.pak")
 exe = base / args.exe.name
 shutil.copy2(args.exe.resolve(), exe)
 aa_config = [f'vid_fsaa "{args.config_aa[0]}"', f'vid_fxaa "{args.config_aa[1]}"']

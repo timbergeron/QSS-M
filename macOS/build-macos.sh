@@ -46,6 +46,7 @@ Compile Date: $(date)
 EOF
 
 cp "$SCRIPT_DIR/../Quake/gamecontrollerdb.txt" build/Release/
+bash "$SCRIPT_DIR/../Misc/qs_pak/build.sh" build/Release # only for the 1.7.0 updater
 
 # Package only distribution files. Xcode also leaves separately built products
 # such as QSSDockTilePlugin.docktileplugin beside the application bundle.

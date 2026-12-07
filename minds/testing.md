@@ -36,7 +36,7 @@ instead of testing a stale copy.
   `configs/`, mod root) on quit, so archived cvars from one run leak into the
   next, and testing against a real install changes the user's settings. Build
   the sandbox from symlinks to the real `id1/` paks; never symlink `id1/`
-  itself. Also place `qssm.pak` (and `quakespasm.pak`) in the **basedir root**,
+  itself. Also place `qssm.pak` in the **basedir root**,
   not `id1/`, or engine assets (`shellmap.tga`, `descriptions.json`, particle
   cfgs) silently fail to load.
 - **Shareware blocks loose files in subdirectories.** With only `pak0.pak`,

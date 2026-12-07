@@ -116,9 +116,8 @@ def main():
         if source.exists() and not (game / name).exists():
             (game / name).symlink_to(source)
     assert (game / 'pak0.pak').exists(), 'Quake pak0.pak is required'
-    for name in ('quakespasm.pak', 'qssm.pak'):
-        if not (work / name).exists():
-            (work / name).symlink_to(ROOT / 'Quake' / name)
+    if not (work / 'qssm.pak').exists():
+        (work / 'qssm.pak').symlink_to(ROOT / 'Quake/qssm.pak')
     (game / 'maps').mkdir(exist_ok=True)
     bsp = pak_member(game / 'pak0.pak', 'maps/start.bsp')
     for name, moved in [('tc_brush', False), ('tc_moved', True)]:

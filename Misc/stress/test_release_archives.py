@@ -6,6 +6,7 @@ No toolchain, engine build, or writes to the source checkout are required.
 """
 
 from pathlib import Path
+import io
 import os
 import shutil
 import struct
@@ -37,10 +38,12 @@ class ReleaseArchiveTests(unittest.TestCase):
             write(root / "Quake/gamecontrollerdb.txt", "current data\n")
             pak = (struct.pack("<4sii", b"PACK", 18, 64) + b"assets" +
                    struct.pack("<56sii", b"gfx/test.lmp", 12, 6))
-            for name in ("quakespasm.pak", "qssm.pak"):
-                (root / "Quake" / name).write_bytes(pak)
+            (root / "Quake/qssm.pak").write_bytes(pak)
             (root / "Misc").mkdir()
             shutil.copy2(ROOT / "Misc/embed_pak.py", root / "Misc/embed_pak.py")
+            shutil.copytree(ROOT / "Misc/qs_pak", root / "Misc/qs_pak")
+            (root / "Misc/qssm_pak").mkdir()
+            shutil.copy2(ROOT / "Misc/qssm_pak/createpak.sh", root / "Misc/qssm_pak/createpak.sh")
             write(root / "bin/make", "#!/bin/sh\nfor arg do [ \"$arg\" != clean ] || exit 0; done\nprintf 'fresh engine\\n' > quakespasm\n", True)
             write(root / "bin/git", "#!/bin/sh\ncase \"$*\" in\n*--format=%ct*) echo 1700000000;;\n*--format=%cd*) echo 2026-09-14;;\n*) echo 0123456789012345678901234567890123456789;;\nesac\n", True)
             if target != "l64":
@@ -81,10 +84,18 @@ class ReleaseArchiveTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             with zipfile.ZipFile(archive) as package:
-                self.assertEqual(package.read(exe), b"fresh engine\n" + b"".join(
-                    pak + struct.pack("<16sI8s", name, len(pak), b"QSSM-PAK")
-                    for name in (b"quakespasm.pak", b"qssm.pak")))
+                engine = package.read(exe)
+                self.assertTrue(engine.startswith(b"fresh engine\n"))
+                with zipfile.ZipFile(io.BytesIO(engine)) as embedded:
+                    self.assertEqual(embedded.namelist(), ["gfx/test.lmp"])
+                    self.assertEqual(embedded.read("gfx/test.lmp"), b"assets")
                 self.assertEqual(package.read("qssm.pak"), pak)
+                # The 1.7.0 updater rejects a package without this one too.
+                legacy = package.read("quakespasm.pak")
+                self.assertEqual(legacy[:4], b"PACK")
+                dirofs, dirlen = struct.unpack_from("<ii", legacy, 4)
+                self.assertEqual((dirofs + dirlen, dirlen), (len(legacy), 8 * 64))
+                self.assertFalse((root / "Quake/quakespasm.pak").exists())
                 self.assertEqual(package.read("LICENSE.txt"), b"current license\n")
                 self.assertNotIn("SDL2.dll", package.namelist())
                 self.assertNotIn("retired-codec.dll", package.namelist())

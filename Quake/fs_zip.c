@@ -204,10 +204,10 @@ static qboolean FSZIP_FindEndCentralDirectory(zipfile_t *zip, struct zipinfo *in
 	//now look for a zip64 header.
 	//this gives more larger archives, more files, larger files, more spanned disks.
 	//note that the central directory itself is the same, it just has a couple of extra attributes on files that need them.
-	for (centraldir_end_ofs = centraldir_end_ofs >= SIZE_ZIP64ENDOFCENTRALDIRECTORYLOCATOR ? centraldir_end_ofs - SIZE_ZIP64ENDOFCENTRALDIRECTORYLOCATOR + 1 : 0;
-		centraldir_end_ofs-- > 0; )
+	//its locator sits directly before the end-of-central-directory. searching any further back finds file data.
+	if (centraldir_end_ofs >= SIZE_ZIP64ENDOFCENTRALDIRECTORYLOCATOR)
 	{
-		magic = traildata + centraldir_end_ofs;
+		magic = traildata + centraldir_end_ofs - SIZE_ZIP64ENDOFCENTRALDIRECTORYLOCATOR;
 		if (magic[0] == 'P' && 
 			magic[1] == 'K' && 
 			magic[2] == 6 && 
@@ -261,8 +261,6 @@ static qboolean FSZIP_FindEndCentralDirectory(zipfile_t *zip, struct zipinfo *in
 				Con_Printf("zip: zip64 end-of-central directory at unknown offset.\n");
 				result = false;
 			}
-
-			break;
 		}
 	}
 
@@ -548,7 +546,7 @@ static qboolean FSZIP_EnumerateCentralDirectory(zipfile_t *zip, struct zipinfo *
 			success = i == zip->numfiles;
 			if (!success)
 			{
-				free(zip->files);
+				Z_Free(zip->files);
 				zip->files = NULL;
 				zip->numfiles = 0;
 			}

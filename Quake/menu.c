@@ -52116,7 +52116,7 @@ static void M_Pak_SaveList(void)
 #define PAK_LIST_ROWS (13 + M_EXTRA_ROWS)
 
 static const char *const pak_pinned[] = {
-	"pak0.pak, pak1.pak (always loaded)", "quakespasm.pak", "qssm.pak"
+	"pak0.pak, pak1.pak (always loaded)", "qssm.pak"
 };
 
 static void M_PakLoading_Shutdown(void)

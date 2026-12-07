@@ -4788,14 +4788,13 @@ const char *COM_ParseStringNewline(const char *buffer)
 =================
 COM_LoadPackFile -- johnfitz -- modified based on topaz's tutorial
 
-Takes an explicit (not game tree related) path to a pak file, or to a file
-that contains one starting at base.
+Takes an explicit (not game tree related) path to a pak file.
 
 Loads the header and directory, adding the files at the beginning
 of the list so they override previous pack files.
 =================
 */
-static pack_t *COM_LoadPackFileAt (const char *packfile, qofs_t base)
+static pack_t *COM_LoadPackFile (const char *packfile)
 {
 	dpackheader_t	header;
 	unsigned int i;
@@ -4810,7 +4809,6 @@ static pack_t *COM_LoadPackFileAt (const char *packfile, qofs_t base)
 	if (Sys_FileOpenRead (packfile, &packhandle) == -1)
 		return NULL;
 
-	Sys_FileSeek (packhandle, base);
 	if (Sys_FileRead(packhandle, &header, sizeof(header)) != (int) sizeof(header) ||
 	    header.id[0] != 'P' || header.id[1] != 'A' || header.id[2] != 'C' || header.id[3] != 'K')
 		Sys_Error ("%s is not a packfile", packfile);
@@ -4839,7 +4837,7 @@ static pack_t *COM_LoadPackFileAt (const char *packfile, qofs_t base)
 	// read whole entries only, like fteqw: a dirlen that isn't a multiple of the entry size
 	// would otherwise write its leftover bytes past the end of info[].
 	dirbytes = numpackfiles * sizeof(dpackfile_t);
-	Sys_FileSeek (packhandle, base + header.dirofs);
+	Sys_FileSeek (packhandle, header.dirofs);
 	if (Sys_FileRead(packhandle, info, dirbytes) != dirbytes)
 		Sys_Error ("Error reading %s", packfile);
 
@@ -4862,8 +4860,6 @@ static pack_t *COM_LoadPackFileAt (const char *packfile, qofs_t base)
 	{
 		q_strlcpy (newfiles[i].name, info[i].name, sizeof(newfiles[i].name));
 		newfiles[i].filepos = LittleLong(info[i].filepos);
-		if (newfiles[i].filepos >= 0)	// COM_OpenPackEntry rejects negative offsets
-			newfiles[i].filepos += base;
 		newfiles[i].filelen = LittleLong(info[i].filelen);
 	}
 
@@ -4876,11 +4872,6 @@ static pack_t *COM_LoadPackFileAt (const char *packfile, qofs_t base)
 
 	//Sys_Printf ("Added packfile %s (%i files)\n", packfile, numpackfiles);
 	return pack;
-}
-
-static pack_t *COM_LoadPackFile (const char *packfile)
-{
-	return COM_LoadPackFileAt (packfile, 0);
 }
 
 #ifdef _WIN32
@@ -6105,20 +6096,30 @@ static qboolean COM_FindLooseFileInRoot(const char *root, const char *relpath,
 
 /*
 =================
-COM_PackHeaderOkay
+COM_PackFileHeaderOkay -- woods #siblingcopy
 
 Checks the parts of a .pak that COM_LoadPackFile treats as fatal (header id,
-directory bounds, file count). The pak is size bytes long and starts at base.
+directory bounds, file count) so a damaged file can be refused before it is
+installed and mounted.
 =================
 */
-static qboolean COM_PackHeaderOkay(FILE *f, long base, long size)
+qboolean COM_PackFileHeaderOkay(const char *path)
 {
 	dpackheader_t header;
+	FILE *f;
+	long size;
 	unsigned int dirofs, dirlen, numfiles;
+	qboolean ok;
 
-	if (fseek(f, base, SEEK_SET) != 0 || size < (long)sizeof(header) ||
-		fread(&header, 1, sizeof(header), f) != sizeof(header) ||
-		memcmp(header.id, "PACK", 4))
+	f = fopen(path, "rb");
+	if (!f)
+		return false;
+	ok = fread(&header, 1, sizeof(header), f) == sizeof(header) &&
+		fseek(f, 0, SEEK_END) == 0 && (size = ftell(f)) >= 0;
+	fclose(f);
+	if (!ok)
+		return false;
+	if (memcmp(header.id, "PACK", 4))
 		return false;
 
 	dirofs = LittleLong(header.dirofs);
@@ -6129,28 +6130,6 @@ static qboolean COM_PackHeaderOkay(FILE *f, long base, long size)
 	if (!numfiles || numfiles > MAX_FILES_IN_PACK)
 		return false;
 	return (unsigned long)dirofs + dirlen <= (unsigned long)size;
-}
-
-/*
-=================
-COM_PackFileHeaderOkay -- woods #siblingcopy
-
-Lets a damaged .pak be refused before it is installed and mounted.
-=================
-*/
-qboolean COM_PackFileHeaderOkay(const char *path)
-{
-	FILE *f;
-	long size;
-	qboolean ok;
-
-	f = fopen(path, "rb");
-	if (!f)
-		return false;
-	ok = fseek(f, 0, SEEK_END) == 0 && (size = ftell(f)) >= 0 &&
-		COM_PackHeaderOkay(f, 0, size);
-	fclose(f);
-	return ok;
 }
 
 qboolean COM_FindLooseFileInOtherGameDirs(const char *relpath, const char *companion,
@@ -6693,102 +6672,70 @@ static qboolean COM_GetExecutableFile (char *out, size_t outsize)
 
 /*
 =================
-COM_FindBundledEnginePak
+COM_AddBundledEnginePak
 
-Release builds carry their own engine paks, so the app or executable always has
-its matching assets. macOS keeps them in the app's Contents/Resources; elsewhere
-Misc/embed_pak.py appends them to the executable. Finds the file holding the
-named pak and where it starts. Returns false for local builds without them, and
-for a damaged pak, so the caller can use a loose one.
+Release builds carry their own qssm.pak, so the app or executable always has its
+matching assets. macOS keeps it in the app's Contents/Resources; elsewhere
+Misc/embed_pak.py appends its files to the executable as a zip. Returns false for
+local builds without one, and for a damaged one, so the caller can use a loose pak.
 =================
 */
-#define ENGINEPAK_MAGIC	"QSSM-PAK"
-
-static qboolean COM_FindBundledEnginePak (const char *name, char *path, size_t pathsize, qofs_t *base)
+static qboolean COM_AddBundledEnginePak (searchpath_t *searchdir)
 {
 #ifdef __APPLE__
 	static const char suffix[] = ".app/Contents/Resources/";
 	const char *resources = SDL_GetBasePath ();
 	size_t len = resources ? strlen (resources) : 0;
+	char path[MAX_OSPATH];
 
-	// outside an app bundle this is the executable's directory, whose paks are loose ones
+	// outside an app bundle this is the executable's directory, whose pak is a loose one
 	if (len < sizeof(suffix) - 1 || strcmp (resources + len - (sizeof(suffix) - 1), suffix))
 		return false;
-	if ((size_t) q_snprintf (path, pathsize, "%s%s", resources, name) >= pathsize)
+	if ((size_t) q_snprintf (path, sizeof(path), "%sqssm.pak", resources) >= sizeof(path))
 		return false;
-	*base = 0;
-	return COM_PackFileHeaderOkay (path);
+	return COM_PackFileHeaderOkay (path) && COM_AddPackage (searchdir, path, "qssm.pak");
 #else
-	byte footer[28];	// follows each pak: name[16], size, magic[8]
-	unsigned int paksize;
-	qboolean found = false;
-	long end;
-	FILE *f;
-
-	if (!COM_GetExecutableFile (path, pathsize))
-		return false;
-	f = fopen (path, "rb");
-	if (!f)
-		return false;
-
-	// walk the appended paks from the last one back
-	end = fseek (f, 0, SEEK_END) == 0 ? ftell (f) : 0;
-	while (end > (long) sizeof(footer))
-	{
-		end -= (long) sizeof(footer);
-		if (fseek (f, end, SEEK_SET) != 0 || fread (footer, 1, sizeof(footer), f) != sizeof(footer) ||
-			memcmp (footer + 20, ENGINEPAK_MAGIC, 8))
-			break;
-		paksize = footer[16] | (footer[17] << 8) | (footer[18] << 16) | ((unsigned int) footer[19] << 24);
-		if (paksize > (unsigned long) end)
-			break;
-		end -= (long) paksize;
-		footer[15] = 0;
-		if (!q_strcasecmp ((const char *) footer, name))
-		{
-			found = COM_PackHeaderOkay (f, end, (long) paksize);
-			*base = end;
-			break;
-		}
-	}
-	fclose (f);
-	return found;
-#endif
-}
-
-/*
-=================
-COM_AddBundledEnginePak
-
-Mounts a bundled engine pak in place of the loose one, which may be left over
-from another version. Returns false if there is none, or if an unpacked *.pakdir
-replaces it. A .pk3 of the same name is mounted on top by the caller.
-=================
-*/
-static qboolean COM_AddBundledEnginePak (searchpath_t *searchdir, const char *loosepak, const char *purename)
-{
 	searchpath_t *search;
 	char path[MAX_OSPATH];
-	qofs_t base;
+	byte eocd[22];
+	qboolean found;
 	pack_t *pak;
+	FILE *f;
 
-	if (Sys_FileType (va("%sdir", loosepak)) & FS_ENT_DIRECTORY)
-		return false;
-	if (!COM_FindBundledEnginePak (purename, path, sizeof(path), &base))
+	if (!COM_GetExecutableFile (path, sizeof(path)))
 		return false;
 
 	// every game directory and the userdir pass come through here; mount it once
 	for (search = com_searchpaths; search; search = search->next)
 	{
-		if (!q_strcasecmp (search->purename, purename))
+		if (search->pack && !q_strcasecmp (search->pack->filename, path))
 			return true;
 	}
 
-	pak = COM_LoadPackFileAt (path, base);
+	// The zip loader searches for this record and complains without one. Ours has
+	// no comment, so it can only be the last thing in the file.
+	f = fopen (path, "rb");
+	if (!f)
+		return false;
+	found = fseek (f, -(long) sizeof(eocd), SEEK_END) == 0 &&
+		fread (eocd, 1, sizeof(eocd), f) == sizeof(eocd) &&
+		!memcmp (eocd, "PK\x05\x06", 4) && !eocd[20] && !eocd[21];
+	fclose (f);
+	if (!found)
+		return false;
+
+	pak = FSZIP_LoadArchive (path);
 	if (!pak)
 		return false;
-	COM_MountPack (searchdir, pak, purename);
+	// the loader skips files it can't read, which is all of them without zlib
+	if (pak->numfiles != (eocd[10] | (eocd[11] << 8)))
+	{
+		COM_FreePack (pak);
+		return false;
+	}
+	COM_MountPack (searchdir, pak, "qssm.pak");
 	return true;
+#endif
 }
 
 /*
@@ -6805,11 +6752,11 @@ COM_AddGameDirectory -- johnfitz -- modified based on topaz's tutorial, reworked
 //    - Both .pak and .pk3 formats tried for each
 //    - Each entry is searched in the game directory and optional paks/ folder
 //
-// 2. Engine Paks (ALWAYS second)
-//    - quakespasm.pak
+// 2. Engine Pak (ALWAYS second)
 //    - qssm.pak
-//    - Copies bundled with the engine are used instead of loose .pak files
-//    - Both .pak and .pk3 formats tried for each
+//    - The copy bundled with the engine is used instead of a loose qssm.pak,
+//      with an unpacked qssm.pakdir loaded on top
+//    - Both .pak and .pk3 formats tried
 //
 // 3. Base Pak 1 (ALWAYS after engine paks)
 //    - pak1.pak
@@ -6818,7 +6765,7 @@ COM_AddGameDirectory -- johnfitz -- modified based on topaz's tutorial, reworked
 //
 // 4. Paks Listed in pak.lst
 //    - Loaded in the order specified in pak.lst
-//    - Should NOT include engine paks (quakespasm.pak, qssm.pak)
+//    - Should NOT include the engine pak (qssm.pak)
 //    - Should NOT include base paks (pak0.pak, pak1.pak)
 //    - Each entry is searched in the game directory and optional paks/ folder
 //    - If pak.lst doesn't exist, falls back to loading pak2+ numerically
@@ -6884,12 +6831,10 @@ static void COM_AddGameDirectory (const char *dir)
 	unsigned int path_id;
 	searchpath_t *searchdir;
 	char pakfile[MAX_OSPATH];
-	char purename[MAX_OSPATH];
 	char resolved_dir[MAX_OSPATH];
 	qboolean been_here = false;
+	qboolean old;
 	FILE *listing;
-	const char* enginepacknames[] = { "quakespasm", "qssm" }; // woods
-	int num_enginepacks = sizeof(enginepacknames) / sizeof(enginepacknames[0]); // Number of engine pack names
 
 	if (*dir == '*')
 		dir++;
@@ -6937,27 +6882,16 @@ _add_path:
 	COM_AddGamePackageFile(searchdir, dir, "pak0.pak");
 	COM_AddGamePackageFile(searchdir, dir, "pak0.pk3");
 
-	//  Load engine paks
-	for (i = 0; i < num_enginepacks; i++) 
-	{
-		const char* enginepackname = enginepacknames[i];
-		qboolean old = com_modified;
-
-		if (been_here)
-			base = host_parms->userdir;
-
-		// Try both .pak and .pk3 formats for engine paks
-		q_snprintf(pakfile, sizeof(pakfile), "%s/%s.pak", base, enginepackname);
-		q_snprintf(purename, sizeof(purename), "%s.pak", enginepackname);
-		if (!COM_AddBundledEnginePak(searchdir, pakfile, purename))
-			COM_AddPackage(searchdir, pakfile, purename);
-
-		q_snprintf(pakfile, sizeof(pakfile), "%s/%s.pk3", base, enginepackname);
-		q_snprintf(purename, sizeof(purename), "%s.pk3", enginepackname);
-		COM_AddPackage(searchdir, pakfile, purename);
-
-		com_modified = old;
-	}
+	// Load the engine pak, which doesn't count as modifying the game
+	old = com_modified;
+	if (been_here)
+		base = host_parms->userdir;
+	q_snprintf(pakfile, sizeof(pakfile), "%s/qssm.pak", base);
+	if (!COM_AddBundledEnginePak(searchdir) || (Sys_FileType(va("%sdir", pakfile)) & FS_ENT_DIRECTORY))
+		COM_AddPackage(searchdir, pakfile, "qssm.pak");
+	q_snprintf(pakfile, sizeof(pakfile), "%s/qssm.pk3", base);
+	COM_AddPackage(searchdir, pakfile, "qssm.pk3");
+	com_modified = old;
 
 	// Load pak1
 	COM_AddGamePackageFile(searchdir, dir, "pak1.pak");

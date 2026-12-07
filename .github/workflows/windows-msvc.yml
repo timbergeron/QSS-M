@@ -200,25 +200,24 @@ jobs:
           $prefix = "build/windows-static/msvc-$($env:PLATFORM_SHORT)-Release/prefix"
           Copy-Item "$prefix/third-party-licenses.txt" $zipdir
           Copy-Item "Windows/static-sources.json" $zipdir
-          python Misc/embed_pak.py (Join-Path $zipdir $env:EXE_NAME) Quake/quakespasm.pak Quake/qssm.pak
-          if ($LASTEXITCODE -ne 0) { throw "Unable to embed the engine paks" }
+          python Misc/embed_pak.py (Join-Path $zipdir $env:EXE_NAME) Quake/qssm.pak
+          if ($LASTEXITCODE -ne 0) { throw "Unable to embed qssm.pak" }
           python Windows/verify-static.py (Join-Path $zipdir $env:EXE_NAME)
           if ($LASTEXITCODE -ne 0) { throw "Unexpected DLL dependency" }
           Copy-Item "Quake\qssm.pak" $zipdir
-          Copy-Item "Quake\quakespasm.pak" $zipdir
           Copy-Item "Quake\gamecontrollerdb.txt" $zipdir
           Copy-Item "LICENSE.txt" $zipdir
           Write-Host "Archive staging contents:"
           Get-ChildItem $zipdir
-          $requiredFiles = @($env:EXE_NAME, "qssm.pak", "quakespasm.pak", "gamecontrollerdb.txt", "third-party-licenses.txt", "static-sources.json")
+          $requiredFiles = @($env:EXE_NAME, "qssm.pak", "gamecontrollerdb.txt", "third-party-licenses.txt", "static-sources.json")
           if (Get-ChildItem $zipdir -Filter *.dll) { throw "Static package contains DLLs" }
           foreach ($requiredFile in $requiredFiles) {
             if (-not (Test-Path (Join-Path $zipdir $requiredFile))) {
               throw "Required runtime file missing from archive staging: $requiredFile"
             }
           }
-          python Misc/embed_pak.py --verify (Join-Path $zipdir $env:EXE_NAME) Quake/quakespasm.pak Quake/qssm.pak
-          if ($LASTEXITCODE -ne 0) { throw "The packaged executable is missing its engine paks" }
+          python Misc/embed_pak.py --verify (Join-Path $zipdir $env:EXE_NAME) Quake/qssm.pak
+          if ($LASTEXITCODE -ne 0) { throw "The packaged executable is missing qssm.pak" }
 
       - name: Prepare build logs
         if: always()

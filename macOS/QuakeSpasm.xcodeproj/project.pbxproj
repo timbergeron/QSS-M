@@ -116,8 +116,6 @@
 		668A0116277D0BFB009D9427 /* fs_zip.c in Sources */ = {isa = PBXBuildFile; fileRef = 668A0114277D0BFB009D9427 /* fs_zip.c */; };
 		668A0119277D0C13009D9427 /* r_part_fte.c in Sources */ = {isa = PBXBuildFile; fileRef = 668A0117277D0C13009D9427 /* r_part_fte.c */; };
 		668A011C277D0C30009D9427 /* snd_voip.c in Sources */ = {isa = PBXBuildFile; fileRef = 668A011A277D0C30009D9427 /* snd_voip.c */; };
-		66991C071DBAB4A600C373C0 /* quakespasm.pak in CopyFiles */ = {isa = PBXBuildFile; fileRef = 66991C061DBAB48000C373C0 /* quakespasm.pak */; };
-		B7A34950C8B7481FACD99568 /* quakespasm.pak in Resources */ = {isa = PBXBuildFile; fileRef = 66991C061DBAB48000C373C0 /* quakespasm.pak */; };
 		66991C081DBAB4A600C373C0 /* LICENSE.txt in CopyFiles */ = {isa = PBXBuildFile; fileRef = 66991C021DBAB47000C373C0 /* LICENSE.txt */; };
 		850566E12A6071F200C2FCA3 /* libxmp.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 850566E02A6071F200C2FCA3 /* libxmp.a */; };
 		8558644E2B8421810016F8F6 /* qssm.pak in CopyFiles */ = {isa = PBXBuildFile; fileRef = 8558644D2B8421770016F8F6 /* qssm.pak */; };
@@ -161,7 +159,6 @@
 			files = (
 				8558644E2B8421810016F8F6 /* qssm.pak in CopyFiles */,
 				85F640312C9E1EE300615B7F /* macos_instructions.html in CopyFiles */,
-				66991C071DBAB4A600C373C0 /* quakespasm.pak in CopyFiles */,
 				66991C081DBAB4A600C373C0 /* LICENSE.txt in CopyFiles */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -416,7 +413,6 @@
 		668A011A277D0C30009D9427 /* snd_voip.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = snd_voip.c; path = ../Quake/snd_voip.c; sourceTree = "<group>"; };
 		668A011D277D0C3A009D9427 /* snd_voip.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = snd_voip.h; path = ../Quake/snd_voip.h; sourceTree = "<group>"; };
 		66991C021DBAB47000C373C0 /* LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = LICENSE.txt; path = ../LICENSE.txt; sourceTree = "<group>"; };
-		66991C061DBAB48000C373C0 /* quakespasm.pak */ = {isa = PBXFileReference; lastKnownFileType = file; name = quakespasm.pak; path = ../Quake/quakespasm.pak; sourceTree = "<group>"; };
 		850566E02A6071F200C2FCA3 /* libxmp.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; name = libxmp.a; path = libs_universal/libxmp.a; sourceTree = "<group>"; };
 		8558644D2B8421770016F8F6 /* qssm.pak */ = {isa = PBXFileReference; lastKnownFileType = file; name = qssm.pak; path = ../Quake/qssm.pak; sourceTree = "<group>"; };
 		85AC9B2A2A70521E00228EF3 /* pmove.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = pmove.c; path = ../Quake/pmove.c; sourceTree = "<group>"; };
@@ -924,7 +920,6 @@
 		66991C011DBAB43000C373C0 /* Release Archive Files */ = {
 			isa = PBXGroup;
 			children = (
-				66991C061DBAB48000C373C0 /* quakespasm.pak */,
 				8558644D2B8421770016F8F6 /* qssm.pak */,
 				85F640302C9E1EE300615B7F /* macos_instructions.html */,
 				66991C021DBAB47000C373C0 /* LICENSE.txt */,
@@ -1012,7 +1007,6 @@
 				664D988C19CF6B78000D395C /* QuakeSpasm.icns in Resources */,
 				C0DE00010000000000000001 /* QSSAboutMenuIcon.png in Resources */,
 				EDEB62CC08C14F1DB3BAD747 /* qssm.pak in Resources */,
-				B7A34950C8B7481FACD99568 /* quakespasm.pak in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

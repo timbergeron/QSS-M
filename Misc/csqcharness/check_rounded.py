@@ -107,9 +107,8 @@ def main():
         for name in ('pak0.pak', 'pak1.pak'):
             source = args.basedir.resolve() / 'id1' / name
             if source.exists(): (root / 'id1' / name).symlink_to(source)
-        for name in ('quakespasm.pak', 'qssm.pak'):
-            source = args.bin.resolve().parent / name
-            if source.exists(): (root / name).symlink_to(source)
+        source = args.bin.resolve().parent / 'qssm.pak'
+        if source.exists(): (root / 'qssm.pak').symlink_to(source)
         for module in ('cs', 'menu'):
             for scale in (1, 2):
                 game = root / f'{module}{scale}'

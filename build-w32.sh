@@ -31,12 +31,14 @@ if [ ! -f quakespasm.exe ]; then
 	exit 1
 fi
 mv quakespasm.exe QSS-M-w32.exe
-python3 "$SCRIPT_DIR/Misc/embed_pak.py" QSS-M-w32.exe quakespasm.pak qssm.pak
+python3 "$SCRIPT_DIR/Misc/embed_pak.py" QSS-M-w32.exe qssm.pak
 
 # Recreate the archive so removed runtimes do not survive a rebuild.
 rm -f QSS-M-w32.zip
+bash "$SCRIPT_DIR/Misc/qs_pak/build.sh" . # only for the 1.7.0 updater
 # shellcheck disable=SC2086
 zip -9j QSS-M-w32.zip ../LICENSE.txt quakespasm.pak qssm.pak gamecontrollerdb.txt ../QSS-M-Revision.txt QSS-M-w32.exe ../build/windows-static/mingw-x86/prefix/third-party-licenses.txt ../Windows/static-sources.json
+rm -f quakespasm.pak
 python3 "$SCRIPT_DIR/Windows/verify-static.py" QSS-M-w32.exe --archive QSS-M-w32.zip
-python3 "$SCRIPT_DIR/Misc/embed_pak.py" --verify QSS-M-w32.exe quakespasm.pak qssm.pak
+python3 "$SCRIPT_DIR/Misc/embed_pak.py" --verify QSS-M-w32.exe qssm.pak
 make -f Makefile.w32 clean

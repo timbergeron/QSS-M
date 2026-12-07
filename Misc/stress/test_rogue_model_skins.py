@@ -66,7 +66,6 @@ def prepare(base, paks, case):
         (base / directory).mkdir(parents=True)
     for pak in paks:
         (base / 'id1' / pak.name).symlink_to(pak)
-    (base / 'quakespasm.pak').symlink_to(ROOT / 'Quake/quakespasm.pak')
 
     mdl = build_mdl()
     header = struct.pack('<4sII', b'PACK', 12 + len(mdl), 64)

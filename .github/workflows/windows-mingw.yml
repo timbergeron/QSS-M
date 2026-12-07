@@ -54,7 +54,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build pkg-config \
             autoconf automake libtool gettext texinfo gperf bison flex \
-            mingw-w64 curl xz-utils zip
+            mingw-w64 curl xz-utils zip zlib1g-dev
 
       - name: Identify compiler
         id: compiler

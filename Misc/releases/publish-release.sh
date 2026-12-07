@@ -97,7 +97,7 @@ while IFS='|' read -r workflow artifact platform required <&3; do
 	actual="sha256:$(shasum -a 256 "$out" | cut -d' ' -f1)"
 	[ "$actual" = "$digest" ] || { echo "$artifact digest $actual != $digest" >&2; exit 1; }
 
-	# The in-game updater requires these at the archive root.
+	# The 1.7.0 in-game updater requires these at the archive root.
 	listing=$(unzip -Z1 "$out")
 	for f in $required; do
 		grep -qx "$f" <<<"$listing" || { echo "$out missing $f" >&2; exit 1; }

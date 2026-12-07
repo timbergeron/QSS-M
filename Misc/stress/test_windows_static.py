@@ -470,7 +470,7 @@ int main(int argc, char **argv) {
         for platform, executable in (("win64", "QSS-M-w64.exe"), ("win32", "QSS-M-w32.exe")):
             with tempfile.TemporaryDirectory(dir=self.work) as tmp:
                 package = Path(tmp)
-                names = (executable, "qssm.pak", "quakespasm.pak")
+                names = (executable, "qssm.pak")
                 for name in names:
                     (package / name).write_bytes(b"data")
                 def validate():
@@ -480,10 +480,9 @@ int main(int argc, char **argv) {
                 (package / "SDL3.dll").write_bytes(b"old runtime")
                 (package / "libcurl.dll").write_bytes(b"old runtime")
                 self.assertEqual(validate(), 0)
-                # The executable carries its own paks, so loose ones are optional.
-                for name in names[1:]:
-                    (package / name).unlink()
-                    self.assertEqual(validate(), 0, name)
+                # The executable carries its own qssm.pak, so a loose one is optional.
+                (package / "qssm.pak").unlink()
+                self.assertEqual(validate(), 0)
                 (package / executable).unlink()
                 self.assertEqual(validate(), 1, executable)
 

@@ -163,7 +163,7 @@ jobs:
           fi
           if [ -f "$package_zip" ]; then
             unzip -l "$package_zip" > "$log_root/QSS-M-macOS-zip-contents.txt"
-            for required_file in gamecontrollerdb.txt QSS-M.app/Contents/Resources/qssm.pak QSS-M.app/Contents/Resources/quakespasm.pak; do
+            for required_file in gamecontrollerdb.txt QSS-M.app/Contents/Resources/qssm.pak; do
               unzip -Z1 "$package_zip" | grep -Fx "$required_file" >/dev/null || {
                 echo "Required file missing from archive: $required_file"
                 exit 1

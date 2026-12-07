@@ -995,7 +995,8 @@ Sets UI scale cvars to an automatic value based on resolution
 */
 void SCR_AutoScale_f (void)
 {
-	float scale = q_min (glwidth / 640.f, glheight / 480.f);
+	// default.cfg runs this before the first frame sets glwidth and glheight
+	float scale = q_min (vid.width / 640.f, vid.height / 480.f);
 	scale = q_max (1.f, scale);
 	Cvar_SetValueQuick (&scr_conscale, scale);
 	Cvar_SetValueQuick (&scr_menuscale, scale);

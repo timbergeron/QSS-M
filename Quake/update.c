@@ -2691,8 +2691,8 @@ static qboolean M_Update_FindMacOSBundleInExtract(const char *extract_dir,
 		error_size);
 }
 
-/* Loose paks are optional: the engine carries its own. Packages still include
- * them because updaters up to 1.7.0 reject one without. */
+/* A loose qssm.pak is optional: the engine carries its own. Packages still include
+ * it and quakespasm.pak, because the 1.7.0 updater rejects one without them. */
 static qboolean M_Update_ValidateExtracted(const updatereleaseinfo_t *info,
 	const char *extract_dir, char *error, size_t error_size)
 {
@@ -2742,7 +2742,6 @@ static const char *const update_linux64_files[] =
 {
 	"QSS-M-l64",
 	"qssm.pak",
-	"quakespasm.pak",
 	"QSS-M-Revision.txt",
 	"LICENSE.txt",
 	"libSDL3.so.0",	/* bundled SDL3 runtime; skipped if a package has none */
@@ -2754,7 +2753,6 @@ static const char *const update_win_files[] =
 	"QSS-M-w64.exe",
 	"QSS-M-w32.exe",
 	"qssm.pak",
-	"quakespasm.pak",
 	"QSS-M-Revision.txt",
 	"LICENSE.txt",
 	"third-party-licenses.txt",
@@ -2781,7 +2779,6 @@ static const char *const update_win_files[] =
 static const char *const update_macos_files[] =
 {
 	"qssm.pak",
-	"quakespasm.pak",
 	NULL
 };
 

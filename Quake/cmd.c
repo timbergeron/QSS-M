@@ -352,8 +352,9 @@ void Cmd_StuffCmds_f (void)
 	free (cmds);
 }
 
-/* id1/pak0.pak from 2021 re-release doesn't have a default.cfg
- * embedding Quakespasm's customized default.cfg for that...  */
+/* Quakespasm's customized default.cfg, with modern controls. Used instead of the
+ * 1996 one in id1/pak0.pak, and when there is none (2021 re-release). One from
+ * a mod, a later pak or a loose file still wins. */
 #include "default_cfg.h"
 
 /*
@@ -377,6 +378,13 @@ void Cmd_Exec_f (void)
 	mark = Hunk_LowMark ();
 	config_only = COM_ConfigFilePrefersConfigsDir(Cmd_Argv(1));
 	f = config_only ? NULL : (const char *)COM_LoadHunkFile (Cmd_Argv(1), NULL);
+	if (f && !strcmp(Cmd_Argv(1), "default.cfg") &&
+		!q_strcasecmp(com_last_searchpath->gamedir, GAMENAME) &&
+		!q_strcasecmp(COM_SkipPath(com_last_searchpath->purename), "pak0.pak"))
+	{
+		Hunk_FreeToLowMark (mark);
+		f = NULL;	/* id's own, see above */
+	}
 	config_f = NULL;
 	if (COM_ConfigFileUsesConfigsDir(Cmd_Argv(1)))
 	{
