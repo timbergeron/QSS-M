@@ -46,6 +46,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define TEXPREF_OWNSOURCE		0x20000	// internal - source_offset points to zone memory owned by this texture
 #define TEXPREF_MALLOCSOURCE	0x40000	// internal - source_offset points to malloc memory owned by this texture
 #define TEXPREF_UI			0x80000	// draw cache / HUD; can be refreshed during gameplay
+#define TEXPREF_ALPHAPIXELS	0x100000	// internal - model texture whose alpha channel has see-through pixels
 
 enum srcformat {SRC_INDEXED, SRC_LIGHTMAP, SRC_RGBA, SRC_EXTERNAL, SRC_FIRSTCOMPRESSED};
 extern qboolean gl_texture_s3tc, gl_texture_rgtc, gl_texture_bptc, gl_texture_etc2, gl_texture_astc, gl_texture_e5bgr9;

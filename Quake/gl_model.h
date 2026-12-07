@@ -489,6 +489,7 @@ typedef enum {mod_brush, mod_sprite, mod_alias, mod_ext_invalid} modtype_t;
 //woods -- precomputed list memberships so the render loop doesn't re-parse list cvars per entity per frame
 #define MOD_DESATLISTED	(1u<<15)	//model is on r_models_light_desat_list
 #define MOD_NOOUTLINE	(1u<<16)	//model is on r_nooutline_list
+#define MOD_ALPHASKIN	(1u<<17)	//md3 with see-through skin pixels, see r_aliasalphapixels
 
 #define MAX_MODEL_CHAIN_TEXTURES	64
 

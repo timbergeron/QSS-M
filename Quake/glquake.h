@@ -614,6 +614,9 @@ void R_UpdateWarpTextures (void);
 
 void R_DrawWorld (void);
 void R_DrawAliasModel (entity_t *e);
+void R_DrawAliasModelAlphaPixels (entity_t *e);
+qboolean R_AliasNeedsAlphaPixelPass (const entity_t *e);
+extern cvar_t r_aliasalphapixels;
 qboolean R_SaveAliasFadeDepth (void);
 void R_RestoreAliasFadeDepth (void);
 #define MAX_ALIAS_INSTANCES 1024

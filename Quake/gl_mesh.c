@@ -856,6 +856,7 @@ qboolean Mod_LoadMD3Model (qmodel_t *mod, void *buffer, size_t file_size)
 
 	char				*skinfile[countof(outhdr->textures)];
 	unsigned int		numskinfiles;
+	qboolean			alphaskin = false;
 
 	start = Hunk_LowMark ();
 
@@ -1057,6 +1058,8 @@ qboolean Mod_LoadMD3Model (qmodel_t *mod, void *buffer, size_t file_size)
 					osurf->textures[j][0].luma = TexMgr_LoadImage(mod, fullbrightname, osurf->skinwidth, osurf->skinheight, SRC_EXTERNAL, NULL, fullbrightname, 0, TEXPREF_ALLOWMISSING|TEXPREF_PAD|TEXPREF_ALPHA|TEXPREF_FULLBRIGHT|TEXPREF_MIPMAP);
 				}
 				osurf->textures[j][3] = osurf->textures[j][2] = osurf->textures[j][1] = osurf->textures[j][0];
+				if (osurf->textures[j][0].base->flags & TEXPREF_ALPHAPIXELS)
+					alphaskin = true;
 			}
 			if (osurf->numskins)
 			{
@@ -1100,7 +1103,9 @@ qboolean Mod_LoadMD3Model (qmodel_t *mod, void *buffer, size_t file_size)
 	mod->flags = LittleLong (pinheader->flags);
 	if (!strcmp(mod->name, "progs/teleport.md3"))
 		mod->flags = 0;
-
+	mod->flags &= ~MOD_ALPHASKIN;
+	if (alphaskin)
+		mod->flags |= MOD_ALPHASKIN;
 
 	mod->type = mod_alias;
 

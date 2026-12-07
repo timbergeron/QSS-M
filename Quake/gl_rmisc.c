@@ -629,6 +629,7 @@ void R_Init (void)
 	Cvar_SetCallback (&r_drawflame, ClearParticles_f); // woods #drawflame
 	Cvar_RegisterVariable (&r_drawcandle);
 	Cvar_RegisterVariable (&r_alphasort); // woods #alphasort
+	Cvar_RegisterVariable (&r_aliasalphapixels);
 	R_InitSimpleItems (); // woods #simpleitems
 
 	Cvar_RegisterVariable (&gl_finish);

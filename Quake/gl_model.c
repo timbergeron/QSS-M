@@ -7093,7 +7093,7 @@ void Mod_SetExtraFlags (qmodel_t *mod)
 	if (!mod)
 		return;
 
-	mod->flags &= (0xFF | MF_HOLEY | MOD_HDRLIGHTING); //only preserve first byte, plus MF_HOLEY
+	mod->flags &= (0xFF | MF_HOLEY | MOD_HDRLIGHTING | MOD_ALPHASKIN); //only preserve first byte, plus flags set by the loaders
 
 	if (mod->type == mod_alias)
 	{

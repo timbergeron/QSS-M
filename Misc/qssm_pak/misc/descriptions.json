@@ -3348,6 +3348,11 @@
    "long": "Displays information about the cached remote QuakeWorld map list. The reload subcommand clears and refreshes that cache"
   },
   {
+   "name": "r_aliasalphapixels",
+   "short": "Draws see-through pixels in MD3 model skins. Enabled by default",
+   "long": "Blends the transparent and partly transparent pixels of MD3 model skins instead of drawing them solid, defaulting to 1. Set it to 0 to ignore skin transparency"
+  },
+  {
    "name": "r_aliaslightcache",
    "short": "Caches lighting samples for eligible stationary alias models to speed up rendering. Enabled by default",
    "long": "Caches light-point samples for stationary alias models, defaulting to 1. Moving or otherwise ineligible entities continue to calculate lighting normally, preserving correctness while accelerating static model rendering"

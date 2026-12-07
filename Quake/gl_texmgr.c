@@ -392,34 +392,34 @@ static struct
 #endif
 #ifdef GL_ES_VERSION_3_2
 	{"ASTC_4X4",	"AST4", GL_COMPRESSED_RGBA_ASTC_4x4,0,0,				16, 4, 4, &gl_texture_astc},
-	{"ASTC_5X4",	"AS54", GL_COMPRESSED_RGBA_ASTC_5x4,0,0,				16, 4, 4, &gl_texture_astc},
+	{"ASTC_5X4",	"AS54", GL_COMPRESSED_RGBA_ASTC_5x4,0,0,				16, 5, 4, &gl_texture_astc},
 	{"ASTC_5X5",	"AST5", GL_COMPRESSED_RGBA_ASTC_5x5,0,0,				16, 5, 5, &gl_texture_astc},
-	{"ASTC_6X5",	"AS65", GL_COMPRESSED_RGBA_ASTC_6x5,0,0,				16, 4, 4, &gl_texture_astc},
+	{"ASTC_6X5",	"AS65", GL_COMPRESSED_RGBA_ASTC_6x5,0,0,				16, 6, 5, &gl_texture_astc},
 	{"ASTC_6X6",	"AST6", GL_COMPRESSED_RGBA_ASTC_6x6,0,0,				16, 6, 6, &gl_texture_astc},
-	{"ASTC_8X5",	"AS85", GL_COMPRESSED_RGBA_ASTC_8x5,0,0,				16, 4, 4, &gl_texture_astc},
-	{"ASTC_8X6",	"AS86", GL_COMPRESSED_RGBA_ASTC_8x6,0,0,				16, 4, 4, &gl_texture_astc},
+	{"ASTC_8X5",	"AS85", GL_COMPRESSED_RGBA_ASTC_8x5,0,0,				16, 8, 5, &gl_texture_astc},
+	{"ASTC_8X6",	"AS86", GL_COMPRESSED_RGBA_ASTC_8x6,0,0,				16, 8, 6, &gl_texture_astc},
 	{"ASTC_8X8",	"AST8", GL_COMPRESSED_RGBA_ASTC_8x8,0,0,				16, 8, 8, &gl_texture_astc},
-	{"ASTC_10X5",	"AS05", GL_COMPRESSED_RGBA_ASTC_10x5,0,0,				16, 4, 4, &gl_texture_astc},
-	{"ASTC_10X6",	"AS06", GL_COMPRESSED_RGBA_ASTC_10x6,0,0,				16, 4, 4, &gl_texture_astc},
-	{"ASTC_10X8",	"AS08", GL_COMPRESSED_RGBA_ASTC_10x8,0,0,				16, 4, 4, &gl_texture_astc},
-	{"ASTC_10X10",	"AST0", GL_COMPRESSED_RGBA_ASTC_10x10,0,0,				16, 8, 8, &gl_texture_astc},
-	{"ASTC_12X10",	"AST0", GL_COMPRESSED_RGBA_ASTC_12x10,0,0,				16, 8, 8, &gl_texture_astc},
-	{"ASTC_12X12",	"AST2", GL_COMPRESSED_RGBA_ASTC_12x12,0,0,				16, 8, 8, &gl_texture_astc},
+	{"ASTC_10X5",	"AS05", GL_COMPRESSED_RGBA_ASTC_10x5,0,0,				16, 10, 5, &gl_texture_astc},
+	{"ASTC_10X6",	"AS06", GL_COMPRESSED_RGBA_ASTC_10x6,0,0,				16, 10, 6, &gl_texture_astc},
+	{"ASTC_10X8",	"AS08", GL_COMPRESSED_RGBA_ASTC_10x8,0,0,				16, 10, 8, &gl_texture_astc},
+	{"ASTC_10X10",	"AST0", GL_COMPRESSED_RGBA_ASTC_10x10,0,0,				16, 10, 10, &gl_texture_astc},
+	{"ASTC_12X10",	"AS20", GL_COMPRESSED_RGBA_ASTC_12x10,0,0,				16, 12, 10, &gl_texture_astc},
+	{"ASTC_12X12",	"AST2", GL_COMPRESSED_RGBA_ASTC_12x12,0,0,				16, 12, 12, &gl_texture_astc},
 #elif defined(GL_KHR_texture_compression_astc_ldr)
 	{"ASTC_4X4",	"AST4", GL_COMPRESSED_RGBA_ASTC_4x4_KHR,0,0,			16, 4, 4, &gl_texture_astc},
-	{"ASTC_5X4",	"AS54", GL_COMPRESSED_RGBA_ASTC_5x4_KHR,0,0,			16, 4, 4, &gl_texture_astc},
+	{"ASTC_5X4",	"AS54", GL_COMPRESSED_RGBA_ASTC_5x4_KHR,0,0,			16, 5, 4, &gl_texture_astc},
 	{"ASTC_5X5",	"AST5", GL_COMPRESSED_RGBA_ASTC_5x5_KHR,0,0,			16, 5, 5, &gl_texture_astc},
-	{"ASTC_6X5",	"AS65", GL_COMPRESSED_RGBA_ASTC_6x5_KHR,0,0,			16, 4, 4, &gl_texture_astc},
+	{"ASTC_6X5",	"AS65", GL_COMPRESSED_RGBA_ASTC_6x5_KHR,0,0,			16, 6, 5, &gl_texture_astc},
 	{"ASTC_6X6",	"AST6", GL_COMPRESSED_RGBA_ASTC_6x6_KHR,0,0,			16, 6, 6, &gl_texture_astc},
-	{"ASTC_8X5",	"AS85", GL_COMPRESSED_RGBA_ASTC_8x5_KHR,0,0,			16, 4, 4, &gl_texture_astc},
-	{"ASTC_8X6",	"AS86", GL_COMPRESSED_RGBA_ASTC_8x6_KHR,0,0,			16, 4, 4, &gl_texture_astc},
+	{"ASTC_8X5",	"AS85", GL_COMPRESSED_RGBA_ASTC_8x5_KHR,0,0,			16, 8, 5, &gl_texture_astc},
+	{"ASTC_8X6",	"AS86", GL_COMPRESSED_RGBA_ASTC_8x6_KHR,0,0,			16, 8, 6, &gl_texture_astc},
 	{"ASTC_8X8",	"AST8", GL_COMPRESSED_RGBA_ASTC_8x8_KHR,0,0,			16, 8, 8, &gl_texture_astc},
-	{"ASTC_10X5",	"AS05", GL_COMPRESSED_RGBA_ASTC_10x5_KHR,0,0,			16, 4, 4, &gl_texture_astc},
-	{"ASTC_10X6",	"AS06", GL_COMPRESSED_RGBA_ASTC_10x6_KHR,0,0,			16, 4, 4, &gl_texture_astc},
-	{"ASTC_10X8",	"AS08", GL_COMPRESSED_RGBA_ASTC_10x8_KHR,0,0,			16, 4, 4, &gl_texture_astc},
-	{"ASTC_10X10",	"AST0", GL_COMPRESSED_RGBA_ASTC_10x10_KHR,0,0,			16, 8, 8, &gl_texture_astc},
-	{"ASTC_12X10",	"AST0", GL_COMPRESSED_RGBA_ASTC_12x10_KHR,0,0,			16, 8, 8, &gl_texture_astc},
-	{"ASTC_12X12",	"AST2", GL_COMPRESSED_RGBA_ASTC_12x12_KHR,0,0,			16, 8, 8, &gl_texture_astc},
+	{"ASTC_10X5",	"AS05", GL_COMPRESSED_RGBA_ASTC_10x5_KHR,0,0,			16, 10, 5, &gl_texture_astc},
+	{"ASTC_10X6",	"AS06", GL_COMPRESSED_RGBA_ASTC_10x6_KHR,0,0,			16, 10, 6, &gl_texture_astc},
+	{"ASTC_10X8",	"AS08", GL_COMPRESSED_RGBA_ASTC_10x8_KHR,0,0,			16, 10, 8, &gl_texture_astc},
+	{"ASTC_10X10",	"AST0", GL_COMPRESSED_RGBA_ASTC_10x10_KHR,0,0,			16, 10, 10, &gl_texture_astc},
+	{"ASTC_12X10",	"AS20", GL_COMPRESSED_RGBA_ASTC_12x10_KHR,0,0,			16, 12, 10, &gl_texture_astc},
+	{"ASTC_12X12",	"AST2", GL_COMPRESSED_RGBA_ASTC_12x12_KHR,0,0,			16, 12, 12, &gl_texture_astc},
 #endif
 };
 
@@ -2451,6 +2451,98 @@ static void TexMgr_UploadMipChain (const gltexture_t *glt, unsigned *base, int i
 
 /*
 ================
+TexMgr_HasAlphaPixels
+
+True if any pixel is not solid. An alpha channel that is zero everywhere is
+leftover junk rather than an invisible skin, so it counts as solid.
+================
+*/
+static qboolean TexMgr_HasAlphaPixels (const byte *data, size_t pixels)
+{
+	qboolean seethrough = false, visible = false;
+
+	for (data += 3; pixels && !(seethrough && visible); pixels--, data += 4)
+	{
+		seethrough |= *data != 255;
+		visible |= *data != 0;
+	}
+	return seethrough && visible;
+}
+
+/*
+================
+TexMgr_CompressedHasAlphaPixels
+
+Decodes just enough of the common formats to recognise solid images. The rest
+answer true when they can store alpha, which costs the renderer an extra pass
+but draws the same.
+================
+*/
+static qboolean TexMgr_CompressedHasAlphaPixels (int internalformat, const byte *data, size_t pixels, size_t blocks)
+{
+	size_t i;
+	int j;
+
+	switch (internalformat)
+	{
+	case GL_RGBA:
+		return TexMgr_HasAlphaPixels (data, pixels);
+#if defined(GL_EXT_texture_compression_s3tc)
+	case GL_COMPRESSED_RGBA_S3TC_DXT1_EXT:
+		for (i = 0; i < blocks; i++, data += 8)
+		{
+			if ((data[0] | (data[1] << 8)) > (data[2] | (data[3] << 8)))
+				continue;	// four colours, no transparent index
+			for (j = 4; j < 8; j++)
+				if (data[j] & (data[j] >> 1) & 0x55)
+					return true;
+		}
+		return false;
+	case GL_COMPRESSED_RGBA_S3TC_DXT3_EXT:
+		for (i = 0; i < blocks; i++, data += 16)
+			for (j = 0; j < 8; j++)
+				if (data[j] != 255)
+					return true;
+		return false;
+	case GL_COMPRESSED_RGBA_S3TC_DXT5_EXT:
+		for (i = 0; i < blocks; i++, data += 16)
+		{
+			for (j = 0; j < 16; j++)
+			{
+				int bit = j * 3;
+				int index = ((data[2 + bit / 8] | (bit / 8 < 5 ? data[3 + bit / 8] << 8 : 0)) >> (bit & 7)) & 7;
+				if (index == 0 ? data[0] != 255 :
+					index == 1 ? data[1] != 255 :
+					data[0] > data[1] || (index != 7 && (index == 6 || data[0] != 255)))
+					return true;
+			}
+		}
+		return false;
+#endif
+	case GL_RGB:
+#ifdef GL_RGB565
+	case GL_RGB565:
+#endif
+	case GL_LUMINANCE8:
+	case GL_RGB9_E5:
+#ifdef GL_VERSION_3_0
+	case GL_COMPRESSED_RED_RGTC1:
+	case GL_COMPRESSED_RG_RGTC2:
+#endif
+#ifdef GL_VERSION_4_2
+	case GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT:
+#endif
+#if defined(GL_ES_VERSION_3_0) || defined(GL_VERSION_4_3)
+	case GL_COMPRESSED_RGB8_ETC2:
+#endif
+		return false;
+	default:
+		return true;
+	}
+}
+
+/*
+================
 TexMgr_LoadImage32 -- handles 32bit source data
 ================
 */
@@ -2470,6 +2562,12 @@ static void TexMgr_LoadImage32 (gltexture_t *glt, unsigned *data)
 		memcpy(copy, data, size);
 		data = copy;
 	}
+
+	// only models look at this, so don't scan anything else
+	glt->flags &= ~TEXPREF_ALPHAPIXELS;
+	if (glt->owner && (glt->flags & TEXPREF_ALPHA) &&
+		TexMgr_HasAlphaPixels ((const byte *)data, (size_t)glt->width * glt->height))
+		glt->flags |= TEXPREF_ALPHAPIXELS;
 
 	//do this before any rescaling
 	if (glt->flags & TEXPREF_PREMULTIPLY)
@@ -2677,19 +2775,26 @@ enum srcformat TexMgr_FormatForCode (const char *code)
 	}
 	return SRC_EXTERNAL;
 }
-static void TexMgr_LoadImageCompressed (gltexture_t *glt, byte *data)
+//source_format is the format of data; glt->source_format may just say SRC_EXTERNAL.
+static void TexMgr_LoadImageCompressed (gltexture_t *glt, enum srcformat source_format, byte *data)
 {
 	int	internalformat,	format, type, miplevel, mipwidth, mipheight, picmip;
 	size_t mipbytes, blockbytes;
 	unsigned int blockwidth, blockheight;
 	glt->itemcolor_valid = false;
 
-	internalformat = compressedformats[glt->source_format].internalformat;
-	format         = compressedformats[glt->source_format].format;
-	type           = compressedformats[glt->source_format].type;
-	blockbytes     = compressedformats[glt->source_format].blockbytes;
-	blockwidth     = compressedformats[glt->source_format].blockwidth;
-	blockheight    = compressedformats[glt->source_format].blockheight;
+	internalformat = compressedformats[source_format].internalformat;
+	format         = compressedformats[source_format].format;
+	type           = compressedformats[source_format].type;
+	blockbytes     = compressedformats[source_format].blockbytes;
+	blockwidth     = compressedformats[source_format].blockwidth;
+	blockheight    = compressedformats[source_format].blockheight;
+
+	glt->flags &= ~TEXPREF_ALPHAPIXELS;
+	if (glt->owner && (glt->flags & TEXPREF_ALPHA) &&
+		TexMgr_CompressedHasAlphaPixels (internalformat, data, (size_t)glt->width * glt->height,
+			(size_t)((glt->width + blockwidth - 1) / blockwidth) * ((glt->height + blockheight - 1) / blockheight)))
+		glt->flags |= TEXPREF_ALPHAPIXELS;
 
 	//no premultiply support.
 	//no npot fallback support
@@ -3649,7 +3754,7 @@ static gltexture_t *TexMgr_LoadImage_impl (qmodel_t *owner, const char *name, in
 			else if (fmt == SRC_INDEXED)
 				TexMgr_LoadImage8 (glt, data);
 			else
-				TexMgr_LoadImageCompressed (glt, data);
+				TexMgr_LoadImageCompressed (glt, fmt, data);
 			if (malloced)
 				free(data);
 		}
@@ -3658,7 +3763,7 @@ static gltexture_t *TexMgr_LoadImage_impl (qmodel_t *owner, const char *name, in
 		TexMgr_LoadImage32 (glt, (unsigned *)data);
 		break;
 	default:
-		TexMgr_LoadImageCompressed (glt, data);
+		TexMgr_LoadImageCompressed (glt, fmt, data);
 		break;
 	}
 
@@ -3788,7 +3893,7 @@ invalid_source:
 		TexMgr_LoadImage32 (glt, (unsigned *)data);
 		break;
 	default:
-		TexMgr_LoadImageCompressed (glt, data);
+		TexMgr_LoadImageCompressed (glt, fmt, data);
 		break;
 	}
 

@@ -167,6 +167,7 @@ typedef struct
 	GLint useFullbrightTexLoc;
 	GLint useOverbrightLoc;
 	GLint useAlphaTestLoc;
+	GLint alphaRangeLoc;
 	GLint colorTintLoc;
 	GLint outlineWidthLoc; // woods #routline
 	GLint isOutlinePassLoc; // woods #routline
@@ -515,6 +516,11 @@ static const GLchar r_alias_vert_source[] =
 			"uniform bool UseFullbrightTex;\n"
 			"uniform bool UseOverbright;\n"
 			"uniform bool UseAlphaTest;\n"
+			"#ifndef INSTANCED\n"
+			"uniform vec2 AlphaRange;\n"	//skin alpha kept by UseAlphaTest: at least x, below y
+			"#else\n"
+			"const vec2 AlphaRange = vec2(0.666, 2.0);\n"
+			"#endif\n"
 			"uniform vec4 ColourTint[3];\n"	//base+bot+top+fb
 			"uniform int FogMode;\n"
 			"\n"
@@ -595,7 +601,7 @@ static const GLchar r_alias_vert_source[] =
 			"	if (ColourTint[0].a != 0.0) result.rgb += texture2D(LowerTex, gl_TexCoord[0].xy).rgb * ColourTint[0].rgb;\n"	//team/lower/trousers
 			"	if (ColourTint[1].a != 0.0) result.rgb += texture2D(UpperTex, gl_TexCoord[0].xy).rgb * ColourTint[1].rgb;\n"	//personal/upper/torso
 			"#endif\n"
-			"	if (UseAlphaTest && (result.a < 0.666))\n"
+			"	if (UseAlphaTest && (diffuse_a < AlphaRange.x || diffuse_a >= AlphaRange.y))\n"
 			"		discard;\n"
 			"#ifndef INSTANCED\n"
 			"	vec3 grenadeBase = result.rgb;\n"
@@ -604,7 +610,10 @@ static const GLchar r_alias_vert_source[] =
 			"	if (UseOverbright)\n"
 			"		result.rgb *= 2.0;\n"
 			"	if (UseFullbrightTex)\n"
-			"		result += texture2D(FullbrightTex, gl_TexCoord[0].xy) * ColourTint[2];\n" //fullbrights (with glowmod)
+			"	{\n"
+			"		vec4 glow = texture2D(FullbrightTex, gl_TexCoord[0].xy);\n"
+			"		result.rgb += glow.rgb * ColourTint[2].rgb * mix(1.0, glow.a, ColourTint[2].a);\n" //fullbrights (with glowmod). tint alpha is 1 if the glow's own alpha counts
+			"	}\n"
 			"	result = clamp(result, 0.0, 1.0);\n"
 			"#ifndef INSTANCED\n"
 			"	if (GrenadeGlow.a > 0.0)\n"
@@ -650,6 +659,7 @@ static void GLAlias_InitStandardUniforms (aliasglsl_t *glsl, int mode)
 	glsl->useFullbrightTexLoc = GL_GetUniformLocation (&glsl->program, "UseFullbrightTex");
 	glsl->useOverbrightLoc = GL_GetUniformLocation (&glsl->program, "UseOverbright");
 	glsl->useAlphaTestLoc = GL_GetUniformLocation (&glsl->program, "UseAlphaTest");
+	glsl->alphaRangeLoc = GL_GetUniformLocation (&glsl->program, "AlphaRange");
 	glsl->colorTintLoc = GL_GetUniformLocation (&glsl->program, "ColourTint");
 
 	glsl->outlineWidthLoc = GL_GetUniformLocation (&glsl->program, "outlineWidth"); // woods #routline
@@ -675,6 +685,7 @@ static void GLAlias_InitStandardUniforms (aliasglsl_t *glsl, int mode)
 	GL_Uniform1iFunc (glsl->fullbrightTexLoc, 1);
 	GL_Uniform1iFunc (glsl->lowerTexLoc, 2);
 	GL_Uniform1iFunc (glsl->upperTexLoc, ALIAS_UPPER_TEXTURE_UNIT_INDEX);
+	GL_Uniform2fFunc (glsl->alphaRangeLoc, 0.666f, 2.0f);
 	GL_Uniform1fFunc (glsl->outlineWidthLoc, 0.0f); // woods #routline
 	GL_Uniform1iFunc (glsl->isOutlinePassLoc, 0); // woods #routline
 	GL_Uniform1fFunc (glsl->xrayPullLoc, 0.0f); // woods #routline
@@ -809,6 +820,7 @@ void GLAlias_FinishCreateShaders (void)
 			glsl->useFullbrightTexLoc = GL_GetUniformLocation (&glsl->program, "UseFullbrightTex");
 			glsl->useOverbrightLoc = GL_GetUniformLocation (&glsl->program, "UseOverbright");
 			glsl->useAlphaTestLoc = GL_GetUniformLocation (&glsl->program, "UseAlphaTest");
+			glsl->alphaRangeLoc = -1;
 			glsl->colorTintLoc = GL_GetUniformLocation (&glsl->program, "ColourTint");
 			glsl->outlineWidthLoc = -1;
 			glsl->isOutlinePassLoc = GL_GetUniformLocation (&glsl->program, "isOutlinePass");
@@ -2564,6 +2576,57 @@ static void R_DrawGrenadeGlow(aliasglsl_t *glsl, aliashdr_t *hdr, entity_t *e, c
 
 /*
 =============
+See-through skin pixels -- r_aliasalphapixels
+
+A solid entity whose skin has see-through pixels is drawn twice. The opaque
+pass keeps only the solid pixels and writes depth as usual. The alpha pass
+blends the rest, sorted with the other translucent entities. MF_HOLEY models
+asked for hard-edged cutouts, so they keep those.
+=============
+*/
+typedef enum
+{
+	ALPHAPIXELS_ALL,	// no split: draw every pixel
+	ALPHAPIXELS_SOLID,
+	ALPHAPIXELS_BLEND
+} alphapixels_t;
+
+#define ALPHAPIXELS_CUTOFF	0.99f	// alpha of 253 and up is solid, so lossy texture formats still write depth
+
+static qboolean r_alias_alphapixelpass;
+
+static qboolean R_AliasModelHasAlphaPixels (const qmodel_t *model)
+{
+	return r_aliasalphapixels.value && (model->flags & (MOD_ALPHASKIN | MF_HOLEY)) == MOD_ALPHASKIN;
+}
+
+static qboolean R_AliasUseAlphaPixels (const entity_t *e)
+{
+	return R_AliasModelHasAlphaPixels (e->model) && !r_drawflat_cheatsafe && !r_lightmap_cheatsafe &&
+		r_alias_outline_phase == ALIAS_OUTLINE_PHASE_NORMAL;
+}
+
+static qboolean R_AliasTextureHasAlphaPixels (const gltexture_t *tex)
+{
+	return tex && (tex->flags & TEXPREF_ALPHAPIXELS);
+}
+
+// Glow textures of other models may have leftover alpha that was never used.
+static qboolean R_AliasUseGlowAlpha (const entity_t *e, const gltexture_t *luma)
+{
+	return R_AliasUseAlphaPixels (e) && R_AliasTextureHasAlphaPixels (luma);
+}
+
+// True for entities the opaque pass leaves unfinished. Faded and additive ones
+// already blend their whole skin in a single pass.
+qboolean R_AliasNeedsAlphaPixelPass (const entity_t *e)
+{
+	return e->model && !e->model->needload && e->model->type == mod_alias && R_AliasUseAlphaPixels (e) &&
+		ENTALPHA_DECODE(e->alpha) == 1 && !(e->effects & EF_ADDITIVE);
+}
+
+/*
+=============
 GL_DrawAliasFrame_GLSL -- ericw
 
 Optimized alias model drawing codepath.
@@ -2576,7 +2639,7 @@ Supports optional overbright, optional fullbright pixels.
 Based on code by MH from RMQEngine
 =============
 */
-static void GL_DrawAliasFrame_GLSL (aliasglsl_t *glsl, aliashdr_t *paliashdr, lerpdata_t lerpdata, struct skintextures_s tex, entity_t *e, qboolean depthonly, qboolean surfacefade)
+static void GL_DrawAliasFrame_GLSL (aliasglsl_t *glsl, aliashdr_t *paliashdr, lerpdata_t lerpdata, struct skintextures_s tex, entity_t *e, qboolean depthonly, qboolean surfacefade, alphapixels_t alphapixels)
 {
 	GLfloat	tints[3][4];
 	grenade_glow_t grenade_glow = {{0}};
@@ -2712,7 +2775,8 @@ static void GL_DrawAliasFrame_GLSL (aliasglsl_t *glsl, aliashdr_t *paliashdr, le
 	}
 	tints[0][3] = 1;
 	tints[1][3] = 1;
-	MyVectorScale(e->netstate.glowmod, 1.0/32, tints[2]); tints[2][3] = 1;
+	MyVectorScale(e->netstate.glowmod, 1.0/32, tints[2]);
+	tints[2][3] = R_AliasUseGlowAlpha (e, tex.luma) ? 1 : 0;
 
 	// set textures
 	GL_SelectTexture (GL_TEXTURE0);
@@ -2753,7 +2817,11 @@ static void GL_DrawAliasFrame_GLSL (aliasglsl_t *glsl, aliashdr_t *paliashdr, le
 	GL_Uniform4fFunc (glsl->lightColorLoc, lightcolor[0], lightcolor[1], lightcolor[2], entalpha);	//this includes colormod
 	GL_Uniform1iFunc (glsl->useFullbrightTexLoc, (tex.luma != NULL) ? 1 : 0);
 	GL_Uniform1fFunc (glsl->useOverbrightLoc, overbright ? 1 : 0);
-	GL_Uniform1iFunc (glsl->useAlphaTestLoc, (currententity->model->flags & MF_HOLEY) ? 1 : 0);
+	GL_Uniform1iFunc (glsl->useAlphaTestLoc, alphapixels != ALPHAPIXELS_ALL || (currententity->model->flags & MF_HOLEY) ? 1 : 0);
+	if (alphapixels == ALPHAPIXELS_SOLID)
+		GL_Uniform2fFunc (glsl->alphaRangeLoc, ALPHAPIXELS_CUTOFF, 2.0f);
+	else if (alphapixels == ALPHAPIXELS_BLEND)
+		GL_Uniform2fFunc (glsl->alphaRangeLoc, 1.0f / 512.0f, ALPHAPIXELS_CUTOFF);
 	GL_Uniform4fvFunc(glsl->colorTintLoc, countof(tints), tints[0]);	//colourmapping and glowmod.
 	GL_Uniform1iFunc (glsl->fogModeLoc, Fog_GetMode());
 	if (!depthonly && (r_alias_outline_phase == ALIAS_OUTLINE_PHASE_NORMAL ||
@@ -2787,7 +2855,10 @@ static void GL_DrawAliasFrame_GLSL (aliasglsl_t *glsl, aliashdr_t *paliashdr, le
 		qboolean need_pickup_shell = false;
 		qboolean need_viewmodel_shell = false;
 
-		if (e == &cl.viewent)
+		// Shells and outlines were drawn with the solid pixels.
+		if (r_alias_alphapixelpass)
+			;
+		else if (e == &cl.viewent)
 		{
 			if (GL_VIEWMODEL_STENCIL_BIT() && gl_laserpoint.value)
 				need_stencil = true;
@@ -2829,7 +2900,20 @@ static void GL_DrawAliasFrame_GLSL (aliasglsl_t *glsl, aliashdr_t *paliashdr, le
 		{
 			R_BeginAliasOutlineRendering(glsl); // woods #routline
 			if (surfacefade)
-				glDepthFunc(GL_EQUAL); // Only shade the surface selected by the depth prepass.
+				glDepthFunc(R_AliasUseAlphaPixels(e) ? GL_LEQUAL : GL_EQUAL); // Only shade the surface selected by the depth prepass.
+			if (alphapixels == ALPHAPIXELS_SOLID)
+			{
+				// Mask the whole surface, or the shell and outline would fill in
+				// the pixels this pass leaves out.
+				GL_Uniform1iFunc(glsl->useAlphaTestLoc, 0);
+				glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+				glDepthMask(GL_FALSE);
+				glDrawElements(GL_TRIANGLES, paliashdr->numindexes, GL_UNSIGNED_SHORT,
+					currententity->model->meshindexesvboptr + paliashdr->eboofs);
+				glDepthMask(GL_TRUE);
+				glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+				GL_Uniform1iFunc(glsl->useAlphaTestLoc, 1);
+			}
 		}
 		else
 		{
@@ -2844,7 +2928,9 @@ static void GL_DrawAliasFrame_GLSL (aliasglsl_t *glsl, aliashdr_t *paliashdr, le
 		if (applied_shell)
 			R_RestoreAliasShellTextureState(glsl, shell_unit); // woods #powershell
 
-		if (e != &cl.viewent)
+		if (r_alias_alphapixelpass)
+			;
+		else if (e != &cl.viewent)
 		{
 			if (grenade_glow.halo[3] > 0.0f)
 				R_QueueGrenadeGlow(e);
@@ -2922,6 +3008,8 @@ static void GL_DrawAliasFrame_GLSL (aliasglsl_t *glsl, aliashdr_t *paliashdr, le
 	}
 
 // clean up
+	if (alphapixels != ALPHAPIXELS_ALL)
+		GL_Uniform2fFunc (glsl->alphaRangeLoc, 0.666f, 2.0f);
 	if (grenade_glow.surface[3] > 0.0f)
 		GL_Uniform4fFunc(glsl->grenadeGlowLoc, 0, 0, 0, 0);
 	GL_DisableVertexAttribArrayFunc (texCoordsAttrIndex);
@@ -4003,7 +4091,7 @@ qboolean R_AliasInst_Eligible (entity_t *e)
 	{
 		eligible = false;
 	}
-	else if (ENTALPHA_DECODE(e->alpha) != 1.0f)
+	else if (ENTALPHA_DECODE(e->alpha) != 1.0f || R_AliasModelHasAlphaPixels(e->model))
 	{
 		eligible = false;
 	}
@@ -4418,7 +4506,7 @@ static void R_AliasInst_DrawRun (const alias_inst_rec_t *rec, int first,
 
 void R_DrawAliasModelsInstanced (entity_t **ents, int count)
 {
-	static const GLfloat fulltints[3][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}, {1, 1, 1, 1}};
+	static const GLfloat fulltints[3][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}, {1, 1, 1, 0}};
 	entity_t *saved = currententity;
 	int i, nrec = 0, ndata = 0, nruns = 0;
 	GLuint uploadvbo, last_ebo = 0;
@@ -4600,6 +4688,62 @@ static void R_ApplyAliasModelScale (const qmodel_t *clmodel, const aliashdr_t *p
 
 /*
 =================
+R_DrawAliasSplitLuma
+
+Fixed-function glow for one half of a model with see-through skin pixels. Both
+halves scale it by the glow's own alpha. Blended pixels also scale it by the
+skin's, as the shader does, which needs combiners; without them they go without.
+=================
+*/
+static void R_DrawAliasSplitLuma (aliashdr_t *paliashdr, lerpdata_t lerpdata, gltexture_t *base, gltexture_t *luma, alphapixels_t alphapixels)
+{
+	qboolean scaled = alphapixels == ALPHAPIXELS_BLEND;
+	qboolean glowalpha = R_AliasTextureHasAlphaPixels (luma);
+
+	if (scaled && !(gl_mtexable && gl_texture_env_combine))
+		return;
+
+	shading = false;
+	glColor4f (1, 1, 1, 1);
+	glDisable (GL_ALPHA_TEST);
+	glEnable (GL_BLEND);
+	glBlendFunc (scaled || glowalpha ? GL_SRC_ALPHA : GL_ONE, GL_ONE);
+	glDepthMask (GL_FALSE);
+	glDepthFunc (scaled ? GL_LESS : GL_EQUAL);
+	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	if (scaled)
+	{
+		GL_Bind (base);
+		GL_EnableMultitexture (); // selects TEXTURE1
+		GL_Bind (luma);
+		glTexEnvi (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE_EXT);
+		glTexEnvi (GL_TEXTURE_ENV, GL_COMBINE_RGB_EXT, GL_REPLACE);
+		glTexEnvi (GL_TEXTURE_ENV, GL_SOURCE0_RGB_EXT, GL_TEXTURE);
+		glTexEnvi (GL_TEXTURE_ENV, GL_COMBINE_ALPHA_EXT, glowalpha ? GL_MODULATE : GL_REPLACE);
+		glTexEnvi (GL_TEXTURE_ENV, GL_SOURCE0_ALPHA_EXT, glowalpha ? GL_TEXTURE : GL_PREVIOUS_EXT);
+		glTexEnvi (GL_TEXTURE_ENV, GL_SOURCE1_ALPHA_EXT, GL_PREVIOUS_EXT);
+	}
+	else
+		GL_Bind (luma);
+
+	Fog_StartAdditive ();
+	GL_DrawAliasFrame (paliashdr, lerpdata);
+	Fog_StopAdditive ();
+
+	if (scaled)
+	{
+		glTexEnvi (GL_TEXTURE_ENV, GL_COMBINE_RGB_EXT, GL_MODULATE);
+		glTexEnvi (GL_TEXTURE_ENV, GL_COMBINE_ALPHA_EXT, GL_MODULATE);
+		glTexEnvi (GL_TEXTURE_ENV, GL_SOURCE0_ALPHA_EXT, GL_TEXTURE);
+		glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+		GL_DisableMultitexture (); // selects TEXTURE0
+	}
+	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	glDepthFunc (GL_LEQUAL);
+}
+
+/*
+=================
 R_DrawAliasModel -- johnfitz -- almost completely rewritten
 =================
 */
@@ -4612,6 +4756,8 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 	lerpdata_t	lerpdata;
 	qboolean	alphatest = !!(e->model->flags & MF_HOLEY);
 	qboolean	surfacefade = false, saved_depth = false;
+	qboolean	usealphapixels = R_AliasUseAlphaPixels (e);
+	alphapixels_t	modelpixels = ALPHAPIXELS_ALL;
 	GLboolean	depthwrite = GL_TRUE;	// depth mask the multipass fallbacks restore
 	qboolean	blended = false;		// blend state they restore after extra passes
 	int surf;
@@ -4645,7 +4791,7 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 	// batched after alias models). Outside it (translucent players), or with
 	// no stencil bit for the coverage mask, draw now, before this model's own
 	// fill. A fully transparent player is hidden on purpose: no xray either.
-	if (!depthonly && r_alias_outline_phase == ALIAS_OUTLINE_PHASE_NORMAL &&
+	if (!depthonly && !r_alias_alphapixelpass && r_alias_outline_phase == ALIAS_OUTLINE_PHASE_NORMAL &&
 		!(e->eflags & EFLAGS_VIEWMODEL) && !r_drawflat_cheatsafe &&
 		!r_lightmap_cheatsafe && !r_fullbright_cheatsafe &&
 		ENTALPHA_DECODE(e->alpha) > 0 &&
@@ -4746,7 +4892,14 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 		entalpha = ENTALPHA_DECODE(e->alpha);
 	if (entalpha == 0)
 		goto cleanup;
-	if (entalpha < 1)
+	if (usealphapixels)
+	{
+		if (r_alias_alphapixelpass)
+			modelpixels = ALPHAPIXELS_BLEND;
+		else if (depthonly || (entalpha == 1 && !(e->effects & EF_ADDITIVE)))
+			modelpixels = ALPHAPIXELS_SOLID;
+	}
+	if (entalpha < 1 || modelpixels == ALPHAPIXELS_BLEND)
 	{
 		if (!gl_texture_env_combine) overbright = false; //overbright can't be done in a single pass without combiners
 		depthwrite = GL_FALSE;
@@ -4756,7 +4909,7 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 	else if (alphatest)
 		glEnable (GL_ALPHA_TEST);
 	if (surfacefade)
-		glDepthFunc(GL_EQUAL);
+		glDepthFunc(usealphapixels ? GL_LEQUAL : GL_EQUAL); // see-through pixels are not in the prepass, so let them pass in front of it
 	if (e->effects & EF_ADDITIVE)
 	{
 		// Additive output is see-through at any alpha: writing depth would
@@ -4785,7 +4938,10 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 
 	for(surf=0;;surf++)
 	{
-		rs_aliaspolys += paliashdr->numtris;
+		alphapixels_t alphapixels = ALPHAPIXELS_ALL;
+		gltexture_t *splitluma = NULL;
+		qboolean useglsl = !r_fullbright_cheatsafe && glsl->program != 0 &&
+			(paliashdr->numbones <= glsl->maxbones || !lerpdata.bonestate);
 
 		// a previous surface's luma pass turns shading off and leaves an opaque
 		// glColor behind; reset so this surface is lit and blended on its own
@@ -4875,14 +5031,38 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 		if (!gl_fullbrights.value)
 			tex.luma = NULL;
 
+		if (R_AliasTextureHasAlphaPixels (tex.base))
+			alphapixels = modelpixels;
+		else if (modelpixels == ALPHAPIXELS_BLEND)
+			goto nextsurface;	// finished in the opaque pass
+		rs_aliaspolys += paliashdr->numtris;
+		if (modelpixels != ALPHAPIXELS_ALL && !useglsl)
+		{
+			// Fixed function can only test for a minimum. The solid pixels are
+			// already in the depth buffer, so GL_LESS keeps them from blending too.
+			if (alphapixels == ALPHAPIXELS_ALL)
+				glDisable (GL_ALPHA_TEST);
+			else
+			{
+				glEnable (GL_ALPHA_TEST);
+				glAlphaFunc (GL_GREATER, alphapixels == ALPHAPIXELS_SOLID ? ALPHAPIXELS_CUTOFF : 0.0f);
+				if (alphapixels == ALPHAPIXELS_BLEND)
+					glDepthFunc (GL_LESS);
+			}
+			// Add the glow separately, so its alpha stays out of this test.
+			if (!depthonly)
+				splitluma = tex.luma;
+			tex.luma = NULL;
+		}
+
 		//
 		// draw it
 		//
 		if (depthonly)
 		{
 			// Match the color path: fullbright debug rendering uses CPU vertices.
-			if (!r_fullbright_cheatsafe && glsl->program != 0 && (paliashdr->numbones <= glsl->maxbones || !lerpdata.bonestate))
-				GL_DrawAliasFrame_GLSL(glsl, paliashdr, lerpdata, tex, e, true, false);
+			if (useglsl)
+				GL_DrawAliasFrame_GLSL(glsl, paliashdr, lerpdata, tex, e, true, false, alphapixels);
 			else
 			{
 				GL_Bind(tex.base);
@@ -4895,7 +5075,7 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 		else if (r_alias_outline_phase != ALIAS_OUTLINE_PHASE_NORMAL)
 		{
 			if (glsl->program != 0 && (paliashdr->numbones <= glsl->maxbones || !lerpdata.bonestate))
-				GL_DrawAliasFrame_GLSL(glsl, paliashdr, lerpdata, tex, e, false, surfacefade);
+				GL_DrawAliasFrame_GLSL(glsl, paliashdr, lerpdata, tex, e, false, surfacefade, ALPHAPIXELS_ALL);
 		}
 		else if (r_drawflat_cheatsafe)
 		{
@@ -4937,7 +5117,7 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 	// r_alias_program will be 0.
 		else if (glsl->program != 0 && (paliashdr->numbones <= glsl->maxbones||!lerpdata.bonestate))
 		{
-			GL_DrawAliasFrame_GLSL (glsl, paliashdr, lerpdata, tex, e, false, surfacefade);
+			GL_DrawAliasFrame_GLSL (glsl, paliashdr, lerpdata, tex, e, false, surfacefade, alphapixels);
 		}
 		else if (e->effects & EF_FULLBRIGHT)
 		{
@@ -5084,6 +5264,13 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 				}
 			}
 		}
+		if (splitluma)
+		{
+			R_DrawAliasSplitLuma (paliashdr, lerpdata, tex.base, splitluma, alphapixels);
+			glDepthMask(depthwrite);
+			R_AliasRestoreBlend (blended, e);
+		}
+nextsurface:
 		if (!paliashdr->nextsurface)
 			break;
 		{
@@ -5111,6 +5298,13 @@ cleanup:
 	glDisable(GL_BLEND);
 	if (alphatest)
 		glDisable (GL_ALPHA_TEST);
+	if (modelpixels != ALPHAPIXELS_ALL)
+	{
+		glDisable (GL_ALPHA_TEST);
+		glAlphaFunc (GL_GREATER, 0.666f);
+		if (!depthonly)
+			glDepthFunc (GL_LEQUAL);
+	}
 	glColor3f(1,1,1);
 	if (e->eflags & EFLAGS_VIEWMODEL)
 		glDepthRange (0, 1);
@@ -5126,6 +5320,14 @@ cleanup:
 void R_DrawAliasModel (entity_t *e)
 {
 	R_DrawAliasModelPrepared (e, NULL, false);
+}
+
+// Second half of an entity for which R_AliasNeedsAlphaPixelPass is true.
+void R_DrawAliasModelAlphaPixels (entity_t *e)
+{
+	r_alias_alphapixelpass = true;
+	R_DrawAliasModelPrepared (e, NULL, false);
+	r_alias_alphapixelpass = false;
 }
 
 /*
@@ -5765,46 +5967,50 @@ qboolean GL_DrawAliasShadowCheck (entity_t* e) // woods check for shadows not on
 
 /*
 =============
+R_AliasShadowSkin
+
+Only skins with see-through pixels are needed, so the alpha test can punch
+those out of the shadow. For everything else use an opaque texture: the skin's
+alpha also scales the shadow's, and leftover alpha in an ordinary skin must not
+fade it. notexture's colour is irrelevant because LightColor.rgb is 0.
+=============
+*/
+static gltexture_t *R_AliasShadowSkin (const entity_t *e, const aliashdr_t *hdr)
+{
+	int skinnum = e->skinnum;
+	gltexture_t *skin;
+
+	if (hdr->numskins <= 0 || (!(e->model->flags & MF_HOLEY) && !R_AliasModelHasAlphaPixels (e->model)))
+		return notexture;
+	if (skinnum >= hdr->numskins || skinnum < 0)
+		skinnum = 0;
+	skin = hdr->textures[skinnum][(int)(cl.time*10) & 3].base;
+	if (!(e->model->flags & MF_HOLEY) && !R_AliasTextureHasAlphaPixels (skin))
+		return notexture;
+	return skin;
+}
+
+/*
+=============
 GL_DrawAliasShadow_GLSL -- woods #shadowglsl
 
 Shadow variant of GL_DrawAliasFrame_GLSL: one draw call from the static mesh
 VBOs with pose lerping in the vertex shader, instead of the fixed-function
 path's per-vertex CPU lerp into client arrays (which stalls badly on Apple's
 GL-on-Metal driver). LightColor rgb is 0 so the skin multiplies out to black;
-binding the real skin keeps MF_HOLEY alpha holes in the shadow.
+binding the real skin keeps see-through pixels out of the shadow.
 =============
 */
 static void GL_DrawAliasShadow_GLSL (aliasglsl_t *glsl, aliashdr_t *paliashdr, lerpdata_t lerpdata, entity_t *e, float shadowalpha)
 {
 	const GLfloat zerotints[3][4] = {{0,0,0,0},{0,0,0,0},{0,0,0,0}};
 	float	blend;
-	int		anim, skinnum;
-	gltexture_t *skin;
+	gltexture_t *skin = R_AliasShadowSkin (e, paliashdr);
 
 	if (lerpdata.pose1 != lerpdata.pose2)
 		blend = lerpdata.blend;
 	else
 		blend = 0;
-
-	// Only HOLEY models need the real skin (so the alpha test can punch the
-	// model's transparent texels out of the shadow). For everything else bind an
-	// opaque texture: the frag shader does result.a *= texture.a, so a skin whose
-	// base texture carries <1 alpha (soft-alpha md3/md5 skins) would otherwise
-	// modulate the shadow's opacity. notexture is 2x2 fully-opaque; its RGB is
-	// irrelevant here because LightColor.rgb is 0.
-	if (e->model->flags & MF_HOLEY)
-	{
-		anim = (int)(cl.time*10) & 3;
-		skinnum = e->skinnum;
-		if ((skinnum >= paliashdr->numskins) || (skinnum < 0))
-			skinnum = 0;
-		if (paliashdr->numskins <= 0)
-			skin = notexture;
-		else
-			skin = paliashdr->textures[skinnum][anim].base;
-	}
-	else
-		skin = notexture;
 
 	GL_UseProgramFunc (glsl->program);
 
@@ -5879,7 +6085,7 @@ static void GL_DrawAliasShadow_GLSL (aliasglsl_t *glsl, aliashdr_t *paliashdr, l
 	GL_Uniform4fFunc (glsl->lightColorLoc, 0, 0, 0, shadowalpha);
 	GL_Uniform1iFunc (glsl->useFullbrightTexLoc, 0);
 	GL_Uniform1fFunc (glsl->useOverbrightLoc, 0);
-	GL_Uniform1iFunc (glsl->useAlphaTestLoc, (e->model->flags & MF_HOLEY) ? 1 : 0);
+	GL_Uniform1iFunc (glsl->useAlphaTestLoc, skin != notexture ? 1 : 0);
 	GL_Uniform4fvFunc (glsl->colorTintLoc, 3, (const GLfloat*)zerotints);
 	GL_Uniform1iFunc (glsl->fogModeLoc, Fog_GetMode());
 	GL_Uniform1fFunc (glsl->outlineWidthLoc, 0.0f);
@@ -5925,7 +6131,7 @@ typedef struct
 	entity_t	*ent;
 	aliashdr_t	*hdr;
 	lerpdata_t	lerp;
-	gltexture_t	*skin;		// queued shadows only: the real skin for MF_HOLEY, else notexture
+	gltexture_t	*skin;		// queued shadows only: see R_AliasShadowSkin
 	float		lheight;
 	float		alpha;
 	int			order;
@@ -6042,20 +6248,6 @@ static qboolean GL_AliasShadowInstanceable (const alias_shadow_rec_t *rec)
 		rec->lerp.pose1 >= hdr->nummorphposes || rec->lerp.pose2 >= hdr->nummorphposes)
 		return false;
 	return rec->ent->model->meshvbo != 0;
-}
-
-// Matches GL_DrawAliasShadow_GLSL's texture choice.
-static gltexture_t *GL_AliasShadowSkin (const alias_shadow_rec_t *rec)
-{
-	const aliashdr_t *hdr = rec->hdr;
-	int skinnum;
-
-	if (!(rec->ent->model->flags & MF_HOLEY) || hdr->numskins <= 0)
-		return notexture;
-	skinnum = rec->ent->skinnum;
-	if (skinnum >= hdr->numskins || skinnum < 0)
-		skinnum = 0;
-	return hdr->textures[skinnum][(int)(cl.time*10) & 3].base;
 }
 
 static qboolean GL_AliasShadowSameBatch (const alias_shadow_rec_t *a, const alias_shadow_rec_t *b)
@@ -6864,7 +7056,7 @@ void GL_DrawAliasShadow (entity_t *e)
 	if (r_shadowq_instancing && GL_AliasShadowInstanceable (rec))
 	{
 		q->kind = SHADOWQ_ALIAS_INST;
-		rec->skin = GL_AliasShadowSkin (rec);
+		rec->skin = R_AliasShadowSkin (rec->ent, rec->hdr);
 	}
 	rec->order = r_num_shadowq++;
 	R_AliasShadowCone (q, rec);
@@ -7270,7 +7462,7 @@ static void R_DrawShadowQueueRuns (int level, int nruns)
 			R_AliasInst_BindAttribs (first->ent->model, first->hdr, &first->lerp, run->first, &r_ashadowq_last_ebo);
 			GL_SelectTexture (GL_TEXTURE0);
 			GL_Bind (first->skin);
-			use_at = (first->ent->model->flags & MF_HOLEY) ? 1 : 0;
+			use_at = first->skin != notexture ? 1 : 0;
 			if (r_ashadowq_last_use_at != use_at)
 			{
 				GL_Uniform1iFunc (glsl->useAlphaTestLoc, use_at);
