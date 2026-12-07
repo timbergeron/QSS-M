@@ -132,7 +132,7 @@ void *Sys_GetAddressForName(dllhandle_t *hmod, const char *name)
 
 
 /*****************************************************************************************************************************/
-/*audio capture componant. only dsound supported in this implementation.*/
+/*audio capture component, using SDL.*/
 
 /*sound capture driver stuff*/
 typedef struct
@@ -145,174 +145,6 @@ typedef struct
 } snd_capture_driver_t;
 
 
-#ifdef USE_DSOUND_CAPTURE
-#include <mmsystem.h>
-#include <dsound.h>
-static HINSTANCE hInstDSC;
-static HRESULT (WINAPI *pDirectSoundCaptureCreate)(GUID FAR *lpGUID, LPDIRECTSOUNDCAPTURE FAR *lplpDS, IUnknown FAR *pUnkOuter);
-
-typedef struct
-{
-	LPDIRECTSOUNDCAPTURE DSCapture;
-	LPDIRECTSOUNDCAPTUREBUFFER DSCaptureBuffer;
-	long lastreadpos;
-} dsndcapture_t;
-static const long bufferbytes = 1024*1024;
-
-static const long inputwidth = 2;
-
-static void *DSOUND_Capture_Init (int rate)
-{
-	dsndcapture_t *result;
-	DSCBUFFERDESC bufdesc;
-
-	WAVEFORMATEX  wfxFormat;
-
-	wfxFormat.wFormatTag = WAVE_FORMAT_PCM;
-	wfxFormat.nChannels = 1;
-	wfxFormat.nSamplesPerSec = rate;
-	wfxFormat.wBitsPerSample = 8*inputwidth;
-	wfxFormat.nBlockAlign = wfxFormat.nChannels * (wfxFormat.wBitsPerSample / 8);
-	wfxFormat.nAvgBytesPerSec = wfxFormat.nSamplesPerSec * wfxFormat.nBlockAlign;
-	wfxFormat.cbSize = 0;
-
-	bufdesc.dwSize = sizeof(bufdesc);
-	bufdesc.dwBufferBytes = bufferbytes;
-	bufdesc.dwFlags = 0;
-	bufdesc.dwReserved = 0;
-	bufdesc.lpwfxFormat = &wfxFormat;
-
-	/*probably already inited*/
-	if (!hInstDSC)
-	{
-		hInstDSC = LoadLibrary("dsound.dll");
-
-		if (hInstDSC == NULL)
-		{
-			Con_SafePrintf ("Couldn't load dsound.dll\n");
-			return NULL;
-		}
-	}
-	/*global pointer, used only in this function*/
-	if (!pDirectSoundCaptureCreate)
-	{
-		pDirectSoundCaptureCreate = (void *)GetProcAddress(hInstDSC, "DirectSoundCaptureCreate");
-
-		if (!pDirectSoundCaptureCreate)
-		{
-			Con_SafePrintf ("Couldn't get DS proc addr\n");
-			return NULL;
-		}
-
-//		pDirectSoundCaptureEnumerate = (void *)GetProcAddress(hInstDS,"DirectSoundCaptureEnumerateA");
-	}
-
-	result = Z_Malloc(sizeof(*result));
-	if (!FAILED(pDirectSoundCaptureCreate(NULL, &result->DSCapture, NULL)))
-	{
-		if (!FAILED(IDirectSoundCapture_CreateCaptureBuffer(result->DSCapture, &bufdesc, &result->DSCaptureBuffer, NULL)))
-		{
-			return result;
-		}
-		IDirectSoundCapture_Release(result->DSCapture);
-		Con_SafePrintf ("Couldn't create a capture buffer\n");
-	}
-	Z_Free(result);
-	return NULL;
-}
-
-static void DSOUND_Capture_Start(void *ctx)
-{
-	DWORD capturePos;
-	dsndcapture_t *c = ctx;
-	IDirectSoundCaptureBuffer_Start(c->DSCaptureBuffer, DSBPLAY_LOOPING);
-
-	c->lastreadpos = 0;
-	IDirectSoundCaptureBuffer_GetCurrentPosition(c->DSCaptureBuffer, &capturePos, &c->lastreadpos);
-}
-
-static void DSOUND_Capture_Stop(void *ctx)
-{
-	dsndcapture_t *c = ctx;
-	IDirectSoundCaptureBuffer_Stop(c->DSCaptureBuffer);
-}
-
-static void DSOUND_Capture_Shutdown(void *ctx)
-{
-	dsndcapture_t *c = ctx;
-	if (c->DSCaptureBuffer)
-	{
-		IDirectSoundCaptureBuffer_Stop(c->DSCaptureBuffer);
-		IDirectSoundCaptureBuffer_Release(c->DSCaptureBuffer);
-	}
-	if (c->DSCapture)
-	{
-		IDirectSoundCapture_Release(c->DSCapture);
-	}
-	Z_Free(ctx);
-}
-
-/*minsamples is a hint*/
-static unsigned int DSOUND_Capture_Update(void *ctx, unsigned char *buffer, unsigned int minbytes, unsigned int maxbytes)
-{
-	dsndcapture_t *c = ctx;
-	HRESULT hr;
-	LPBYTE lpbuf1 = NULL;
-	LPBYTE lpbuf2 = NULL;
-	DWORD dwsize1 = 0;
-	DWORD dwsize2 = 0;
-
-	DWORD capturePos;
-	DWORD readPos;
-	long  filled;
-
-// Query to see how much data is in buffer.
-	hr = IDirectSoundCaptureBuffer_GetCurrentPosition(c->DSCaptureBuffer, &capturePos, &readPos);
-	if (hr != DS_OK)
-	{
-		return 0;
-	}
-	filled = readPos - c->lastreadpos;
-	if (filled < 0)
-		filled += bufferbytes; // unwrap offset
-
-	if (filled > (long)maxbytes)	//figure out how much we need to empty it by, and if that's enough to be worthwhile.
-		filled = maxbytes;
-	else if (filled < (long)minbytes)
-		return 0;
-
-//	filled /= inputwidth;
-//	filled *= inputwidth;
-
-	// Lock free space in the DS
-	hr = IDirectSoundCaptureBuffer_Lock(c->DSCaptureBuffer, c->lastreadpos, filled, (void **) &lpbuf1, &dwsize1, (void **) &lpbuf2, &dwsize2, 0);
-	if (hr == DS_OK)
-	{
-		// Copy from DS to the buffer
-		memcpy(buffer, lpbuf1, dwsize1);
-		if(lpbuf2 != NULL)
-		{
-			memcpy(buffer+dwsize1, lpbuf2, dwsize2);
-		}
-		// Update our buffer offset and unlock sound buffer
- 		c->lastreadpos = (c->lastreadpos + dwsize1 + dwsize2) % bufferbytes;
-		IDirectSoundCaptureBuffer_Unlock(c->DSCaptureBuffer, lpbuf1, dwsize1, lpbuf2, dwsize2);
-	}
-	else
-	{
-		return 0;
-	}
-	return filled;
-}
-static snd_capture_driver_t DSOUND_Capture =
-{
-	DSOUND_Capture_Init,
-	DSOUND_Capture_Start,
-	DSOUND_Capture_Update,
-	DSOUND_Capture_Stop,
-	DSOUND_Capture_Shutdown
-};
-#endif
 typedef struct
 {
 	SDL_AudioStream *stream;
@@ -1309,7 +1141,6 @@ static struct
 	qboolean voipsendbutton;
 } s_voip;
 
-//snd_capture_driver_t DSOUND_Capture;
 //snd_capture_driver_t OSS_Capture;
 
 #define OPUS_APPLICATION_VOIP				2048
@@ -2105,10 +1936,6 @@ void S_Voip_Transmit(unsigned char clc, sizebuf_t *buf)
 		s_voip.voiplevel = -1;
 
 		/*Add new drivers in order of priority*/
-#ifdef USE_DSOUND_CAPTURE
-		if (!s_voip.cdriver || !s_voip.cdriver->Init)
-			s_voip.cdriver = &DSOUND_Capture;
-#endif
 		if (!s_voip.cdriver || !s_voip.cdriver->Init)
 			s_voip.cdriver = &SDL_Capture;
 

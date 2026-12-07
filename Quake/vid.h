@@ -98,6 +98,7 @@ void VID_Gamma_FocusLost (void);
 qboolean VID_Gamma_GetCaptureTable (byte table[3][256]); // main-thread snapshot for image workers
 
 void *VID_GetWindow (void);
+void VID_OnSystemThemeChanged (void);
 qboolean VID_HasMouseOrInputFocus (void);
 qboolean VID_HasInputFocus (void);
 qboolean VID_IsMinimized (void);

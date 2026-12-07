@@ -2226,8 +2226,6 @@ static qboolean IN_StartJoystick (qboolean select_controller)
 	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH, "1");
 	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_JOY_CONS, "1");
 	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_COMBINE_JOY_CONS, "1");
-	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS3, "1");
-	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_WII, "1");
 	SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "1");
 	SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT_CORRELATE_XINPUT, "1");
 #if defined(_WIN32)
@@ -2652,8 +2650,11 @@ static void IN_MouseAccel_Changed (cvar_t *var)
 }
 #endif
 
+static bool SDLCALL IN_ModalLoopWatch (void *userdata, SDL_Event *event);
+
 void IN_Init (void)
 {
+	SDL_AddEventWatch(IN_ModalLoopWatch, NULL);
 	textmode = Key_TextEntry();
 
 	if (textmode)
@@ -2739,6 +2740,7 @@ void IN_Init (void)
 void IN_Shutdown (void)
 {
 	Con_DPrintf("IN_Shutdown called\n");
+	SDL_RemoveEventWatch(IN_ModalLoopWatch, NULL);
 	IN_ReapMouseDPIProbe();
 	IN_ClearDropBatch();
 #if defined(_WIN32) // woods #disablecaps via ironwail
@@ -6760,6 +6762,40 @@ qboolean IN_HasPendingEvents (void)
 		SDL_HasEvents (SDL_EVENT_MOUSE_MOTION, SDL_EVENT_MOUSE_WHEEL);
 }
 
+/*
+================
+IN_ModalLoopWatch
+
+While the user holds the title bar or a window edge, the OS runs its own loop
+inside SDL_PollEvent and the engine stops, leaving the mixer's ring repeating.
+SDL sends live expose events (data1 == 1) from that loop; silence the output on
+the first one. Engine frames must not run here: this is inside event polling,
+and Host_Error would longjmp out of the OS's loop.
+================
+*/
+static qboolean modal_blocked_sound;
+
+static bool SDLCALL IN_ModalLoopWatch (void *userdata, SDL_Event *event)
+{
+	(void)userdata;
+	if (event->type == SDL_EVENT_WINDOW_EXPOSED && event->window.data1 == 1 &&
+		!modal_blocked_sound && SDL_IsMainThread())
+		modal_blocked_sound = S_BlockSound();
+	return true;
+}
+
+static bool IN_PollEvent (SDL_Event *event)
+{
+	const bool result = SDL_PollEvent(event);
+
+	if (modal_blocked_sound)
+	{	// polling returned, so the OS loop is over
+		modal_blocked_sound = false;
+		S_UnblockSound();
+	}
+	return result;
+}
+
 static void IN_SendKeyEvents_Internal (qboolean full)
 {
 	SDL_Event event;
@@ -6813,7 +6849,7 @@ static void IN_SendKeyEvents_Internal (qboolean full)
 	}
 #endif
 
-	while (SDL_PollEvent(&event))
+	while (IN_PollEvent(&event))
 	{
 		if (IN_IsUserInputEvent(&event)) // #idledisconnect
 			CL_NoteUserInput ();
@@ -7286,6 +7322,10 @@ static void IN_SendKeyEvents_Internal (qboolean full)
 			}
 		}
 		break;
+
+		case SDL_EVENT_SYSTEM_THEME_CHANGED:
+			VID_OnSystemThemeChanged ();
+			break;
 
 		case SDL_EVENT_CLIPBOARD_UPDATE:
 			Clipboard_HandleEvent (&event);

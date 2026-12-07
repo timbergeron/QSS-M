@@ -5910,20 +5910,8 @@ static void SV_SetTimer_f(void)
 	Uint32 interval_ms;
 	size_t cmd_len;
 
-	if (Cmd_Argc() < 4)
-	{
-		Con_Printf("Usage: %s <count> <interval> <command>\n", Cmd_Argv(0));
-		Con_Printf("  count: number of executions (-1 for infinite, 0 to disable)\n");
-		Con_Printf("  interval: time between executions in seconds\n");
-		Con_Printf("  command: command to execute (avoid quotes and semicolons)\n");
-		return;
-	}
-
-	count = atoi(Cmd_Argv(1));
-	interval = atof(Cmd_Argv(2));
-
-	// Special case: disable timer
-	if (!count && Cmd_Argc() == 3)
+	// "0" alone is enough to disable the timer
+	if (Cmd_Argc() >= 2 && !strcmp(Cmd_Argv(1), "0"))
 	{
 		if (sv_timer_id)
 		{
@@ -5935,6 +5923,19 @@ static void SV_SetTimer_f(void)
 		Con_Printf("Timer disabled\n");
 		return;
 	}
+
+	if (Cmd_Argc() < 4)
+	{
+		Con_Printf("Usage: %s <count> <interval> <command>\n", Cmd_Argv(0));
+		Con_Printf("       %s 0 (disable the timer)\n", Cmd_Argv(0));
+		Con_Printf("  count: number of executions (-1 for infinite)\n");
+		Con_Printf("  interval: time between executions in seconds\n");
+		Con_Printf("  command: command to execute (avoid quotes and semicolons)\n");
+		return;
+	}
+
+	count = atoi(Cmd_Argv(1));
+	interval = atof(Cmd_Argv(2));
 
 	// Validate arguments
 	if (interval <= 0 || (count <= 0 && count != -1))

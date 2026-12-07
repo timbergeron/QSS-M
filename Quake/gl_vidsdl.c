@@ -3513,54 +3513,9 @@ void	VID_Init (void)
 // new proc by S.A., called by alt-return key binding.
 void	VID_Toggle (void)
 {
-	// disabling the fast path completely because SDL_SetWindowFullscreen was changing
-	// the window size on SDL2/WinXP and we weren't set up to handle it. --ericw
-	//
-	// TODO: Clear out the dead code, reinstate the fast path using SDL_SetWindowFullscreen
-	// inside VID_SetMode, check window size to fix WinXP issue. This will
-	// keep all the mode changing code in one place.
-	static qboolean vid_toggle_works = false;
-	qboolean toggleWorked;
-
 	S_ClearBuffer ();
-
-	if (!vid_toggle_works)
-		goto vrestart;
-	else if (gl_vbo_able)
-	{
-		// disabling the fast path because with SDL 1.2 it invalidates VBOs (using them
-		// causes a crash, sugesting that the fullscreen toggle created a new GL context,
-		// although texture objects remain valid for some reason).
-		//
-		// SDL2 does promise window resizes / fullscreen changes preserve the GL context,
-		// so we could use the fast path with SDL2. --ericw
-		vid_toggle_works = false;
-		goto vrestart;
-	}
-
-	if (!VID_GetFullscreen() && vid_desktopfullscreen.value)
-		SDL_SetWindowFullscreenMode(draw_context, NULL);
-
-	toggleWorked = SDL_SetWindowFullscreen(draw_context, !VID_GetFullscreen());
-
-	if (toggleWorked)
-	{
-		Sbar_Changed ();	// Sbar seems to need refreshing
-
-		modestate = VID_GetFullscreen() ? MS_FULLSCREEN : MS_WINDOWED;
-
-		VID_SyncCvars();
-
-		IN_UpdateGrabs();
-	}
-	else
-	{
-		vid_toggle_works = false;
-		Con_DPrintf ("SDL_SetWindowFullscreen failed, attempting VID_Restart\n");
-	vrestart:
-		Cvar_SetQuick (&vid_fullscreen, VID_GetFullscreen() ? "0" : "1");
-		Cbuf_AddText ("vid_restart fast\n");
-	}
+	Cvar_SetQuick (&vid_fullscreen, VID_GetFullscreen() ? "0" : "1");
+	Cbuf_AddText ("vid_restart fast\n");
 }
 
 /*
@@ -4990,6 +4945,45 @@ void VID_SetCursor(qcvm_t *vm, const char *cursorname, float hotspot[2], float c
 
 /*
 ===================
+VID_ScaleCursorSurface
+
+Scales a cursor image for the current window size. vid_width and vid_height
+keep the windowed size in desktop fullscreen, so ask the window. Returns the
+source itself if it already fits, or NULL on failure; the caller owns both.
+===================
+*/
+static SDL_Surface *VID_ScaleCursorSurface (SDL_Surface *source)
+{
+	const int base_size = 40, base_width = 1920, base_height = 1080;
+	const int width = SDL_clamp(base_size * VID_GetCurrentWidth() / base_width, 16, 128);
+	const int height = SDL_clamp(base_size * VID_GetCurrentHeight() / base_height, 16, 128);
+	SDL_Surface *scaled;
+
+	if (source->w == width && source->h == height)
+		return source;
+
+	scaled = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
+	if (!scaled || !SDL_BlitSurfaceScaled(source, NULL, scaled, NULL, SDL_SCALEMODE_NEAREST))
+	{
+		SDL_DestroySurface(scaled);
+		return NULL;
+	}
+#if defined(__APPLE__)
+	// cursor sizes are in points; give Retina displays a 2x image
+	if (source->w >= width * 2 && source->h >= height * 2)
+	{
+		SDL_Surface *retina = SDL_CreateSurface(width * 2, height * 2, SDL_PIXELFORMAT_RGBA32);
+
+		if (retina && SDL_BlitSurfaceScaled(source, NULL, retina, NULL, SDL_SCALEMODE_NEAREST))
+			SDL_AddSurfaceAlternateImage(scaled, retina);	// takes its own reference
+		SDL_DestroySurface(retina);
+	}
+#endif
+	return scaled;
+}
+
+/*
+===================
 LoadCustomCursorImage -- woods #customcursor
 ===================
 */
@@ -5024,15 +5018,6 @@ void LoadCustomCursorImage (void)
 
 	Con_DPrintf("Loaded cursor image: %dx%d\n", width, height);
 
-	const int baseWidth = 40, baseHeight = 40;
-	const int baseResolutionWidth = 1920, baseResolutionHeight = 1080;
-
-	int targetWidth = (baseWidth * vid_width.value) / baseResolutionWidth;
-	int targetHeight = (baseHeight * vid_height.value) / baseResolutionHeight;
-
-	targetWidth = SDL_clamp(targetWidth, 16, 128);
-	targetHeight = SDL_clamp(targetHeight, 16, 128);
-
 	SDL_Surface* surface = SDL_CreateSurfaceFrom(
 		width, height, SDL_PIXELFORMAT_RGBA32, cursorData, width * 4
 	);
@@ -5044,17 +5029,16 @@ void LoadCustomCursorImage (void)
 		return;
 	}
 
-	if (width != targetWidth || height != targetHeight)
+	SDL_Surface *scaledSurface = VID_ScaleCursorSurface(surface);
+	if (!scaledSurface)
 	{
-		SDL_Surface* scaledSurface = SDL_CreateSurface(targetWidth, targetHeight, SDL_PIXELFORMAT_RGBA32);
-		if (!SDL_BlitSurfaceScaled(surface, NULL, scaledSurface, NULL, SDL_SCALEMODE_NEAREST))
-		{
-			Con_DPrintf("Failed to scale surface: %s\n", SDL_GetError());
-			SDL_DestroySurface(surface);
-			SDL_DestroySurface(scaledSurface);
-			if (malloced) free(cursorData);
-			return;
-		}
+		Con_DPrintf("Failed to scale surface: %s\n", SDL_GetError());
+		SDL_DestroySurface(surface);
+		if (malloced) free(cursorData);
+		return;
+	}
+	if (scaledSurface != surface)
+	{
 		SDL_DestroySurface(surface);
 		surface = scaledSurface;
 	}
@@ -5106,15 +5090,6 @@ static SDL_Cursor *LoadCustomSystemCursor (const char *asset, const char *label,
 
 	Con_DPrintf("Loaded %s cursor image: %dx%d\n", label, width, height);
 
-	const int baseWidth = 40, baseHeight = 40;
-	const int baseResolutionWidth = 1920, baseResolutionHeight = 1080;
-
-	int targetWidth = (baseWidth * vid_width.value) / baseResolutionWidth;
-	int targetHeight = (baseHeight * vid_height.value) / baseResolutionHeight;
-
-	targetWidth = SDL_clamp(targetWidth, 16, 128);
-	targetHeight = SDL_clamp(targetHeight, 16, 128);
-
 	SDL_Surface* surface = SDL_CreateSurfaceFrom(
 		width, height, SDL_PIXELFORMAT_RGBA32, cursorData, width * 4
 	);
@@ -5126,17 +5101,16 @@ static SDL_Cursor *LoadCustomSystemCursor (const char *asset, const char *label,
 		return SDL_CreateSystemCursor(fallback);
 	}
 
-	if (width != targetWidth || height != targetHeight)
+	SDL_Surface *scaledSurface = VID_ScaleCursorSurface(surface);
+	if (!scaledSurface)
 	{
-		SDL_Surface* scaledSurface = SDL_CreateSurface(targetWidth, targetHeight, SDL_PIXELFORMAT_RGBA32);
-		if (!SDL_BlitSurfaceScaled(surface, NULL, scaledSurface, NULL, SDL_SCALEMODE_NEAREST))
-		{
-			Con_DPrintf("Failed to scale %s cursor: %s\n", label, SDL_GetError());
-			SDL_DestroySurface(surface);
-			SDL_DestroySurface(scaledSurface);
-			if (malloced) free(cursorData);
-			return SDL_CreateSystemCursor(fallback);
-		}
+		Con_DPrintf("Failed to scale %s cursor: %s\n", label, SDL_GetError());
+		SDL_DestroySurface(surface);
+		if (malloced) free(cursorData);
+		return SDL_CreateSystemCursor(fallback);
+	}
+	if (scaledSurface != surface)
+	{
 		SDL_DestroySurface(surface);
 		surface = scaledSurface;
 	}
@@ -5245,3 +5219,11 @@ static void EnableDarkModeForSDLWindow(SDL_Window* window)
 	}
 }
 #endif
+
+/* SDL resets the title bar to the system theme when that changes. */
+void VID_OnSystemThemeChanged (void)
+{
+#if defined(_WIN32)
+	EnableDarkModeForSDLWindow (draw_context);
+#endif
+}
