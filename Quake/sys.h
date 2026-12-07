@@ -87,6 +87,14 @@ qboolean Sys_HasPendingActionInput (void);
 int Sys_remove (const char *path);
 
 qboolean Sys_GetExecutablePath(char *out, size_t outsize);
+#ifdef __linux__
+qboolean Sys_GetAppImagePath(char *out, size_t outsize);
+// The .AppImage file this process was started from; false for any other build.
+#endif
+#ifdef QSSM_APPIMAGE
+const char *Sys_GetCABundle(void);
+// The host's CA certificate file, or NULL if none was found. Thread safe.
+#endif
 unsigned long Sys_GetProcessId(void);
 qboolean Sys_MakeExecutable(const char *path);
 qboolean Sys_LaunchUpdateHelper(const char *helper_path,

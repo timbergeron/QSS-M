@@ -51,6 +51,13 @@ CURLcode NET_CurlEasyPerform(CURL *curl)
 	multi = curl_multi_init();
 	if (!multi)
 		return CURLE_OUT_OF_MEMORY;
+#ifdef QSSM_APPIMAGE
+	{
+		const char *cabundle = Sys_GetCABundle();
+		if (cabundle)
+			curl_easy_setopt(curl, CURLOPT_CAINFO, cabundle);
+	}
+#endif
 	status = curl_multi_add_handle(multi, curl);
 	if (status != CURLM_OK)
 		goto cleanup;

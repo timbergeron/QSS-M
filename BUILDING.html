@@ -357,6 +357,14 @@
     </div>
 
     <div class="card"><div class="body">
+      <h3 class="step-label" id="linux-appimage">Running the AppImage</h3>
+      <p>The AppImage is a single file with its libraries included. It needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, or later). Put it in the folder that contains your Quake <code>id1</code> folder, then run:</p>
+      <div class="code"><pre><span class="p">chmod</span> +x QSS-M*.AppImage
+./QSS-M*.AppImage</pre></div>
+      <p>Configs, saves, and demos are stored beside the AppImage. To keep the game data elsewhere, add <code>-basedir /path/to/quake</code>. The in-game updater cannot replace an AppImage; download the new one instead.</p>
+    </div></div>
+
+    <div class="card"><div class="body">
       <h3 class="step-label" id="linux-release">Running the Linux release</h3>
       <p>Extract the 64-bit Linux archive and copy your Quake <code>id1</code> folder next to <code>QSS-M-l64</code>.</p>
       <p>The v1.7.0 Linux archive leaves out <code>libmad.so.0</code>, which the executable needs to start. If you see <code>libmad.so.0: cannot open shared object file</code>, install the runtime with your distribution's package manager.</p>

@@ -3364,6 +3364,10 @@ static void IN_LoadControllerMappings(void)
 	const char *userdir = host_parms ? host_parms->userdir : NULL;
 
 	// This also backs gamecontrollerdb_reload for picking up mappings after searchpath changes.
+#ifdef QSSM_APPIMAGE
+	// The packaged database is inside the AppImage; one beside it can override it.
+	IN_LoadControllerMappingsFromDir(SDL_GetBasePath());
+#endif
 	IN_LoadControllerMappingsFromDir(com_basedir);
 	IN_LoadControllerSearchPathMappings(com_searchpaths);
 

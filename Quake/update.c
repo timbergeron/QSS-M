@@ -2136,10 +2136,16 @@ static qboolean M_Update_RunningFromManagedPackage(const char *live_dir,
 #if defined(__linux__)
 	const char *flatpak_id = getenv("FLATPAK_ID");
 	const char *snap = getenv("SNAP");
-	const char *appimage = getenv("APPIMAGE");
+	char appimage[MAX_OSPATH];
 
-	if ((flatpak_id && *flatpak_id) || (snap && *snap) ||
-		(appimage && *appimage))
+	if (Sys_GetAppImagePath(appimage, sizeof(appimage)))
+	{
+		q_strlcpy(error,
+			"an AppImage can't update itself; download the new one from the release page (update page)",
+			error_size);
+		return true;
+	}
+	if ((flatpak_id && *flatpak_id) || (snap && *snap))
 	{
 		q_strlcpy(error,
 			"package-managed builds must be updated through their package manager",

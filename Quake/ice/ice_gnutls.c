@@ -1056,6 +1056,15 @@ static qboolean SSL_InitGlobal(qboolean isserver)
 
 	#ifdef GNUTLS_HAVE_SYSTEMTRUST
 		err = qgnutls_certificate_set_x509_system_trust (xcred[isserver]);
+		#if defined(QSSM_APPIMAGE) && defined(GNUTLS_STATIC)
+		if (err <= 0)
+		{	//the bundled library only knows the build distro's path.
+			extern const char *Sys_GetCABundle(void);
+			const char *cabundle = Sys_GetCABundle();
+			if (cabundle)
+				err = gnutls_certificate_set_x509_trust_file (xcred[isserver], cabundle, GNUTLS_X509_FMT_PEM);
+		}
+		#endif
 		if (err <= 0)
 			Con_Printf(CON_ERROR"gnutls_certificate_set_x509_system_trust: error %i.\n", err);
 	#else
