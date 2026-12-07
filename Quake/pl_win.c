@@ -97,6 +97,32 @@ static UINT PL_GetWindowDPI (HWND hwnd)
 	return dpi ? dpi : 96;
 }
 
+/* Per-monitor v2 scales a window's frame with its monitor; older modes keep
+   the system DPI frame that AdjustWindowRectEx assumes. */
+static BOOL PL_AdjustWindowRect (RECT *rect, DWORD style, DWORD ex_style, UINT dpi)
+{
+	typedef HANDLE (WINAPI *get_context_fn)(void);
+	typedef BOOL (WINAPI *contexts_equal_fn)(HANDLE, HANDLE);
+	typedef BOOL (WINAPI *adjust_for_dpi_fn)(LPRECT, DWORD, BOOL, DWORD, UINT);
+	const HANDLE per_monitor_v2 = (HANDLE)(INT_PTR)-4;
+	HMODULE user32 = GetModuleHandleW(L"user32.dll");
+
+	if (user32)
+	{
+		get_context_fn get_context = (get_context_fn)(void *)
+			GetProcAddress(user32, "GetThreadDpiAwarenessContext");
+		contexts_equal_fn contexts_equal = (contexts_equal_fn)(void *)
+			GetProcAddress(user32, "AreDpiAwarenessContextsEqual");
+		adjust_for_dpi_fn adjust_for_dpi = (adjust_for_dpi_fn)(void *)
+			GetProcAddress(user32, "AdjustWindowRectExForDpi");
+
+		if (get_context && contexts_equal && adjust_for_dpi &&
+			contexts_equal(get_context(), per_monitor_v2))
+			return adjust_for_dpi(rect, style, FALSE, ex_style, dpi);
+	}
+	return AdjustWindowRectEx(rect, style, FALSE, ex_style);
+}
+
 static double PL_QuitHoldBorderPerimeter (int width, int height, int radius)
 {
 	const double horizontal = (width - 5.0) - 2.0 * radius;
@@ -873,19 +899,45 @@ static int PL_MessageScale (const pl_message_dialog_state_t *state, int value)
 	return MulDiv(value, state->dpi, 96);
 }
 
-static void PL_MessageGetWorkArea (HWND owner, RECT *work_area)
+static HMONITOR PL_MessageGetMonitor (HWND owner)
 {
-	MONITORINFO monitor_info;
-	HMONITOR monitor;
 	POINT point;
 
 	if (owner)
-		monitor = MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
-	else
+		return MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST);
+	if (!GetCursorPos(&point))
+		point.x = point.y = 0;
+	return MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+}
+
+/* Without an owner, a dialog opens on the cursor's monitor, whose DPI can
+   differ from the system DPI. */
+static UINT PL_MessageGetDPI (HWND owner)
+{
+	typedef HRESULT (WINAPI *get_dpi_for_monitor_fn)(HMONITOR, int, UINT *, UINT *);
+	get_dpi_for_monitor_fn get_dpi_for_monitor;
+	HMODULE shcore;
+	UINT x = 0, y = 0;
+
+	if (!owner && (shcore = LoadLibraryA("shcore.dll")) != NULL)
 	{
-		GetCursorPos(&point);
-		monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+		get_dpi_for_monitor = (get_dpi_for_monitor_fn)(void *)
+			GetProcAddress(shcore, "GetDpiForMonitor");
+		if (!get_dpi_for_monitor || FAILED(get_dpi_for_monitor(
+			PL_MessageGetMonitor(NULL), 0 /* MDT_EFFECTIVE_DPI */, &x, &y)))
+			x = 0;
+		FreeLibrary(shcore);
+		if (x)
+			return x;
 	}
+	return PL_GetWindowDPI(owner);
+}
+
+static void PL_MessageGetWorkArea (HWND owner, RECT *work_area)
+{
+	MONITORINFO monitor_info;
+	HMONITOR monitor = PL_MessageGetMonitor(owner);
+
 	memset(&monitor_info, 0, sizeof(monitor_info));
 	monitor_info.cbSize = sizeof(monitor_info);
 	if (monitor && GetMonitorInfoW(monitor, &monitor_info))
@@ -1230,7 +1282,7 @@ static qboolean PL_MessageMeasureAndPosition (pl_message_dialog_state_t *state,
 	client_height = margin + content_height + PL_MessageScale(state, 24) + 1 +
 		PL_MessageScale(state, 12) + button_height + PL_MessageScale(state, 16);
 	SetRect(&adjusted, 0, 0, client_width, client_height);
-	if (!AdjustWindowRectEx(&adjusted, style, FALSE, ex_style))
+	if (!PL_AdjustWindowRect(&adjusted, style, ex_style, state->dpi))
 		return false;
 	x = work_area.left + ((work_area.right - work_area.left) -
 		(adjusted.right - adjusted.left)) / 2;
@@ -1382,7 +1434,7 @@ static qboolean PL_ShowNativeMessageDialog (const char *title,
 	state.default_button = default_button;
 	state.cancel_button = cancel_button;
 	state.selected_button = cancel_button;
-	state.dpi = PL_GetWindowDPI(state.owner);
+	state.dpi = PL_MessageGetDPI(state.owner);
 	state.dark = PL_MessageSystemUsesDarkMode();
 	state.message_background = PL_MessageCreateBackgroundBrush(state.dark);
 	state.title = PL_MessageWideString(title);
@@ -1757,7 +1809,7 @@ static void PL_SearchProgressHandleDPIChange(pl_search_progress_t *progress,
 	progress->font = font;
 	SetRect(&adjusted, 0, 0, PL_SearchProgressScale(progress, 560),
 		PL_SearchProgressScale(progress, 216));
-	if (!AdjustWindowRectEx(&adjusted, style, FALSE, ex_style))
+	if (!PL_AdjustWindowRect(&adjusted, style, ex_style, progress->dpi))
 	{
 		progress->dpi = old_dpi;
 		progress->font = old_font;
@@ -1887,7 +1939,7 @@ pl_search_progress_t *PL_SearchProgressBegin (const char *title,
 	progress = (pl_search_progress_t *)calloc(1, sizeof(*progress));
 	if (!progress) return NULL;
 	progress->owner = PL_GetNativeWindow();
-	progress->dpi = PL_GetWindowDPI(progress->owner);
+	progress->dpi = PL_MessageGetDPI(progress->owner);
 	progress->dark = PL_MessageSystemUsesDarkMode();
 	progress->title = PL_MessageWideString(title);
 	progress->font = PL_MessageCreateFont(progress->dpi);
@@ -1904,7 +1956,7 @@ pl_search_progress_t *PL_SearchProgressBegin (const char *title,
 	client_width = PL_SearchProgressScale(progress, 560);
 	client_height = PL_SearchProgressScale(progress, 216);
 	SetRect(&adjusted, 0, 0, client_width, client_height);
-	if (!AdjustWindowRectEx(&adjusted, style, FALSE, ex_style))
+	if (!PL_AdjustWindowRect(&adjusted, style, ex_style, progress->dpi))
 		goto fail;
 	x = work_area.left + ((work_area.right - work_area.left) -
 		(adjusted.right - adjusted.left)) / 2;

@@ -25,7 +25,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#include <mmsystem.h>
 #include <objbase.h>
 
 #include "quakedef.h"
@@ -806,24 +805,30 @@ static void Sys_GetBasedir (char *argv0, char *dst, size_t dstsize)
 typedef enum { dpi_unaware = 0, dpi_system_aware = 1, dpi_monitor_aware = 2 } dpi_awareness;
 typedef BOOL (WINAPI *SetProcessDPIAwareFunc)();
 typedef HRESULT (WINAPI *SetProcessDPIAwarenessFunc)(dpi_awareness value);
+typedef BOOL (WINAPI *SetProcessDpiAwarenessContextFunc)(HANDLE value);
+#define QSS_DPI_CONTEXT_PER_MONITOR_V2 ((HANDLE)(INT_PTR)-4)
 
 static void Sys_SetDPIAware (void)
 {
 	HMODULE hUser32, hShcore;
 	SetProcessDPIAwarenessFunc setDPIAwareness;
 	SetProcessDPIAwareFunc setDPIAware;
+	SetProcessDpiAwarenessContextFunc setDPIContext;
 
-	/* Neither SDL 1.2 nor SDL 2.0.3 can handle the OS scaling our window.
-	  (e.g. https://bugzilla.libsdl.org/show_bug.cgi?id=2713)
-	  Call SetProcessDpiAwareness/SetProcessDPIAware to opt out of scaling.
+	/* SDL requests per-monitor v2 when video starts, but native dialogs can
+	   appear before that. The process mode can only be set once, so ask for
+	   the same mode here; an older one would lock SDL out of v2.
 	*/
 
 	hShcore = LoadLibraryA ("Shcore.dll");
 	hUser32 = LoadLibraryA ("user32.dll");
 	setDPIAwareness = (SetProcessDPIAwarenessFunc) (hShcore ? GetProcAddress (hShcore, "SetProcessDpiAwareness") : NULL);
 	setDPIAware = (SetProcessDPIAwareFunc) (hUser32 ? GetProcAddress (hUser32, "SetProcessDPIAware") : NULL);
+	setDPIContext = (SetProcessDpiAwarenessContextFunc) (hUser32 ? GetProcAddress (hUser32, "SetProcessDpiAwarenessContext") : NULL);
 
-	if (setDPIAwareness) /* Windows 8.1+ */
+	if (setDPIContext && setDPIContext (QSS_DPI_CONTEXT_PER_MONITOR_V2))
+		; /* Windows 10 1703+ */
+	else if (setDPIAwareness) /* Windows 8.1+ */
 		setDPIAwareness (dpi_monitor_aware);
 	else if (setDPIAware) /* Windows Vista-8.0 */
 		setDPIAware ();
@@ -832,16 +837,6 @@ static void Sys_SetDPIAware (void)
 		FreeLibrary (hShcore);
 	if (hUser32)
 		FreeLibrary (hUser32);
-}
-
-static void Sys_SetTimerResolution(void)
-{
-	/* Set OS timer resolution to 1ms.
-	   Works around buffer underruns with directsound and SDL2, but also
-	   will make Sleep()/SDL_Dleay() accurate to 1ms which should help framerate
-	   stability.
-	*/
-	timeBeginPeriod (1);
 }
 
 /* Loading the OpenGL driver happens inside the first pixel-format query and
@@ -974,7 +969,6 @@ void Sys_Init (void)
 	DWORDLONG conditionMask = 0;
 	int op = VER_GREATER_EQUAL;
 
-	Sys_SetTimerResolution ();
 	Sys_SetDPIAware ();
 
 	memset (cwd, 0, sizeof(cwd));

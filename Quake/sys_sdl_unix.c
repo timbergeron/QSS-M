@@ -2836,10 +2836,31 @@ qboolean Sys_HasPendingActionInput (void)
 
 #ifndef __APPLE__
 // macOS provides a real implementation in SDLMain.m (dock icon progress ring).
+// Elsewhere SDL publishes it to launchers that match our app id's .desktop file.
 void Sys_SetDockProgress (float fraction, int port_probe)
 {
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+	SDL_Window *window = isDedicated ? NULL : (SDL_Window *)VID_GetWindow();
+	SDL_ProgressState state;
+
+	(void)port_probe;
+	if (!window)
+		return;
+
+	if (fraction < 0.0f)
+		state = SDL_PROGRESS_STATE_NONE;
+	else
+	{
+		state = fraction > 0.0f ? SDL_PROGRESS_STATE_NORMAL : SDL_PROGRESS_STATE_INDETERMINATE;
+		// launchers have no indeterminate display, so this also resets the bar to 0
+		SDL_SetWindowProgressValue(window, fraction);
+	}
+	if (SDL_GetWindowProgressState(window) != state)
+		SDL_SetWindowProgressState(window, state);
+#else
 	(void)fraction;
 	(void)port_probe;
+#endif
 }
 
 void Sys_IncrementDockNotificationBadge (void)
