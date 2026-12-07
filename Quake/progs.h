@@ -109,6 +109,14 @@ typedef struct pr_find_slot_s
 	int				dyn_cap;
 } pr_find_slot_t;
 
+//name -> index lookup for tables that don't change once the progs is loaded.
+typedef struct
+{
+	int			*buckets;	// first index for each hash, or -1. NULL until built
+	int			*next;		// next higher index in the same bucket, or -1
+	unsigned int	mask;
+} pr_nameindex_t;
+
 void PR_Init (void);
 
 void PR_ExecuteProgram (func_t fnum);
@@ -531,6 +539,8 @@ struct qcvm_s
 	float		*globals;	/* same as pr_global_struct */
 	ddef_t		*fielddefs;	//yay reflection.
 	byte		*savefield_words;	/* number of words per saved field, or zero to skip */
+	pr_nameindex_t	fieldindex;
+	pr_nameindex_t	functionindex;
 
 	int			edict_size;	/* in bytes */
 

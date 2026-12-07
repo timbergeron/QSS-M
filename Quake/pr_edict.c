@@ -197,6 +197,59 @@ static ddef_t *ED_FieldAtOfs (int ofs)
 
 /*
 ============
+PR_AllocNameIndex
+
+The caller adds its entries from last to first, so that each bucket is in
+ascending order and duplicate names still find the lowest index.
+============
+*/
+static void PR_AllocNameIndex (pr_nameindex_t *index, int count)
+{
+	unsigned int	size = 64, i;
+
+	count = q_max (count, 0);	// corrupt progs
+	while (size < (unsigned int)count)
+		size <<= 1;
+	index->buckets = (int *) malloc (((size_t)size + count) * sizeof(int));
+	if (!index->buckets)
+		Sys_Error ("PR_AllocNameIndex: out of memory (%d names)", count);
+	index->next = index->buckets + size;
+	index->mask = size - 1;
+	for (i = 0; i < size; i++)
+		index->buckets[i] = -1;
+}
+
+static void PR_AddNameIndex (pr_nameindex_t *index, int i, const char *name)
+{
+	int	*bucket = &index->buckets[COM_HashString (name) & index->mask];
+
+	index->next[i] = *bucket;
+	*bucket = i;
+}
+
+/*
+============
+PR_BuildNameIndexes
+
+Spawning a map looks up every entity key and classname, and large mods have
+thousands of functions. Call once the field and function tables are final.
+============
+*/
+static void PR_BuildNameIndexes (void)
+{
+	int	i;
+
+	PR_AllocNameIndex (&qcvm->fieldindex, qcvm->progs->numfielddefs);
+	for (i = qcvm->progs->numfielddefs - 1; i >= 0; i--)
+		PR_AddNameIndex (&qcvm->fieldindex, i, PR_GetString(qcvm->fielddefs[i].s_name));
+
+	PR_AllocNameIndex (&qcvm->functionindex, qcvm->progs->numfunctions);
+	for (i = qcvm->progs->numfunctions - 1; i >= 0; i--)
+		PR_AddNameIndex (&qcvm->functionindex, i, PR_GetString(qcvm->functions[i].s_name));
+}
+
+/*
+============
 ED_FindField
 ============
 */
@@ -205,6 +258,18 @@ ddef_t *ED_FindField (const char *name)
 	ddef_t		*def;
 	int			i;
 
+	if (qcvm->fieldindex.buckets)
+	{
+		for (i = qcvm->fieldindex.buckets[COM_HashString (name) & qcvm->fieldindex.mask]; i >= 0; i = qcvm->fieldindex.next[i])
+		{
+			def = &qcvm->fielddefs[i];
+			if ( !strcmp(PR_GetString(def->s_name), name) )
+				return def;
+		}
+		return NULL;
+	}
+
+	// still loading, the engine's own fields haven't been merged yet
 	for (i = 0; i < qcvm->progs->numfielddefs; i++)
 	{
 		def = &qcvm->fielddefs[i];
@@ -254,7 +319,10 @@ dfunction_t *ED_FindFunction (const char *fn_name)
 	dfunction_t		*func;
 	int				i;
 
-	for (i = 0; i < qcvm->progs->numfunctions; i++)
+	if (!qcvm->functionindex.buckets)
+		return NULL;	// progs failed to load
+
+	for (i = qcvm->functionindex.buckets[COM_HashString (fn_name) & qcvm->functionindex.mask]; i >= 0; i = qcvm->functionindex.next[i])
 	{
 		func = &qcvm->functions[i];
 		if ( !strcmp(PR_GetString(func->s_name), fn_name) )
@@ -2260,6 +2328,8 @@ void PR_ClearProgs(qcvm_t *vm)
 	}
 	free(qcvm->edicts); // ericw -- sv.edicts switched to use malloc()
 	free(qcvm->savefield_words);
+	free(qcvm->fieldindex.buckets);
+	free(qcvm->functionindex.buckets);
 	if (qcvm->fielddefs != (ddef_t *)((byte *)qcvm->progs + qcvm->progs->ofs_fielddefs))
 		free(qcvm->fielddefs);
 	free(qcvm->progs);	// spike -- pr_progs switched to use malloc (so menuqc doesn't end up stuck on the early hunk nor wiped on every map change)
@@ -2625,6 +2695,7 @@ qboolean PR_LoadProgs (const char *filename, qboolean fatal, unsigned int needcr
 
 	//spike: detect extended fields from progs
 	PR_MergeEngineFieldDefs();
+	PR_BuildNameIndexes();
 #define QCEXTFIELD(n,t) qcvm->extfields.n = ED_FindFieldOffset(#n);
 	QCEXTFIELDS_ALL
 	QCEXTFIELDS_GAME
