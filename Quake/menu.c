@@ -34789,6 +34789,8 @@ static int slist_name_w = 16, slist_map_w = 6;
 #define SLIST_USERS_COL	(SLIST_MAP_COL + slist_map_w + 1)
 #define SLIST_PING_COL	(SLIST_USERS_COL + 6)
 #define PING_COOLDOWN 2.0
+#define PING_HOVER_DELAY 0.3	/* rest on a row this long before it is pinged again */
+#define PING_SORT_IDLE 1.0	/* leave rows in place until input has been quiet this long */
 #define SERVERLIST_UNAVAILABLE_ALPHA 0.35f
 #define TESLA_QUAKE_NAME "Tesla Quake"
 #define TESLA_QUAKE_ADDRESS "wss://quake.0effort.io"
@@ -34865,6 +34867,8 @@ static struct {
     int slist_first;
     qboolean pingSortDirty;
 	double nextPingSort;
+	double lastInput;
+	double hoverPingTime;	/* zero when no refresh is waiting */
 	SDL_Thread *pingThread, *detailsThread;
 	unsigned int next_ping_id, details_id;
 	int default_ping_port;
@@ -35799,7 +35803,9 @@ static void ServerList_PingResult(void *context, unsigned int id, int ping, cons
 		item->ping_tested = true;
 		if (done)
 			item->ping_state = SERVER_PING_DONE;
-		if (previous != item->ping || unavailable != ServerList_IsUnavailableBookmark(item))
+		/* Only first results sort the list. A refreshed row updates in place. */
+		if (!item->refresh_players &&
+			(previous != item->ping || unavailable != ServerList_IsUnavailableBookmark(item)))
 			serversmenu.pingSortDirty = true;
 	}
 	SDL_UnlockMutex(pingMutex);
@@ -35947,7 +35953,6 @@ static int ServerList_DetailsWorker(void *data)
 			item->maxusers = refreshed.maxusers;
 			item->ping = refreshed.ping;
 			item->known_available = true;
-			serversmenu.pingSortDirty = true;
 		}
 		else if (item && players && item->users == users && (!item->players || item->refresh_players))
 		{
@@ -37258,6 +37263,11 @@ static void ServerList_StartPingWorkers(void)
 		NET_PingDestroy(sweep);
 }
 
+static void ServerList_QueueHoverPing(void)
+{
+	serversmenu.hoverPingTime = Sys_DoubleTime() + PING_HOVER_DELAY;
+}
+
 static void ServerList_ServicePings(void)
 {
 	int visible;
@@ -37265,9 +37275,15 @@ static void ServerList_ServicePings(void)
 	qboolean pending = false;
 	qboolean queued = false;
 	double now = Sys_DoubleTime();
+	qboolean hold_rows = serversmenu.scrollbar_grab || now - serversmenu.lastInput < PING_SORT_IDLE;
 
 	if (!serversmenu.servercount)
 		return;
+	if (serversmenu.hoverPingTime && now >= serversmenu.hoverPingTime)
+	{
+		serversmenu.hoverPingTime = 0.0;
+		TriggerServerPing(serversmenu.list.cursor);
+	}
 	ServerList_GetVisibleLayout(NULL, &visible, NULL, NULL);
 	if (pingMutex)
 		SDL_LockMutex(pingMutex);
@@ -37292,7 +37308,7 @@ static void ServerList_ServicePings(void)
 
 	if (pingMutex)
 	{
-		qboolean dedupe = !pending && serversmenu.resolvedDedupePending;
+		qboolean dedupe = !pending && !hold_rows && serversmenu.resolvedDedupePending;
 
 		serversmenu.connected = cls.state == ca_connected;
 		if (selected >= 0 && serversmenu.detailsThread && !serversmenu.details_id)
@@ -37308,7 +37324,7 @@ static void ServerList_ServicePings(void)
 			}
 		}
 		if (serversmenu.pingSortDirty && (now >= serversmenu.nextPingSort || !pending) &&
-			!serversmenu.scrollbar_grab)
+			!hold_rows)
 		{
 			SortServers(false);
 			serversmenu.nextPingSort = now + 0.25;
@@ -37340,6 +37356,8 @@ void M_Menu_ServerList_f (void)
 	serversmenu.resolvedDedupePending = false;
 	serversmenu.copy_message_until = 0.0;
 	serversmenu.nextPingSort = 0.0;
+	serversmenu.lastInput = 0.0;
+	serversmenu.hoverPingTime = 0.0;
 	serversmenu.sort_mode = M_ReadMenuSort(menu_servers_sort.string, server_sort_columns,
 		Q_COUNTOF(server_sort_columns), &serversmenu.sort_descending);
 	M_UpdateBounds (); // woods -- size for the current window before centering (iw)
@@ -37793,6 +37811,8 @@ void M_ServerList_Key(int key)
 	int x, y; // woods #mousemenu
 	int prev_cursor = serversmenu.list.cursor;
 
+	serversmenu.lastInput = Sys_DoubleTime();
+
 	if (M_TextField_HasShortcutModifier() && (key == 'c' || key == 'C'))
 	{
 		M_ServerList_CopySelectedAddress();
@@ -37858,7 +37878,7 @@ void M_ServerList_Key(int key)
 	if (serversmenu.list.numitems > 0 && ServerList_ListKey(key))
 	{
 		if (serversmenu.list.cursor != prev_cursor)
-			TriggerServerPing(serversmenu.list.cursor);
+			ServerList_QueueHoverPing();
 	
 		return;
 	}
@@ -37866,7 +37886,7 @@ void M_ServerList_Key(int key)
 		if (serversmenu.list.numitems > 0 && ServerList_ListCycleMatch(key))
 		{
 			if (serversmenu.list.cursor != prev_cursor)
-				TriggerServerPing(serversmenu.list.cursor);
+				ServerList_QueueHoverPing();
 			return;
 		}
 
@@ -37962,6 +37982,8 @@ void M_ServerList_Key(int key)
 void M_ServerList_Mousemove(int cx, int cy) // woods
 {
 	int prev_cursor = serversmenu.list.cursor;
+
+	serversmenu.lastInput = Sys_DoubleTime();
 	cy -= serversmenu.y;
 
 	if (serversmenu.scrollbar_grab)
@@ -37980,7 +38002,7 @@ void M_ServerList_Mousemove(int cx, int cy) // woods
 	ServerList_MouseList(cx - serversmenu.x, cy, false);
 
 	if (serversmenu.list.cursor != prev_cursor)
-		TriggerServerPing(serversmenu.list.cursor);
+		ServerList_QueueHoverPing();
 }
 
 /*
