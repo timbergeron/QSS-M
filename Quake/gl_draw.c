@@ -3721,10 +3721,12 @@ qboolean Draw_GetCanvasTransform(canvastype canvas, vrect_t *bounds, vrect_t *vi
 
 /*
 ================
-Draw_WindowToCanvas -- woods #democontrols
+Draw_WindowToCanvasExact
+
+Keeps the fraction, for controls finer than one canvas unit
 ================
 */
-qboolean Draw_WindowToCanvas(canvastype canvas, int win_x, int win_y, int *canvas_x, int *canvas_y)
+qboolean Draw_WindowToCanvasExact(canvastype canvas, int win_x, int win_y, float *canvas_x, float *canvas_y)
 {
 	vrect_t bounds, viewport;
 	float drawable_x = (float)win_x;
@@ -3764,10 +3766,27 @@ qboolean Draw_WindowToCanvas(canvastype canvas, int win_x, int win_y, int *canva
 	}
 
 	viewport_top_y = drawable_h - (viewport.y + viewport.height);
+	*canvas_x = bounds.x + (drawable_x - viewport.x) * bounds.width / (float)viewport.width;
+	*canvas_y = bounds.y + (drawable_y - viewport_top_y) * bounds.height / (float)viewport.height;
+	return true;
+}
+
+/*
+================
+Draw_WindowToCanvas -- woods #democontrols
+================
+*/
+qboolean Draw_WindowToCanvas(canvastype canvas, int win_x, int win_y, int *canvas_x, int *canvas_y)
+{
+	float x, y;
+
+	if (!canvas_x || !canvas_y || !Draw_WindowToCanvasExact(canvas, win_x, win_y, &x, &y))
+		return false;
+
 	// floor, not truncate: canvases such as CANVAS_MENU extend past their
 	// reference rect, so points left of or above it map to negative units
-	*canvas_x = bounds.x + (int)floorf((drawable_x - viewport.x) * bounds.width / (float)viewport.width + 0.5f);
-	*canvas_y = bounds.y + (int)floorf((drawable_y - viewport_top_y) * bounds.height / (float)viewport.height + 0.5f);
+	*canvas_x = (int)floorf(x + 0.5f);
+	*canvas_y = (int)floorf(y + 0.5f);
 	return true;
 }
 
