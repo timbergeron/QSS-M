@@ -57,7 +57,7 @@ i686-w64-mingw32-objdump   -p x86/libFLAC.dll | grep 'DLL Name'
 | libvorbis          | 1.3.7-3        | `mingw-w64-{x86_64,i686}-libvorbis`        |
 | libxmp             | 4.7.4-1        | `mingw-w64-{x86_64,i686}-libxmp`           |
 | libmikmod          | 3.3.16         | MSYS2 x64 `3.3.16-1`; upstream source for x86 |
-| libmpg123          | 1.33.7-2 (x64), 1.33.7-1 (x86) | `mingw-w64-{x86_64,i686}-mpg123` |
+| libmpg123          | 1.34.1-1 (x64), 1.33.7-1 (x86) | `mingw-w64-{x86_64,i686}-mpg123` |
 | libogg             | 1.3.6          | `mingw-w64-{x86_64,i686}-libogg-1.3.6`     |
 | libwinpthread      | 14.0.0.r770.g7e515116e-1 | `mingw-w64-{x86_64,i686}-libwinpthread` |
 | libgcc (x86 only)  | gcc 16.2.0-7   | `mingw-w64-i686-libgcc` (monitored as `gcc-libs`) |
@@ -106,10 +106,13 @@ API version) — so no version string needs manual bumping. mpg123
 The DLL imports `SHLWAPI.dll` (system) and, on x86, the shared
 `libgcc_s_dw2-1.dll`.
 
-MSYS2 rebuilt the x64 package for SDL2. Its libmpg123 DLL keeps the same PE
-exports, runtime imports, public headers, and LGPL license. The archive
-`mingw-w64-x86_64-mpg123-1.33.7-2-any.pkg.tar.zst` matches the repository
-index SHA-256 `4e7c26164dc6dba090d1c7ef98d2b1d8eac294c1c9e8b1f7d168f8990f1d3131`.
+MSYS2 no longer publishes mpg123 for mingw32, so the x86 DLL stays at 1.33.7-1.
+The x64 1.34.1 DLL keeps the same PE exports, runtime imports, and LGPL license,
+and the x86 DLL exports the same names, so the 1.34.1 headers and the existing
+import libraries serve both. The archive
+`mingw-w64-x86_64-mpg123-1.34.1-1-any.pkg.tar.zst` matches the repository
+index SHA-256 `f9f725656a2557a186255f2143979990d210425d46eba06fd8593004a13e82fe`.
+Static builds use the 1.34.1 source on both architectures.
 
 The Windows import libraries (`libFLAC.dll.a` for MinGW, `libFLAC.lib` for MSVC)
 target `libFLAC.dll` and were generated with `dlltool` from the shipped DLL.

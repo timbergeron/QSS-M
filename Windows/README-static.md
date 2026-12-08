@@ -12,7 +12,7 @@ and opusfile; libmad retains the MSYS2 decoder bounds fixes.
 
 ## Linux cross builds
 
-Install MinGW-w64, Python 3.12+, CMake, Ninja, make, pkg-config, curl, xz,
+Install MinGW-w64, Python 3.12+, CMake 3.27+, Ninja, make, pkg-config, curl, xz,
 autoconf, automake, libtool, gettext, texinfo, gperf, bison, flex, and zip.
 Use a checkout path without spaces for the GNU Autotools dependencies. Then:
 

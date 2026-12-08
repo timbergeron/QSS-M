@@ -515,7 +515,7 @@ SDL3_PREFIX="${XDG_CACHE_HOME:-$HOME/.cache}/qssm/sdl3-3.4.22"
       <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="c"># Debian / Ubuntu / Mint &mdash; one package covers both 64- and 32-bit targets</span>
 <span class="p">sudo</span> apt-get install -y build-essential git zip mingw-w64 python3 cmake ninja-build \
   pkg-config curl xz-utils autoconf automake libtool gettext texinfo gperf bison flex</pre></div>
-      <p>Use Python 3.12 or newer. On other distributions, install the equivalent build tools and the MinGW-w64 toolchain for your target architecture.</p>
+      <p>Use Python 3.12 or newer and CMake 3.27 or newer. On other distributions, install the equivalent build tools and the MinGW-w64 toolchain for your target architecture.</p>
 
       <div class="step-label"><span class="n">2</span>Build &amp; package</div>
       <div class="code"><button class="copy" type="button" aria-label="Copy to clipboard"><svg class="ic" aria-hidden="true"><use href="#ic-copy"/></svg></button><pre><span class="p">bash</span> Misc/qssm_pak/build.sh
