@@ -63,6 +63,7 @@ enum m_state_e {
 	m_version,
 	m_startup,
 	m_demooptions,
+	m_presets,
 	m_pakloading,
 	m_modelviewer,
 	m_audiobrowser,

@@ -146,6 +146,7 @@ void M_Menu_ModMenu_f (void);
 		void M_Menu_Translate_f (void);
 		void M_Menu_Startup_f (void);
 		void M_Menu_DemoOptions_f (void);
+		void M_Menu_Presets_f (void);
 		void M_Menu_PakLoading_f (void);
 		void M_Menu_ModelViewer_f (void);
 		void M_Menu_AudioBrowser_f (void);
@@ -199,6 +200,7 @@ void M_ModMenu_Draw (void);
 		void M_PlayerXray_Draw (void);
 	void M_HUD_Draw (void);
 		void M_Startup_Draw (void);
+		void M_Presets_Draw (void);
 		void M_DemoOptions_Draw (void);
 		void M_PakLoading_Draw (void);
 		void M_ModelViewer_Draw (void);
@@ -255,6 +257,7 @@ void M_ModMenu_Key (int key);
 		void M_PlayerXray_Key (int key);
 	void M_HUD_Key (int key);
 		void M_Startup_Key (int key);
+		void M_Presets_Key (int key);
 		void M_Startup_Char (int key);
 		qboolean M_Startup_TextEntry (void);
 		qboolean M_Startup_MouseInCustomField (void);
@@ -322,6 +325,7 @@ void M_ModMenu_Key (int key);
 			void M_Crosshair_Mousemove (int cx, int cy);
 		void M_Console_Mousemove (int cx, int cy);
 		void M_Startup_Mousemove (int cx, int cy);
+		void M_Presets_Mousemove (int cx, int cy);
 		void M_DemoOptions_Mousemove (int cx, int cy);
 		void M_PakLoading_Mousemove (int cx, int cy);
 		void M_ModelViewer_Mousemove(int cx, int cy);
@@ -10337,6 +10341,7 @@ enum
 	OPT_CONSOLEM,    // Moved up, before OPT_EXTRAS
 	OPT_STARTUP,
 	OPT_DEMOOPTIONS,
+	OPT_PRESETS,
 	OPT_EXTRAS,
 	OPT_MENUSEARCH,
 	OPT_SPACE,       // Spacer
@@ -10765,6 +10770,9 @@ void M_Options_Draw (void)
 		case OPT_DEMOOPTIONS:
 			text = "                 Demos   ...";
 			break;
+		case OPT_PRESETS:
+			text = "               Presets   ...";
+			break;
 		case OPT_EXTRAS:
 			text = "                  Misc   ...";
 			break;
@@ -10870,6 +10878,8 @@ static const char* M_Options_GetItemText(int index)
 		return "               Startup   ...";
 	case OPT_DEMOOPTIONS:
 		return "                 Demos   ...";
+	case OPT_PRESETS:
+		return "               Presets   ...";
 	case OPT_EXTRAS:
 		return "                  Misc   ...";
 	case OPT_MENUSEARCH:
@@ -11002,6 +11012,9 @@ void M_Options_Key (int k)
 		case OPT_DEMOOPTIONS:
 			M_Menu_DemoOptions_f();
 			break;
+		case OPT_PRESETS:
+			M_Menu_Presets_f();
+			break;
 		case OPT_EXTRAS:
 			M_Menu_Extras_f();
 			break;
@@ -11102,6 +11115,415 @@ void M_Options_Mousemove(int cx, int cy) // woods #mousemenu
 		if (item >= 0)
 			options_cursor = item;
 	}
+}
+
+/*
+==================
+Presets Menu
+
+Each preset sets every cvar in the table, so switching between them leaves
+nothing behind. Bindings, mouse, movement, volume, resolution and UI scales
+are personal or hardware specific, and stay as they are.
+==================
+*/
+
+enum presets_e
+{
+	PRESETS_DEFAULT,
+	PRESETS_COMPETITIVE,
+	PRESETS_QUAKEWORLD,
+	PRESETS_WINQUAKE,
+	PRESETS_GLQUAKE,
+	PRESETS_MODERN,
+	PRESETS_UNDO,
+	PRESETS_ITEMS
+};
+#define PRESETS_COUNT PRESETS_UNDO
+
+static const struct
+{
+	const char *name;
+	const char *value[PRESETS_COUNT];	/* in presets_e order */
+} presets_cvars[] = {
+	/* renderer */
+	{"r_softemu",					{"0", "0", "0", "1", "0", "0"}},
+	{"r_softemu_lightmap_banding",	{"-1", "-1", "-1", "-1", "-1", "-1"}},
+	{"r_scale",						{"1", "1", "1", NULL, "1", "1"}},	/* NULL: see M_Presets_Value */
+	{"vid_fxaa",					{"0", "0", "0", "0", "0", "0"}},
+	{"vid_fsaa",					{"0", "0", "0", "0", "0", "4"}},	/* after vid_fxaa, which turns it off */
+	{"gl_motion_blur",				{"0", "0", "0", "0", "0", "0"}},
+	{"gamma",						{"1", "0.78", "0.8", "1", "1", "0.9"}},
+	{"contrast",					{"1", "1", "1.2", "1", "1", "1"}},
+	{"fov",							{"90", "105", "110", "90", "90", "100"}},
+
+	/* textures and models */
+	{"gl_texturemode",				{"GL_LINEAR_MIPMAP_LINEAR", "nll", "GL_LINEAR_MIPMAP_LINEAR", "nnn", "lnl", "GL_LINEAR_MIPMAP_LINEAR"}},
+	{"gl_texture_anisotropy",		{"1", "1", "16", "1", "1", "16"}},
+	{"gl_load24bit",				{"1", "1", "2", "0", "0", "1"}},
+	{"gl_load24bit_hud",			{"1", "1", "1", "0", "0", "1"}},
+	{"gl_load24bit_skins",			{"0", "1", "1", "0", "0", "1"}},
+	{"gl_max_size",					{"0", "0", "1", "0", "0", "0"}},	/* 1 is textureless */
+	{"r_textureless_dither",		{"0", "0", "1", "0", "0", "0"}},
+	{"gl_simpleitems",				{"0", "0", "1", "0", "0", "0"}},
+	{"gl_simpleitems_size",			{"16", "16", "16", "16", "16", "16"}},
+	{"r_replacemodels",				{"", "iqm md5mesh md3", "iqm md5mesh md3", "", "", "iqm md5mesh md3"}},
+	{"r_lerpmodels",				{"1", "3", "1", "0", "0", "1"}},
+	{"r_lerpmove",					{"1", "1", "1", "0", "0", "1"}},
+	{"r_outline",					{"0", "5", "1", "0", "0", "0"}},
+	{"r_grass",						{"0", "0", "0", "0", "0", "2,20,16,2048,0.3,1"}},
+
+	/* lighting */
+	{"gl_overbright",				{"1", "1", "1", "1", "0", "1"}},
+	{"gl_overbright_models",		{"1", "1", "1", "1", "0", "1"}},
+	{"gl_fullbrights",				{"1", "1", "1", "1", "0", "1"}},
+	{"gl_loadlitfiles",				{"1", "2", "1", "0", "0", "1"}},
+	{"gl_flashblend",				{"0", "0", "0", "0", "1", "0"}},
+	{"r_dynamic",					{"1", "1", "1", "1", "1", "1"}},
+	{"r_lightmap_extra4",			{"0", "1", "1", "0", "0", "1"}},
+	{"r_model_light_desat",			{"-2", "-2", "-2", "0", "0", "0"}},
+	{"r_rocketlight",				{"0", "0.5", "0", "1", "1", "1"}},
+	{"r_explosionlight",			{"0", "0", "0", "1", "1", "1"}},
+	{"r_coloredpowerupglow",		{"1", "1", "1", "0", "0", "1"}},
+	{"r_poweruplightflicker",		{"0", "0", "0", "1", "1", "0"}},
+	{"gl_powerupshells",			{"1", "1", "1", "0", "0", "2"}},
+	{"cl_muzzleflash",				{"0", "0", "0", "1", "1", "1"}},
+	{"r_shadows",					{"0", "0.125", "0", "0", "0", "0.4"}},
+	{"r_shadows_bmodels",			{"0", "1", "0", "0", "0", "1"}},
+
+	/* particles */
+	{"r_particles",					{"1", "1", "1", "2", "1", "1"}},
+	{"r_particledesc",				{"classic", "qssm", "qssm", "classic", "classic", "qssm"}},
+	{"r_drawflame",					{"1", "0", "1", "1", "1", "1"}},
+
+	/* sky and liquids */
+	{"r_fastsky",					{"0", "2", "1", "0", "0", "0"}},
+	{"r_fastskycolor",				{"", "", "0x0a0a0a", "", "", ""}},
+	{"r_globalsky",					{"", "", "", "", "", ""}},
+	{"r_skyspeed",					{"1", "0.1", "1", "1", "1", "1"}},
+	{"r_skywind",					{"0", "0", "0", "0", "0", "1 45 30 0"}},
+	{"r_fastturb",					{"0", "0", "1", "0", "0", "0"}},
+	{"r_telestyle",					{"1", "0", "0", "0", "0", "3"}},
+	{"r_wateralpha",				{"1", "0.3", "0.5", "1", "0.7", "0.6"}},
+	{"r_slimealpha",				{"0", "0.3", "0.5", "1", "1", "0.7"}},
+	{"r_lavaalpha",					{"0", "0.3", "1", "1", "1", "1"}},
+	{"r_telealpha",					{"0", "0.6", "1", "1", "1", "1"}},
+	{"r_waterwarp",					{"1", "0", "0", "1", "0", "1"}},
+	{"gl_caustics",					{"0.5", "0.5", "0.5", "0", "0", "0.5"}},
+	{"gl_waterfog",					{"0", "0", "0", "0", "0", "2"}},
+	{"gl_waterfog_density",			{"0.5", "0.5", "0.5", "0.5", "0.5", "0.5"}},
+
+	/* screen tints */
+	{"gl_polyblend",				{"1", "2", "1", "1", "1", "1"}},
+	{"gl_cshiftpercent",			{"100", "100", "100", "100", "100", "100"}},
+	{"gl_cshiftpercent_contents",	{"100", "10", "10", "100", "100", "50"}},
+	{"gl_cshiftpercent_damage",		{"100", "0", "0", "100", "100", "100"}},
+	{"gl_cshiftpercent_bonus",		{"100", "0", "0", "100", "100", "100"}},
+	{"gl_cshiftpercent_powerup",	{"100", "0", "25", "100", "100", "100"}},
+	{"gl_cshiftpercent_dead",		{"0", "100", "0", "0", "0", "0"}},
+	{"gl_cshift_contents_auto",		{"0", "1", "0", "0", "0", "1"}},
+
+	/* view and weapon */
+	{"cl_bob",						{"0.02", "0", "0", "0.02", "0.02", "0.02"}},
+	{"cl_bobcycle",					{"0.6", "0.6", "0.6", "0.6", "0.6", "0.6"}},
+	{"cl_bobup",					{"0.5", "0.5", "0.5", "0.5", "0.5", "0.5"}},
+	{"cl_rollangle",				{"2", "0", "0", "2", "2", "2"}},
+	{"cl_gun_drift",				{"0", "0", "0", "0", "0", "0"}},
+	{"v_gunkick",					{"1", "0", "0", "1", "1", "2"}},
+	{"v_kicktime",					{"0.5", "0", "0", "0.5", "0.5", "0.5"}},
+	{"v_kickroll",					{"0.6", "0", "0", "0.6", "0.6", "0.6"}},
+	{"v_kickpitch",					{"0.6", "0", "0", "0.6", "0.6", "0.6"}},
+	{"v_viewheight",				{"0", "0", "-6", "0", "0", "0"}},
+	{"r_drawviewmodel",				{"1", "1", "1", "1", "1", "1"}},
+	{"r_viewmodel_quake",			{"0", "1", "0", "1", "1", "0"}},
+	{"cl_damagehue",				{"1", "1", "0", "0", "0", "1"}},
+
+	/* game */
+	{"cl_bobbing",					{"0", "1", "0", "0", "0", "0"}},
+	{"cl_deadbodyfilter",			{"1", "1", "1", "0", "0", "1"}},
+	{"cl_r2g",						{"0", "1", "0", "0", "0", "0"}},
+	{"cl_truelightning",			{"0", "0.1", "1", "0", "0", "0"}},
+	{"cl_beams_polygons",			{"0", "0", "0", "0", "0", "0"}},
+	{"gl_enemycolor",				{"", "0x66ff00", "0x66ff00", "", "", ""}},
+	{"gl_teamcolor",				{"", "0xff00cd", "0xc0c0c0", "", "", ""}},
+	{"w_switch",					{"0", "2", "2", "0", "0", "0"}},
+	{"b_switch",					{"0", "2", "2", "0", "0", "0"}},
+
+	/* hud and console */
+	{"viewsize",					{"110", "100", "100", "100", "100", "110"}},
+	{"scr_sbar",					{"1", "1", "2", "1", "1", "1"}},
+	{"scr_sbaralpha",				{"0.75", "0.999", "0.75", "1", "1", "0.75"}},
+	{"scr_sbaralphaqwammo",			{"1", "0", "0", "1", "1", "1"}},
+	{"scr_sbarfacecolor",			{"1", "1", "1", "0", "0", "1"}},
+	{"crosshair",					{"0", "6", "6", "0", "0", "6"}},
+	{"scr_crosshaircolor",			{"0xffffff", "0x3a9019", "0x00ff00", "0xffffff", "0xffffff", "0xffffff"}},
+	{"scr_crosshairoutline",		{"1", "1", "1", "0", "0", "1"}},
+	{"scr_showfps",					{"0", "1", "0", "0", "0", "0"}},
+	{"scr_showspeed",				{"0", "0", "0", "0", "0", "0"}},
+	{"scr_showscores",				{"0", "1", "1", "0", "0", "0"}},
+	{"scr_movekeys",				{"0", "0", "0", "0", "0", "0"}},
+	{"scr_clock",					{"0", "7", "0", "0", "0", "0"}},
+	{"scr_ping",					{"1", "0", "1", "0", "0", "1"}},
+	{"scr_menubgstyle",				{"-1", "-1", "-1", "-1", "-1", "-1"}},
+	{"scr_conalpha",				{"0.5", "1", "0.8", "1", "1", "0.5"}},
+	{"scr_consize",					{"0.5", "0.7", "0.45", "0.5", "0.5", "0.5"}},
+	{"scr_conspeed",				{"500", "2000000", "9999", "300", "300", "500"}},
+
+	/* sound */
+	{"ambient_level",				{"0.3", "0", "0", "0.3", "0.3", "0.3"}},
+	{"cl_ambient",					{"1", "0", "0", "1", "1", "1"}},
+	{"snd_waterfx",					{"1", "0.4", "0", "0", "0", "1"}},
+};
+
+static int presets_cursor;
+static int presets_applied = -1;	/* chosen since startup or the last undo */
+static char *presets_undo[Q_COUNTOF(presets_cvars)];	/* the player's own settings */
+static qboolean presets_undo_valid;
+
+static const char *M_Presets_Value(int row, int preset)
+{
+	const char *value = presets_cvars[row].value[preset];
+
+	/* WinQuake's chunky pixels: as close to 240 lines as r_scale gets */
+	return value ? value : va("%d", CLAMP(1, (glheight + 120) / 240, 4));
+}
+
+/* "0.5", ".5" and "0.50" are the same setting */
+static qboolean M_Presets_SameValue(const char *a, const char *b)
+{
+	char *enda, *endb;
+	double x, y;
+
+	if (!strcmp(a, b))
+		return true;
+	x = strtod(a, &enda);
+	y = strtod(b, &endb);
+	return enda != a && endb != b && !*enda && !*endb && x == y;
+}
+
+static qboolean M_Presets_IsActive(int preset)
+{
+	size_t i;
+
+	for (i = 0; i < Q_COUNTOF(presets_cvars); i++)
+	{
+		cvar_t *var = Cvar_FindVar(presets_cvars[i].name);
+
+		/* a map can hold a cvar, and these two depend on the window and the GPU */
+		if (!var || (var->flags & CVAR_LOCKED) || !strcmp(var->name, "r_scale") ||
+			!strcmp(var->name, "gl_texture_anisotropy"))
+			continue;
+		if (!M_Presets_SameValue(var->string, M_Presets_Value((int)i, preset)))
+			return false;
+	}
+	return true;
+}
+
+static int M_Presets_Active(void)
+{
+	int i;
+
+	for (i = 0; i < PRESETS_COUNT; i++)
+		if (M_Presets_IsActive(i))
+			return i;
+	return -1;
+}
+
+static void M_Presets_SetCvar(const char *name, const char *value)
+{
+	cvar_t *var = Cvar_FindVar(name);
+
+	if (!var || (var->flags & CVAR_LOCKED))
+		return;
+	/* gl_max_size isn't normally saved, but textureless has to outlast a restart */
+	if (!(var->flags & CVAR_ARCHIVE) && strcmp(var->string, value))
+		var->flags |= CVAR_ARCHIVE | CVAR_SETA;
+	Cvar_SetQuick(var, value);
+}
+
+static void M_Presets_SaveUndo(void)
+{
+	size_t i;
+
+	for (i = 0; i < Q_COUNTOF(presets_cvars); i++)
+	{
+		cvar_t *var = Cvar_FindVar(presets_cvars[i].name);
+		const char *value;
+		unsigned int flags;
+
+		if (presets_undo[i])
+			Z_Free(presets_undo[i]);
+		presets_undo[i] = NULL;
+		if (!var)
+			continue;
+		if (!Cvar_MapLock_GetSavedState(var, &value, &flags))
+			value = var->string;
+		presets_undo[i] = Z_Strdup(value);
+	}
+	presets_undo_valid = true;
+}
+
+static qboolean M_Presets_ItemEnabled(int index)
+{
+	return index != PRESETS_UNDO || presets_undo_valid;
+}
+
+static void M_Presets_Activate(int index)
+{
+	size_t i;
+
+	if (!M_Presets_ItemEnabled(index))
+		return;
+	if (index == PRESETS_UNDO)
+	{
+		for (i = 0; i < Q_COUNTOF(presets_cvars); i++)
+			if (presets_undo[i])
+				M_Presets_SetCvar(presets_cvars[i].name, presets_undo[i]);
+		presets_undo_valid = false;
+		presets_applied = -1;
+		presets_cursor = 0;
+		return;
+	}
+
+	/* trying one preset after another still undoes to the player's own settings */
+	if (presets_applied < 0 || !M_Presets_IsActive(presets_applied))
+		M_Presets_SaveUndo();
+	presets_applied = index;
+	for (i = 0; i < Q_COUNTOF(presets_cvars); i++)
+		M_Presets_SetCvar(presets_cvars[i].name, M_Presets_Value((int)i, index));
+}
+
+static const char *M_Presets_GetItemText(int index)
+{
+	switch (index)
+	{
+	case PRESETS_DEFAULT:		return "           Default";
+	case PRESETS_COMPETITIVE:	return "       Competitive";
+	case PRESETS_QUAKEWORLD:	return "        QuakeWorld";
+	case PRESETS_WINQUAKE:		return "          WinQuake";
+	case PRESETS_GLQUAKE:		return "           GLQuake";
+	case PRESETS_MODERN:		return "            Modern";
+	case PRESETS_UNDO:			return "       Undo Preset";
+	default:					return "";
+	}
+}
+
+static const char *M_Presets_Description(int index)
+{
+	switch (index)
+	{
+	case PRESETS_DEFAULT:		return "The standard QSS-M look and feel. Keeps your controls, unlike Reset Config";
+	case PRESETS_COMPETITIVE:	return "Clear view for NetQuake matches. Bright enemies, model outlines, and no bob, kick or flashes";
+	case PRESETS_WINQUAKE:		return "The 1996 software renderer. Chunky pixels, 256 colors, and no smoothing or added effects";
+	case PRESETS_QUAKEWORLD:	return "Inspired by nQuake. Flat textures, item icons, QuakeWorld HUD, and a wide view";
+	case PRESETS_GLQUAKE:		return "The 1997 3D card version. Smooth textures, round particles, and glowing lights";
+	case PRESETS_MODERN:		return "Everything turned up. Custom textures and models, shadows, grass, and refracting teleporters";
+	case PRESETS_UNDO:			return "Brings back the settings you had before choosing a preset. Available until you quit";
+	default:					return NULL;
+	}
+}
+
+static int M_Presets_ItemY(int index)
+{
+	return 48 + index * 8 + (index == PRESETS_UNDO ? 8 : 0);
+}
+
+static int M_Presets_ItemAtY(int cy)
+{
+	int i;
+
+	for (i = 0; i < PRESETS_ITEMS; i++)
+		if (cy >= M_Presets_ItemY(i) && cy < M_Presets_ItemY(i) + 8)
+			return M_Presets_ItemEnabled(i) ? i : -1;
+	return -1;
+}
+
+static void M_Presets_MoveCursor(int dir)
+{
+	S_LocalSound("misc/menu1.wav");
+	do
+		presets_cursor = (presets_cursor + dir + PRESETS_ITEMS) % PRESETS_ITEMS;
+	while (!M_Presets_ItemEnabled(presets_cursor));
+}
+
+void M_Menu_Presets_f(void)
+{
+	key_dest = key_menu;
+	m_state = m_presets;
+	m_entersound = true;
+	presets_cursor = q_max(0, M_Presets_Active());
+
+	IN_UpdateGrabs();
+}
+
+void M_Presets_Draw(void)
+{
+	const char *title = "Presets";
+	qpic_t *p = Draw_CachePic("gfx/p_option.lmp");
+	int i, active = M_Presets_Active();
+
+	M_DrawPic((320 - p->width) / 2, 4, p);
+	M_PrintWhite((320 - 8 * (int)strlen(title)) / 2, 32, title);
+
+	for (i = 0; i < PRESETS_ITEMS; i++)
+	{
+		int y = M_Presets_ItemY(i);
+
+		if (M_Presets_ItemEnabled(i))
+			M_Print(0, y, M_Presets_GetItemText(i));
+		else
+			M_PrintRGBA(0, y, M_Presets_GetItemText(i), CL_PLColours_Parse("0xffffff"), 0.375f, true);
+		if (i == active)
+			M_PrintWhite(MENU_VALUE_X, y, "active");
+	}
+	M_DrawCharacter(168, M_Presets_ItemY(presets_cursor), 12 + ((int)(realtime * 4) & 1));
+}
+
+void M_Presets_Key(int k)
+{
+	int item;
+
+	switch (k)
+	{
+	case K_ESCAPE:
+	case K_BBUTTON:
+	case K_MOUSE4:
+	case K_MOUSE2:
+		M_Menu_Options_f();
+		options_cursor = OPT_PRESETS;
+		break;
+
+	case K_MOUSE1:
+		item = M_Presets_ItemAtY(m_mousey);
+		if (item < 0)
+			break;
+		presets_cursor = item;
+		/* fall through */
+	case K_ENTER:
+	case K_KP_ENTER:
+	case K_ABUTTON:
+		m_entersound = true;
+		M_Presets_Activate(presets_cursor);
+		break;
+
+	case K_UPARROW:
+	case K_MWHEELUP:
+		M_Presets_MoveCursor(-1);
+		break;
+
+	case K_DOWNARROW:
+	case K_MWHEELDOWN:
+		M_Presets_MoveCursor(1);
+		break;
+	}
+}
+
+void M_Presets_Mousemove(int cx, int cy)
+{
+	int item = M_Presets_ItemAtY(cy);
+
+	(void)cx;
+	if (item >= 0)
+		presets_cursor = item;
 }
 
 /*
@@ -24180,6 +24602,7 @@ static void M_LeaveMenuState (enum m_state_e from)
 	case m_version:
 	case m_startup:
 	case m_demooptions:
+	case m_presets:
 	case m_mods:
 	case m_downloadmods:
 	case m_help:
@@ -24259,7 +24682,7 @@ typedef struct
 static const char * const menusearch_options_labels[] = {
 	"Key/Button Setup", "Mouse", "Controller", "Weapon Wheel",
 	"Display", "Graphics", "Sound", "Game", "HUD", "Console", "Startup",
-	"Demos", "Misc", "Search", "", "Menu Scale", "Goto Console", "Reset Config"
+	"Demos", "Presets", "Misc", "Search", "", "Menu Scale", "Goto Console", "Reset Config"
 };
 static const char * const menusearch_video_labels[] = {
 	"Display Mode", "Video Mode", "Color Depth", "Refresh Rate",
@@ -24392,7 +24815,11 @@ static const char * const menusearch_demooptions_labels[] = {
 	"Demo Eyes", "Demo Format", "Auto-record", "Demo Reel", "Demo Eyecam",
 	"Demo Bar Timeout", "Demo Min Frames", "Hide Short Demos"
 };
+static const char * const menusearch_presets_labels[] = {
+	"Default", "Competitive", "QuakeWorld", "WinQuake", "GLQuake", "Modern", "Undo Preset"
+};
 
+COMPILE_TIME_ASSERT(menusearch_presets_count, Q_COUNTOF(menusearch_presets_labels) == PRESETS_ITEMS);
 COMPILE_TIME_ASSERT(menusearch_options_count, Q_COUNTOF(menusearch_options_labels) == OPTIONS_ITEMS);
 COMPILE_TIME_ASSERT(menusearch_video_count, Q_COUNTOF(menusearch_video_labels) == VID_MENU_SEARCH_ITEMS);
 COMPILE_TIME_ASSERT(menusearch_graphics_count, Q_COUNTOF(menusearch_graphics_labels) == GRAPHICS_ITEMS);
@@ -24583,6 +25010,7 @@ static const char *MenuSearch_OptionsKeywords(int index)
 	case OPT_CONSOLEM: return "terminal developer command commands log history";
 	case OPT_STARTUP: return "startup launch boot pak command fade attract";
 	case OPT_DEMOOPTIONS: return "replay demos recordings playback spectator demo eyes";
+	case OPT_PRESETS: return "preset profile default competitive quakeworld nquake winquake glquake modern software classic textureless";
 	case OPT_EXTRAS: return "misc miscellaneous advanced extras tools utilities saving downloads";
 	case OPT_MENUSCALE: return "interface ui size scaling zoom dpi";
 	case OPT_CONSOLE: return "terminal developer command toggle";
@@ -25185,6 +25613,28 @@ static qboolean M_MenuSearch_OpenPlayerXrayItem(int index)
 	return true;
 }
 
+static const char *MenuSearch_PresetsKeywords(int index)
+{
+	switch (index)
+	{
+	case PRESETS_DEFAULT: return "preset profile stock standard reset restore qssm";
+	case PRESETS_GLQUAKE: return "preset profile 3dfx voodoo opengl retro classic 1997 flashblend";
+	case PRESETS_MODERN: return "preset profile enhanced high quality ultra eye candy graphics";
+	case PRESETS_COMPETITIVE: return "preset profile netquake match pro visibility";
+	case PRESETS_WINQUAKE: return "preset profile software classic original retro softemu dos 1996";
+	case PRESETS_QUAKEWORLD: return "preset profile qw nquake ezquake textureless simple items";
+	case PRESETS_UNDO: return "preset restore previous settings revert";
+	default: return NULL;
+	}
+}
+
+static qboolean M_MenuSearch_OpenPresetsItem(int index)
+{
+	M_Menu_Presets_f();
+	presets_cursor = index;
+	return true;
+}
+
 enum
 {
 	MENUSEARCH_PROVIDER_OPTIONS,
@@ -25213,6 +25663,7 @@ enum
 	MENUSEARCH_PROVIDER_SAVING,
 	MENUSEARCH_PROVIDER_STARTUP,
 	MENUSEARCH_PROVIDER_DEMOOPTIONS,
+	MENUSEARCH_PROVIDER_PRESETS,
 	MENUSEARCH_PROVIDER_GAMEOPTIONS,
 	MENUSEARCH_PROVIDER_DOWNLOADMAPS,
 	MENUSEARCH_PROVIDER_DOWNLOADMODS,
@@ -25247,6 +25698,7 @@ static const menusearch_provider_t menusearch_providers[MENUSEARCH_PROVIDER_COUN
 	[MENUSEARCH_PROVIDER_SAVING] = {"saving", "Options > Misc > Saving", menusearch_saving_labels, Q_COUNTOF(menusearch_saving_labels), M_Saving_GetItemText, M_Saving_GetItemCvar, NULL, MenuSearch_SavingKeywords, M_Saving_GetValueText, NULL, M_MenuSearch_OpenSavingItem},
 	[MENUSEARCH_PROVIDER_STARTUP] = {"startup", "Options > Startup", menusearch_startup_labels, Q_COUNTOF(menusearch_startup_labels), M_Startup_GetItemText, M_Startup_GetItemCvar, NULL, MenuSearch_StartupKeywords, NULL, MenuSearch_StartupAvailable, M_MenuSearch_OpenStartupItem},
 	[MENUSEARCH_PROVIDER_DEMOOPTIONS] = {"demooptions", "Options > Demo Options", menusearch_demooptions_labels, Q_COUNTOF(menusearch_demooptions_labels), M_DemoOptions_GetItemText, M_DemoOptions_GetItemCvar, NULL, MenuSearch_DemoOptionsKeywords, M_DemoOptions_GetValueText, NULL, M_MenuSearch_OpenDemoOptionsItem},
+	[MENUSEARCH_PROVIDER_PRESETS] = {"presets", "Options > Presets", menusearch_presets_labels, PRESETS_ITEMS, M_Presets_GetItemText, NULL, NULL, MenuSearch_PresetsKeywords, NULL, M_Presets_ItemEnabled, M_MenuSearch_OpenPresetsItem},
 	[MENUSEARCH_PROVIDER_GAMEOPTIONS] = {"gameoptions", "Multiplayer > New Game > Game Options", menusearch_gameoptions_labels, Q_COUNTOF(menusearch_gameoptions_labels), MenuSearch_GameOptionsText, NULL, NULL, MenuSearch_GameOptionsKeywords, NULL, MenuSearch_NetworkAvailable, M_MenuSearch_OpenGameOptionsItem},
 	[MENUSEARCH_PROVIDER_DOWNLOADMAPS] = {"downloadmaps", "Single Player > Levels", menusearch_downloadmaps_labels, Q_COUNTOF(menusearch_downloadmaps_labels), MenuSearch_DownloadMapsText, NULL, NULL, MenuSearch_DownloadMapsKeywords, NULL, MenuSearch_DownloadMapsAvailable, M_MenuSearch_OpenDownloadMapsItem},
 	[MENUSEARCH_PROVIDER_DOWNLOADMODS] = {"downloadmods", "Mods", menusearch_downloadmods_labels, Q_COUNTOF(menusearch_downloadmods_labels), MenuSearch_DownloadModsText, NULL, NULL, MenuSearch_DownloadModsKeywords, NULL, NULL, M_MenuSearch_OpenDownloadModsItem},
@@ -47644,6 +48096,7 @@ static struct
 	{"menu_colorpicker", M_Menu_ColorPicker_f},
 	{"menu_startup", M_Menu_Startup_f},
 	{"menu_demooptions", M_Menu_DemoOptions_f},
+	{"menu_presets", M_Menu_Presets_f},
 	{"menu_pakloading", M_Menu_PakLoading_f},
 	{"menu_modelviewer", M_Menu_ModelViewer_f},
 	{"menu_audiobrowser", M_Menu_AudioBrowser_f},
@@ -49709,6 +50162,10 @@ void M_Draw (void)
 		M_Voip_Draw ();
 		break;
 
+	case m_presets:
+		M_Presets_Draw ();
+		break;
+
 	case m_game:
 		M_Game_Draw();
 		break;
@@ -50153,6 +50610,10 @@ void M_Keydown (int key, qboolean repeat)
 		M_Voip_Key (key);
 		break;
 
+	case m_presets:
+		M_Presets_Key (key);
+		break;
+
 	case m_game:
 		M_Game_Key(key);
 		break;
@@ -50352,6 +50813,10 @@ void M_Mousemove(int x, int y) // woods #mousemenu
 
 	case m_voip:
 		M_Voip_Mousemove(x, y);
+		return;
+
+	case m_presets:
+		M_Presets_Mousemove(x, y);
 		return;
 
 	case m_game:
@@ -52953,6 +53418,10 @@ static const char *M_Tooltip_Override(const menusearch_provider_t *p, int index)
 		if (index == MOUSE_PITCHMODE)
 			return "Look straight up and down, or use original Quake's tighter limits";
 		break;
+	case MENUSEARCH_PROVIDER_OPTIONS:
+		if (index == OPT_PRESETS)
+			return "Changes the look and feel of the game in one step";
+		break;
 	case MENUSEARCH_PROVIDER_GAME:
 		if (index == GAME_TEXTURELESS)
 			return "Replaces wall and floor textures with flat colors";
@@ -52994,6 +53463,7 @@ static const char *MenuSearch_Description(const menusearch_provider_t *provider,
 	case MENUSEARCH_PROVIDER_PLAYERXRAY:	return menu_tooltip_playerxray[index];
 	case MENUSEARCH_PROVIDER_SETUP:			return menu_tooltip_setup[index];
 	case MENUSEARCH_PROVIDER_GAMEOPTIONS:	return menu_tooltip_gameoptions[index];
+	case MENUSEARCH_PROVIDER_PRESETS:		return M_Presets_Description(index);
 	case MENUSEARCH_PROVIDER_KEYS:			return Desc_Short(quakebindnames[index].cmd);
 	case MENUSEARCH_PROVIDER_DOWNLOADMAPS:	return Desc_Short("menu_downloadmaps");
 	case MENUSEARCH_PROVIDER_DOWNLOADMODS:	return Desc_Short("menu_downloadmods");
@@ -53105,6 +53575,9 @@ static const char *M_Tooltip_Caption(int *index, int *bottom)
 	case m_skywind:
 		*index = skywind_cursor;
 		return (*index >= 0 && *index < SKYWIND_ITEMS) ? menu_tooltip_skywind[*index] : NULL;
+	case m_presets:
+		*index = presets_cursor;
+		return M_Presets_Description(*index);
 	case m_playerxray:
 		*index = playerxray_cursor;
 		return (*index >= 0 && *index < PLAYERXRAY_ITEMS) ? menu_tooltip_playerxray[*index] : NULL;

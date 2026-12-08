@@ -97,6 +97,7 @@ MENUS_LOCAL = [
     "menu_mouse", "menu_controller", "menu_controller_test", "menu_weaponwheel",
     "menu_sound", "menu_voip", "menu_game", "menu_hud", "menu_crosshair",
     "menu_console", "menu_colorpicker", "menu_startup", "menu_demooptions",
+    "menu_presets",
     "menu_pakloading", "menu_modelviewer", "menu_audiobrowser", "menu_saving",
     "menu_misc", "menu_shortcuts", "menu_version", "menu_config", "menu_video",
     "menu_graphics", "menu_credits",
