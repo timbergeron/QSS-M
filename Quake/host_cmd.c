@@ -12449,8 +12449,6 @@ qboolean CompleteGive (const char* partial, void* unused) // woods #give+
 		static const char* items[] = {
 			/* ammo ---------------------------------------------------- */
 			"shells", "nails", "rockets", "cells",
-			/* rogue ammo ---------------------------------------------- */
-			"lavanails", "multirockets", "plasmacells",
 			/* health -------------------------------------------------- */
 			"health",
 			/* armour (colour added in stage 2) ------------------------ */
@@ -12466,19 +12464,30 @@ qboolean CompleteGive (const char* partial, void* unused) // woods #give+
 			/* individual weapons ------------------------------------- */
 			"axe", "shotgun", "sg", "supershotgun", "ssg", "nailgun", "ng", "supernailgun", "sng",
 			"grenadelauncher", "gl", "rocketlauncher", "rl", "lightninggun", "lg",
-			/* hipnotic weapons --------------------------------------- */
-			"proximitygun", "lasercannon", "mjolnir",
-			/* rogue weapons ------------------------------------------ */
-			"lavanailgun", "lavagun", "multigrenade", "multigren", "multirocket", "multirock", "plasmagun", "plasma",
 			/* legacy shorthands -------------------------------------- */
-			"s", "n", "r", "c", "h", "l", "m", "p",
-			/* legacy digits 0‑9 (weapon numbers & Hipnotic specials) --*/
-			"0","1","2","3","4","5","6","7","8","9","6a"
+			"s", "n", "r", "c", "h",
+			/* legacy weapon numbers ----------------------------------- */
+			"1", "2", "3", "4", "5", "6", "7", "8", "9"
+		};
+		/* give ignores these outside their mission pack */
+		static const char* hipnotic_items[] = {
+			"proximitygun", "lasercannon", "mjolnir", "0", "6a"
+		};
+		static const char* rogue_items[] = {
+			"lavanails", "multirockets", "plasmacells",
+			"lavanailgun", "lavagun", "multigrenade", "multigren", "multirocket", "multirock", "plasmagun", "plasma",
+			"l", "m", "p"
 		};
 
 		for (size_t i = 0; i < Q_COUNTOF(items); ++i)
 			if (!q_strncasecmp(partial, items[i], strlen(partial)))
 				Con_AddToTabList(items[i], partial, NULL, NULL);
+		for (size_t i = 0; hipnotic && i < Q_COUNTOF(hipnotic_items); ++i)
+			if (!q_strncasecmp(partial, hipnotic_items[i], strlen(partial)))
+				Con_AddToTabList(hipnotic_items[i], partial, NULL, NULL);
+		for (size_t i = 0; rogue && i < Q_COUNTOF(rogue_items); ++i)
+			if (!q_strncasecmp(partial, rogue_items[i], strlen(partial)))
+				Con_AddToTabList(rogue_items[i], partial, NULL, NULL);
 
 		return true;       /* handled */
 	}

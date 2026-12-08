@@ -2791,6 +2791,21 @@ void Draw_SubPic (float x, float y, float w, float h, qpic_t *pic, float s1, flo
 	glEnd ();
 }
 
+/*
+================
+Draw_SubPicAlpha
+================
+*/
+void Draw_SubPicAlpha (float x, float y, float w, float h, qpic_t *pic, float s1, float t1, float s2, float t2, float alpha)
+{
+	glEnable (GL_BLEND);
+	glDisable (GL_ALPHA_TEST);
+	glTexEnvf (GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	glColor4f (1, 1, 1, alpha * gl_menu_alpha);
+	Draw_SubPic (x, y, w, h, pic, s1, t1, s2, t2);
+	Draw_RestoreStringState ();
+}
+
 //Spike -- this is for CSQC to do fancy drawing.
 void Draw_PicPolygon(qpic_t *pic, unsigned int numverts, polygonvert_t *verts)
 {

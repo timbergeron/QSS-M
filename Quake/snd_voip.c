@@ -1870,6 +1870,36 @@ void S_Voip_EncodeStop(void)
 	s_voip.enccodec = VOIP_INVALID;
 	s_voip.voiplevel = -1;
 }
+static qboolean voip_microphone_checked;
+
+qboolean S_Voip_HasMicrophone(void)
+{
+	static qboolean found;
+
+	if (!voip_microphone_checked)
+	{
+		voip_microphone_checked = true;
+		found = false;
+		/* the subsystem is refcounted, and not already up with -nosound */
+		if (SDL_InitSubSystem(SDL_INIT_AUDIO))
+		{
+			int count = 0;
+			SDL_free(SDL_GetAudioRecordingDevices(&count));
+			found = count > 0;
+			SDL_QuitSubSystem(SDL_INIT_AUDIO);
+		}
+	}
+	return found;
+}
+
+void S_Voip_MicrophonesChanged(void)
+{
+	voip_microphone_checked = false;
+	/* a failed capture is otherwise never retried */
+	if (s_voip.cdriver && !s_voip.cdriverctx)
+		S_Voip_EncodeStop();
+}
+
 void S_Voip_Transmit(unsigned char clc, sizebuf_t *buf)
 {
 	unsigned char outbuf[8192];
@@ -2394,12 +2424,18 @@ qboolean S_Voip_Speaking(unsigned int plno)
 static void S_Voip_Codec_Completion_f (cvar_t *cvar, const char *partial)
 {
 	(void) cvar;
-	Con_AddToTabList ("2", partial, "opus (default)", NULL);
-	Con_AddToTabList ("0", partial, "speex, legacy", NULL);
+	if (S_Opus_Init (true))
+		Con_AddToTabList ("2", partial, "opus (default)", NULL);
 	Con_AddToTabList ("1", partial, "raw 16-bit pcm", NULL);
-	Con_AddToTabList ("3", partial, "speex narrowband", NULL);
-	Con_AddToTabList ("4", partial, "speex wideband", NULL);
-	Con_AddToTabList ("5", partial, "speex ultrawideband", NULL);
+#ifdef USE_SPEEX_CODEC
+	if (S_Speex_Init ())
+	{
+		Con_AddToTabList ("0", partial, "speex, legacy", NULL);
+		Con_AddToTabList ("3", partial, "speex narrowband", NULL);
+		Con_AddToTabList ("4", partial, "speex wideband", NULL);
+		Con_AddToTabList ("5", partial, "speex ultrawideband", NULL);
+	}
+#endif
 	Con_AddToTabList ("6", partial, "g.711 a-law", NULL);
 	Con_AddToTabList ("7", partial, "g.711 u-law", NULL);
 }

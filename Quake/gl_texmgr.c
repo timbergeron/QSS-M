@@ -1674,13 +1674,17 @@ TexMgr_Anisotropy_Completion_f -- woods #iwtabcomplete
 */
 static void TexMgr_Anisotropy_Completion_f(cvar_t* cvar, const char* partial)
 {
-	Con_AddToTabList("1", partial, "no filtering - bilinear", NULL);
-	Con_AddToTabList("2", partial, "2x - basic clarity", NULL);
-	Con_AddToTabList("4", partial, "4x - moderate clarity", NULL);
-	Con_AddToTabList("8", partial, "8x - good balance", NULL);
-	Con_AddToTabList("16", partial, "16x - highest quality", NULL);
+	(void)cvar;
 
-	return;
+	Con_AddToTabList("1", partial, "no filtering - bilinear", NULL);
+	if (gl_max_anisotropy >= 2)
+		Con_AddToTabList("2", partial, "2x - basic clarity", NULL);
+	if (gl_max_anisotropy >= 4)
+		Con_AddToTabList("4", partial, "4x - moderate clarity", NULL);
+	if (gl_max_anisotropy >= 8)
+		Con_AddToTabList("8", partial, "8x - good balance", NULL);
+	if (gl_max_anisotropy >= 16)
+		Con_AddToTabList("16", partial, "16x - highest quality", NULL);
 }
 
 /*

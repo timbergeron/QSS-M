@@ -4489,7 +4489,8 @@ static qboolean CompleteUnbindKeys (const char* partial, void* unused) // woods 
 {
 	for (int i = 0; i < MAX_KEYS; i++)
 	{
-		ProcessKeyBinding (i, partial);
+		if (keybindings[0][i] && keybindings[0][i][0])
+			ProcessKeyBinding (i, partial);
 	}
 	return true;
 }
@@ -6179,9 +6180,9 @@ static qboolean CompleteSave(const char* partial, void* unused)
 	if (Cmd_Argc() != 2)
 		return false;
 
-	// Only provide completion if we're connected to a map in single player/coop
-	if (cls.state != ca_connected || cl.gametype == GAME_DEATHMATCH)
-		return false;
+	// Suggest nothing where the save command would refuse
+	if (!sv.active || sv.nomonsters || cl.intermission || svs.maxclients != 1)
+		return true;
 
 	Con_AddToTabList(GetTimeStampedName(), partial, NULL, NULL);
 	return true;

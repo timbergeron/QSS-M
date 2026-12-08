@@ -844,6 +844,7 @@ GLuint GLSLGamma_SceneFBO (void);
 GLuint FXAA_SceneFramebuffer (void);
 void GLSLGamma_MSAAChanged (void);
 int GLSLGamma_MSAASamples (void);
+int GLSLGamma_MaxMSAA (void);
 int GLSLGamma_NextMSAA (int dir);
 void GL_CopySceneToTexture (int x, int y, int width, int height);
 void GL_ReadScenePixels (int x, int y, int width, int height, GLenum format, GLenum type, void *pixels);

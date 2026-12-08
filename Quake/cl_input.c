@@ -1832,6 +1832,7 @@ static void Wheel_OrderCompletion (cvar_t *var, const char *partial)
 	int i;
 
 	(void)var;
+	Wheel_EnsureDefinition ();
 	memset (used, 0, sizeof(used));
 
 	data = Cmd_Argv (1);
@@ -1850,6 +1851,8 @@ static void Wheel_OrderCompletion (cvar_t *var, const char *partial)
 	for (i = 0; i < wheel_weapon_count; i++)
 	{
 		if (used[i] && q_strcasecmp (partial, wheel_weapons[i].id))
+			continue;
+		if (!Wheel_WeaponAvailable (&wheel_weapons[i]))
 			continue;
 		Con_AddToTabList (wheel_weapons[i].id, partial, wheel_weapons[i].name, NULL);
 	}

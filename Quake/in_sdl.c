@@ -7286,7 +7286,9 @@ static void IN_SendKeyEvents_Internal (qboolean full)
 		case SDL_EVENT_AUDIO_DEVICE_REMOVED:
 		case SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED:
 			// The default-output stream migrates by itself; only refresh its layout and name.
-			if (!event.adevice.recording)
+			if (event.adevice.recording)
+				S_Voip_MicrophonesChanged ();
+			else
 				SNDDMA_DeviceChanged ();
 			break;
 

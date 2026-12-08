@@ -17,6 +17,8 @@ void S_Voip_MapChange(void);								//call from end of CL_ParseServerinfo (tells
 void S_Voip_Parse(void);									//call from CL_ParseServerMessage+svcfte_voicechat. processes voip data from the server
 int S_Voip_Loudness(qboolean ignorevad);					//for sbar stuff, if you want to draw some mic-level bar (returns 0-100, or -1 for not transmitting)
 qboolean S_Voip_Speaking(unsigned int plno);				//for sbar stuff, if you want to query which other players are speaking (add a scoreboard back-colour or something).
+qboolean S_Voip_HasMicrophone(void);						//for menus, whether there is any recording device
+void S_Voip_MicrophonesChanged(void);						//call when recording devices come or go
 void S_Voip_Init(void);										//call from S_Init, registers client cvars+commands
 
 //server functions

@@ -5615,11 +5615,19 @@ static qboolean M_SinglePlayer_ActivateItem (int item)
 }
 
 
+/* Moves off a row that cannot be used right now. New Game always can. */
+static void M_SinglePlayer_CheckCursor (int dir)
+{
+	if (m_singleplayer_cursor < 0 || m_singleplayer_cursor >= SINGLEPLAYER_ITEMS)
+		m_singleplayer_cursor = 0;
+	while (!M_MenuItem_Available(&m_singleplayer_items[m_singleplayer_cursor]))
+		m_singleplayer_cursor = (m_singleplayer_cursor + dir + SINGLEPLAYER_ITEMS) % SINGLEPLAYER_ITEMS;
+}
+
 void M_Menu_SinglePlayer_f (void)
 {
-	if (m_singleplayer_cursor >= SINGLEPLAYER_ITEMS)
-		m_singleplayer_cursor = 0;
-	
+	M_SinglePlayer_CheckCursor (-1);
+
 	key_dest = key_menu;
 	m_state = m_singleplayer;
 	m_entersound = true;
@@ -5653,13 +5661,33 @@ void M_SinglePlayer_Draw (void)
 	M_DrawTransPic (16, 4, Draw_CachePic ("gfx/qplaque.lmp") );
 	p = Draw_CachePic ("gfx/ttl_sgl.lmp");
 	M_DrawPic ( (320-p->width)/2, 4, p);
-	M_DrawTransPic (72, 32, Draw_CachePic ("gfx/sp_menu.lmp") );
+	p = Draw_CachePic ("gfx/sp_menu.lmp");
+	if (M_Save_IsAvailable() || p->height < (SP_SAVEGAME + 1) * 20)
+		M_DrawTransPic (72, 32, p);
+	else
+	{
+		const int top = SP_SAVEGAME * 20, bottom = top + 20;
+
+		M_DrawSubpic (72, 32, p, 0, 0, p->width, top);
+		Draw_SubPicAlpha (72, 32 + top, p->width, 20, p,
+			0, top / (float)p->height, 1, 20 / (float)p->height, 0.375f);
+		if ((int)p->height > bottom)
+			M_DrawSubpic (72, 32 + bottom, p, 0, bottom, p->width, p->height - bottom);
+	}
 	if (m_singleplayer_showlevels)
 		M_DrawTransPic(72, 92, Draw_CachePic("gfx/sp_maps.lmp"));
 
 	f = (int)(realtime * 10)%6;
 
+	M_SinglePlayer_CheckCursor (-1); /* the game can end while the menu is open */
 	M_DrawTransPic (54, 32 + m_singleplayer_cursor * 20,Draw_CachePic( va("gfx/menudot%i.lmp", f+1 ) ) );
+}
+
+static int M_SinglePlayer_RowAtY (int y)
+{
+	int row;
+	M_UpdateCursor(y, 32, 20, SINGLEPLAYER_ITEMS, &row);
+	return row;
 }
 
 static double sp_lastkey_time;  // For single player menu
@@ -5728,6 +5756,8 @@ void M_SinglePlayer_Key (int key)
 	case 's':
 	case 'S':
 		sp_key_was_l = false;
+		if (!M_Save_IsAvailable())
+			break;
 		m_singleplayer_cursor = 2;  // Save Game
 		S_LocalSound("misc/menu1.wav");
 		break;
@@ -5737,6 +5767,7 @@ void M_SinglePlayer_Key (int key)
 		S_LocalSound ("misc/menu1.wav");
 		if (++m_singleplayer_cursor >= SINGLEPLAYER_ITEMS)
 			m_singleplayer_cursor = 0;
+		M_SinglePlayer_CheckCursor (1);
 		break;
 
 	case K_UPARROW:
@@ -5744,6 +5775,7 @@ void M_SinglePlayer_Key (int key)
 		S_LocalSound ("misc/menu1.wav");
 		if (--m_singleplayer_cursor < 0)
 			m_singleplayer_cursor = SINGLEPLAYER_ITEMS - 1;
+		M_SinglePlayer_CheckCursor (-1);
 		break;
 
 	case K_ENTER:
@@ -5751,6 +5783,9 @@ void M_SinglePlayer_Key (int key)
 	case K_ABUTTON:
 	case K_MOUSE1: // woods #mousemenu
 		sp_key_was_l = false;
+		/* the cursor is on another row while the mouse is over a dimmed one */
+		if (key == K_MOUSE1 && !M_MenuItem_Available(&m_singleplayer_items[M_SinglePlayer_RowAtY(m_mousey)]))
+			break;
 		m_entersound = true;
 
 		M_SinglePlayer_ActivateItem (m_singleplayer_cursor);
@@ -5760,7 +5795,10 @@ void M_SinglePlayer_Key (int key)
 
 void M_SinglePlayer_Mousemove(int cx, int cy) // woods #mousemenu
 {
-	M_UpdateCursor(cy, 32, 20, SINGLEPLAYER_ITEMS, &m_singleplayer_cursor);
+	int row = M_SinglePlayer_RowAtY(cy);
+
+	if (M_MenuItem_Available(&m_singleplayer_items[row]))
+		m_singleplayer_cursor = row;
 }
 
 /*
@@ -6266,7 +6304,7 @@ void M_Menu_Load_f (void)
  * that closes the search and then silently refuses to open. */
 static qboolean M_Save_IsAvailable (void)
 {
-	return sv.active && !cl.intermission && svs.maxclients == 1;
+	return sv.active && !sv.nomonsters && !cl.intermission && svs.maxclients == 1;
 }
 
 void M_Menu_Save_f (void)
@@ -15386,6 +15424,22 @@ static void M_Graphics_SetLiquidAlpha(float f)
 	Cvar_SetValueQuick(&r_telealpha, f);
 }
 
+/* 0 is nearest, 1 linear, and the rest anisotropic levels up to the GPU's limit */
+static int M_Graphics_NextFilter (int current, int dir)
+{
+	int max_level = CLAMP(1, (int)gl_max_anisotropy, 16);
+	int level, next = 0;
+
+	for (level = 1; level <= max_level; level *= 2)
+	{
+		if (dir > 0 && level > current)
+			return level;
+		if (dir < 0 && (current == 0 || level < current))
+			next = level;
+	}
+	return next;
+}
+
 static void M_Graphics_AdjustSliders(int dir)
 {
 	int m;
@@ -15411,13 +15465,7 @@ static void M_Graphics_AdjustSliders(int dir)
 			break;
 
 		case GRAPHICS_FILTERING:
-			m = TexMgr_GetTextureMode() + dir;
-			while (m == 3 || (m > 4 && m < 8) || (m > 8 && m < 16))
-				m += dir;
-			if (m < 0)
-				m = 16;
-			else if (m > 16)
-				m = 0;
+			m = M_Graphics_NextFilter(TexMgr_GetTextureMode(), dir);
 			if (m == 0)
 			{
 				Cvar_Set("gl_texturemode", "nll");
@@ -18277,13 +18325,31 @@ static const char *M_Voip_GetItemText(int index)
 	return (index >= 0 && index < VOIP_ITEMS) ? labels[index] : "";
 }
 
+/* Hearing other players needs no microphone; everything else does. */
+static qboolean M_Voip_ItemEnabled(int index)
+{
+	return index == VOIP_PLAYVOL || index == VOIP_DUCKING || S_Voip_HasMicrophone();
+}
+
+static void M_Voip_CheckCursor(int dir)
+{
+	if (M_Voip_ItemEnabled(voip_cursor))
+		return;
+	voip_slider_grab = false;
+	do
+		voip_cursor = (enum voip_e)(((int)voip_cursor + dir + VOIP_ITEMS) % VOIP_ITEMS);
+	while (!M_Voip_ItemEnabled(voip_cursor));
+}
+
 void M_Menu_Voip_f(void)
 {
+	S_Voip_MicrophonesChanged(); /* no device events arrive with -nosound */
 	key_dest = key_menu;
 	m_state = m_voip;
 	m_entersound = true;
 	voip_cursor = 0;
 	voip_slider_grab = false;
+	M_Voip_CheckCursor(1);
 
 	IN_UpdateGrabs();
 }
@@ -18394,6 +18460,8 @@ void M_Voip_Draw(void)
 	p = Draw_CachePic("gfx/p_option.lmp");
 	M_DrawPic((320 - p->width) / 2, 4, p);
 
+	M_Voip_CheckCursor(1); /* a microphone can be unplugged while the menu is open */
+
 	const char *title = "VoIP Options";
 	M_PrintWhite((320 - 8 * strlen(title)) / 2, 32, title);
 
@@ -18404,6 +18472,7 @@ void M_Voip_Draw(void)
 		const char *value = NULL;
 		float r;
 		int idx;
+		qboolean enabled = M_Voip_ItemEnabled(i);
 		cvar_t *cvar_hint = M_Voip_GetItemCvar(i);
 		qboolean show_cvar_hint = M_CvarHintActive(i == voip_cursor, cvar_hint);
 
@@ -18412,61 +18481,64 @@ void M_Voip_Draw(void)
 		case VOIP_SEND:
 			text = "              Mode";
 			idx = (int)cl_voip_send.value;
-			value = (idx >= 0 && idx < 3) ? sendlabels[idx] : va("%d", idx);
+			if (!enabled)
+				value = "no microphone";
+			else
+				value = (idx >= 0 && idx < 3) ? sendlabels[idx] : va("%d", idx);
 			break;
 
 		case VOIP_PLAYVOL:
 			text = "       Play Volume";
 			r = cl_voip_play.value;
 			if (!show_cvar_hint)
-				M_DrawSlider(MENU_SLIDER_X, y, r, 100.f * cl_voip_play.value, "%.0f%%");
+				M_Controller_DrawSliderMaybeDim(MENU_SLIDER_X, y, r, 100.f * cl_voip_play.value, "%.0f%%", enabled);
 			break;
 
 		case VOIP_MICVOL:
 			text = "        Mic Volume";
 			r = cl_voip_capturingvol.value;
 			if (!show_cvar_hint)
-				M_DrawSlider(MENU_SLIDER_X, y, r, 100.f * cl_voip_capturingvol.value, "%.0f%%");
+				M_Controller_DrawSliderMaybeDim(MENU_SLIDER_X, y, r, 100.f * cl_voip_capturingvol.value, "%.0f%%", enabled);
 			break;
 
 		case VOIP_MICAMP:
 			text = "       Mic Amplify";
 			r = cl_voip_micamp.value / 8.f;
 			if (!show_cvar_hint)
-				M_DrawSlider(MENU_SLIDER_X, y, r, cl_voip_micamp.value, "%.2fx");
+				M_Controller_DrawSliderMaybeDim(MENU_SLIDER_X, y, r, cl_voip_micamp.value, "%.2fx", enabled);
 			break;
 
 		case VOIP_VADTHRESH:
 			text = "     VAD Threshold";
 			r = cl_voip_vad_threshhold.value / 100.f;
 			if (!show_cvar_hint)
-				M_DrawSlider(MENU_SLIDER_X, y, r, cl_voip_vad_threshhold.value, "%.0f");
+				M_Controller_DrawSliderMaybeDim(MENU_SLIDER_X, y, r, cl_voip_vad_threshhold.value, "%.0f", enabled);
 			break;
 
 		case VOIP_VADDELAY:
 			text = "         VAD Delay";
 			r = cl_voip_vad_delay.value / 5.f;
 			if (!show_cvar_hint)
-				M_DrawSlider(MENU_SLIDER_X, y, r, cl_voip_vad_delay.value, "%.2fs");
+				M_Controller_DrawSliderMaybeDim(MENU_SLIDER_X, y, r, cl_voip_vad_delay.value, "%.2fs", enabled);
 			break;
 
 		case VOIP_DUCKING:
 			text = "           Ducking";
 			r = cl_voip_ducking.value;
 			if (!show_cvar_hint)
-				M_DrawSlider(MENU_SLIDER_X, y, r, 100.f * cl_voip_ducking.value, "%.0f%%");
+				M_Controller_DrawSliderMaybeDim(MENU_SLIDER_X, y, r, 100.f * cl_voip_ducking.value, "%.0f%%", enabled);
 			break;
 
 		case VOIP_NOISEFILTER:
 			text = "      Noise Filter";
 			if (!show_cvar_hint)
-				M_DrawCheckbox(MENU_VALUE_X, y, cl_voip_noisefilter.value);
+				M_Controller_DrawCheckboxMaybeDim(MENU_VALUE_X, y, cl_voip_noisefilter.value, enabled);
 			break;
 
 		case VOIP_AUTOGAIN:
 			text = "         Auto Gain";
 			if (!show_cvar_hint)
-				M_DrawCheckbox(MENU_VALUE_X, y, cl_voip_autogain.value);
+				M_Controller_DrawCheckboxMaybeDim(MENU_VALUE_X, y, cl_voip_autogain.value, enabled);
 			break;
 
 		case VOIP_SHOWMETER:
@@ -18483,7 +18555,7 @@ void M_Voip_Draw(void)
 		case VOIP_TEST:
 			text = "          Mic Test";
 			if (!show_cvar_hint)
-				M_DrawCheckbox(MENU_VALUE_X, y, cl_voip_test.value);
+				M_Controller_DrawCheckboxMaybeDim(MENU_VALUE_X, y, cl_voip_test.value, enabled);
 			break;
 
 		default:
@@ -18492,12 +18564,12 @@ void M_Voip_Draw(void)
 
 		if (text)
 		{
-			M_Print(0, y, text);
+			M_Controller_PrintMaybeDim(0, y, text, enabled);
 
 			if (show_cvar_hint)
 				M_DrawCvarHintValue(MENU_VALUE_X, y, MENU_CVAR_HINT_WIDTH, cvar_hint);
 			else if (value)
-				M_Print(MENU_VALUE_X, y, value);
+				M_Controller_PrintMaybeDim(MENU_VALUE_X, y, value, enabled);
 		}
 	}
 
@@ -18506,6 +18578,8 @@ void M_Voip_Draw(void)
 
 void M_Voip_Key(int k)
 {
+	M_Voip_CheckCursor(1);
+
 	if (!keydown[K_MOUSE1])
 		voip_slider_grab = false;
 
@@ -18537,7 +18611,10 @@ void M_Voip_Key(int k)
 		m_entersound = true;
 		if (m_mousey >= 48 && m_mousey < 48 + (VOIP_ITEMS * 8))
 		{
-			voip_cursor = (m_mousey - 48) / 8;
+			int item = (m_mousey - 48) / 8;
+			if (!M_Voip_ItemEnabled(item))
+				break;
+			voip_cursor = item;
 			if (voip_cursor == VOIP_PLAYVOL ||
 				voip_cursor == VOIP_MICVOL ||
 				voip_cursor == VOIP_MICAMP ||
@@ -18567,6 +18644,7 @@ void M_Voip_Key(int k)
 			voip_cursor = VOIP_ITEMS - 1;
 		else
 			voip_cursor--;
+		M_Voip_CheckCursor(-1);
 		break;
 
 	case K_DOWNARROW:
@@ -18574,6 +18652,7 @@ void M_Voip_Key(int k)
 		voip_cursor++;
 		if (voip_cursor >= VOIP_ITEMS)
 			voip_cursor = 0;
+		M_Voip_CheckCursor(1);
 		break;
 
 	case K_LEFTARROW:
@@ -18629,7 +18708,7 @@ void M_Voip_Mousemove(int cx, int cy)
 	}
 
 	int item = (cy - 48) / 8;
-	if (item >= 0 && item < VOIP_ITEMS)
+	if (item >= 0 && item < VOIP_ITEMS && M_Voip_ItemEnabled(item))
 		voip_cursor = item;
 }
 
@@ -24466,6 +24545,11 @@ static qboolean MenuSearch_KeyAvailable(int index)
 	return true;
 }
 
+static qboolean MenuSearch_VoipAvailable(int index)
+{
+	return M_Voip_ItemEnabled(index);
+}
+
 static qboolean MenuSearch_ControllerAvailable(int index)
 {
 	return M_Controller_IsOptionVisible(index) && M_Controller_IsOptionEnabled(index);
@@ -25143,7 +25227,7 @@ static const menusearch_provider_t menusearch_providers[MENUSEARCH_PROVIDER_COUN
 	[MENUSEARCH_PROVIDER_CONTROLLER] = {"controller", "Options > Controller", menusearch_controller_labels, CONTROLLER_ITEMS, M_Controller_GetItemText, M_Controller_GetItemCvar, NULL, MenuSearch_ControllerKeywords, NULL, MenuSearch_ControllerAvailable, M_MenuSearch_OpenControllerItem},
 	[MENUSEARCH_PROVIDER_SKY] = {"sky", "Options > Graphics > Sky", menusearch_sky_labels, SKY_ITEMS, M_Sky_GetItemText, M_Sky_GetItemCvar, NULL, MenuSearch_SkyKeywords, NULL, NULL, M_MenuSearch_OpenSkyItem},
 	[MENUSEARCH_PROVIDER_SKYWIND] = {"skywind", "Options > Graphics > Sky > Skywind", menusearch_skywind_labels, SKYWIND_ITEMS, M_Skywind_GetItemText, NULL, NULL, MenuSearch_SkywindKeywords, M_Skywind_GetValueText, NULL, M_MenuSearch_OpenSkywindItem},
-	[MENUSEARCH_PROVIDER_VOIP] = {"voip", "Options > Sound > VoIP", menusearch_voip_labels, VOIP_ITEMS, M_Voip_GetItemText, M_Voip_GetItemCvar, NULL, MenuSearch_VoipKeywords, NULL, NULL, M_MenuSearch_OpenVoipItem},
+	[MENUSEARCH_PROVIDER_VOIP] = {"voip", "Options > Sound > VoIP", menusearch_voip_labels, VOIP_ITEMS, M_Voip_GetItemText, M_Voip_GetItemCvar, NULL, MenuSearch_VoipKeywords, NULL, MenuSearch_VoipAvailable, M_MenuSearch_OpenVoipItem},
 	[MENUSEARCH_PROVIDER_CROSSHAIR] = {"crosshair", "Options > HUD > Crosshair", menusearch_crosshair_labels, CROSSHAIR_ITEMS, M_Crosshair_GetItemText, M_Crosshair_GetItemCvar, NULL, MenuSearch_CrosshairKeywords, NULL, NULL, M_MenuSearch_OpenCrosshairItem},
 	[MENUSEARCH_PROVIDER_PLAYERXRAY] = {"playerxray", "Options > Game > Player Xray", menusearch_playerxray_labels, PLAYERXRAY_ITEMS, M_PlayerXray_GetItemText, M_PlayerXray_GetItemCvar, NULL, MenuSearch_PlayerXrayKeywords, M_PlayerXray_GetValueText, NULL, M_MenuSearch_OpenPlayerXrayItem},
 	[MENUSEARCH_PROVIDER_EXTRAS] = {"extras", "Options > Misc", menusearch_extras_labels, Q_COUNTOF(menusearch_extras_labels), M_Extras_GetItemText, M_Extras_GetItemCvar, M_Extras_GetItemHintText, MenuSearch_ExtrasKeywords, NULL, NULL, M_MenuSearch_OpenExtrasItem},

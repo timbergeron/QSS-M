@@ -240,17 +240,23 @@ int GLSLGamma_MSAASamples (void)
 	return r_scene_msaa.samples;
 }
 
+int GLSLGamma_MaxMSAA (void)
+{
+	GLint max_samples = 0;
+
+	if (gl_msaa_able)
+		glGetIntegerv (GL_MAX_SAMPLES, &max_samples);
+	return q_min (max_samples, 16);
+}
+
 /* GL_MAX_SAMPLES is an upper bound, not a list of exact supported counts.
  * Keep conventional requests in the menu; its label also shows driver rounding. */
 int GLSLGamma_NextMSAA (int dir)
 {
-	GLint max_samples = 0;
+	const int max_samples = GLSLGamma_MaxMSAA ();
 	int samples, next = 0;
 	int current = (int)vid_fsaa.value;
 
-	if (gl_msaa_able)
-		glGetIntegerv (GL_MAX_SAMPLES, &max_samples);
-	max_samples = q_min (max_samples, 16);
 	for (samples = 2; samples <= max_samples; samples *= 2)
 	{
 		if (dir > 0 && samples > current)

@@ -3125,14 +3125,20 @@ VID_FSAA_Completion_f -- woods #iwtabcomplete
 */
 static void VID_FSAA_Completion_f (cvar_t* cvar, const char* partial)
 {
+	const int max_samples = GLSLGamma_MaxMSAA ();
+	int samples;
+
 	(void)cvar;
 
 	Con_AddToTabList("0", partial, "off", NULL);
-	Con_AddToTabList("2", partial, "2x MSAA", NULL);
-	Con_AddToTabList("4", partial, "4x MSAA", NULL);
-	Con_AddToTabList("6", partial, "6x MSAA", NULL);
-	Con_AddToTabList("8", partial, "8x MSAA", NULL);
-	Con_AddToTabList("16", partial, "16x MSAA", NULL);
+	for (samples = 2; samples <= max_samples; samples *= 2)
+	{
+		char value[16], type[32];
+
+		q_snprintf(value, sizeof(value), "%d", samples);
+		q_snprintf(type, sizeof(type), "%dx MSAA", samples);
+		Con_AddToTabList(value, partial, type, NULL);
+	}
 }
 
 /*
