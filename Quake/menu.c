@@ -24115,7 +24115,7 @@ static void M_LeaveMenuState (enum m_state_e from)
 ===============================================================================
 */
 
-#define MENU_SEARCH_MAX_RESULTS 512
+#define MENU_SEARCH_MAX_RESULTS 1536	/* menu rows plus console settings */
 // woods -- the palette fills the menu bounds (iw). MS_X/MS_Y place a classic
 // coordinate from the top-left, MS_R from the right edge, MS_B from the bottom.
 #define MS_X(x) (m_left + (x))
@@ -24237,6 +24237,13 @@ enum
 	MENUSEARCH_HOST_COUNT
 };
 
+/* Rows of the host's Game Options screen, in GAMEOPTIONS_* order. */
+static const char * const menusearch_gameoptions_labels[] = {
+	"Begin Game", "Max Players", "Public", "Game Type", "Teamplay", "Skill",
+	"Frag Limit", "Time Limit", "Mod", "Episode", "Level", "Select Level", "Enter Level"
+};
+static const char * const menusearch_downloadmaps_labels[] = { "Download Maps" };
+static const char * const menusearch_downloadmods_labels[] = { "Download Mods" };
 static const char * const menusearch_setup_labels[] = {
 	"Hostname", "Player Name", "Name History", "Name Maker", "Color Picker",
 	"Shirt Color", "Pants Color", "Accept Changes"
@@ -24333,12 +24340,22 @@ static qboolean M_MenuSearch_OpenDiscordItem(int index);
 static qboolean M_MenuSearch_OpenSavingItem(int index);
 static qboolean M_MenuSearch_OpenStartupItem(int index);
 static qboolean M_MenuSearch_OpenDemoOptionsItem(int index);
+static const char *MenuSearch_GameOptionsKeywords(int index);
+static qboolean M_MenuSearch_OpenGameOptionsItem(int index);
+static const char *MenuSearch_SettingText(int index);
+static cvar_t *MenuSearch_SettingCvar(int index);
+static qboolean MenuSearch_SettingAvailable(int index);
+static qboolean M_MenuSearch_OpenSettingItem(int index);
+static void MenuSearch_RefreshSettings(void);
 
 static const char *MenuSearch_MainText(int index) { return m_main_items[index].label; }
 static const char *MenuSearch_SinglePlayerText(int index) { return m_singleplayer_items[index].label; }
 static const char *MenuSearch_MultiplayerText(int index) { return m_multiplayer_items[index].label; }
 static const char *MenuSearch_JoinText(int index) { return menusearch_join_labels[index]; }
 static const char *MenuSearch_HostText(int index) { return menusearch_host_labels[index]; }
+static const char *MenuSearch_GameOptionsText(int index) { return menusearch_gameoptions_labels[index]; }
+static const char *MenuSearch_DownloadMapsText(int index) { return menusearch_downloadmaps_labels[index]; }
+static const char *MenuSearch_DownloadModsText(int index) { return menusearch_downloadmods_labels[index]; }
 static const char *MenuSearch_SetupText(int index) { return menusearch_setup_labels[index]; }
 static const char *MenuSearch_KeyText(int index) { return quakebindnames[index].desc; }
 static const char *MenuSearch_KeyKeywords(int index)
@@ -24431,6 +24448,12 @@ static qboolean MenuSearch_HostAvailable(int index)
 	return true;
 }
 
+static qboolean MenuSearch_DownloadMapsAvailable(int index)
+{
+	(void)index;
+	return CL_QWMapListDownloadsAvailable();
+}
+
 static qboolean MenuSearch_KeyAvailable(int index)
 {
 	const char *cmd = quakebindnames[index].cmd;
@@ -24494,8 +24517,8 @@ static const char *MenuSearch_VideoKeywords(int index)
 	case 1: return "resolution width height dimensions aspect ratio screen size video mode";
 	case 2: return "bpp bits per pixel color colour depth truecolor 24bit 32bit";
 	case 3: return "hz monitor refresh rate frequency";
-	case 4: return "vsync tearing tear vertical sync synchronized";
-	case 5: return "framerate frame rate maxfps fps cap limiter limit uncapped frametime";
+	case 4: return "vsync tearing tear vertical sync synchronized input lag latency delay";
+	case 5: return "framerate frame rate maxfps fps cap limiter limit unlimited uncapped frametime stutter performance input lag latency";
 	case 6: return "apply confirm revert timeout save restart video changes";
 	default: return NULL;
 	}
@@ -24505,17 +24528,17 @@ static const char *MenuSearch_GraphicsKeywords(int index)
 {
 	switch (index)
 	{
-	case GRAPHICS_BRIGHTNESS: return "gamma luminance exposure light dark";
+	case GRAPHICS_BRIGHTNESS: return "gamma luminance exposure light dark darker bright brighter";
 	case GRAPHICS_CONTRAST: return "levels blacks whites image";
 	case GRAPHICS_FILTERING: return "texture filter smoothing nearest linear pixelated blurry crisp";
 	case GRAPHICS_ANTIALIASING: return "aa fsaa msaa jaggies jagged edges smoothing multisample";
 	case GRAPHICS_SOFTEMU: return "software palette retro classic vanilla 8bit eight bit";
 	case GRAPHICS_EXTERNALTEX: return "external high resolution hires 24bit textures replacements texture packs";
-	case GRAPHICS_REPLACEMENTMODELS: return "custom external replacement models mdl";
+	case GRAPHICS_REPLACEMENTMODELS: return "custom external replacement models mdl md3 md5 iqm hd remaster";
 	case GRAPHICS_ROCKETLIGHT: return "rocket dynamic light dlight glow";
 	case GRAPHICS_EXPLOSIONLIGHT: return "explosion dynamic light dlight glow";
 	case GRAPHICS_MODELLERP: return "animation interpolation motion smooth models";
-	case GRAPHICS_RENDERSCALE: return "resolution scaling pixelated performance internal resolution";
+	case GRAPHICS_RENDERSCALE: return "resolution scaling pixelated performance internal resolution speed fps boost";
 	case GRAPHICS_CLASSICPARTICLES: return "vanilla original retro particle effects";
 	case GRAPHICS_CUSTOMPARTICLES: return "particle effects scripts external replacement";
 	case GRAPHICS_COLOREDLIGHTING: return "lit files colored colour rgb lights lighting";
@@ -24524,8 +24547,8 @@ static const char *MenuSearch_GraphicsKeywords(int index)
 	case GRAPHICS_MODELOUTLINES: return "outline silhouette cel shading models";
 	case GRAPHICS_POWERUPSHELLS: return "glow shell quad pent ring powerups";
 	case GRAPHICS_WATERCAUSTICS: return "water liquid ripple lighting underwater";
-	case GRAPHICS_WATERWARP: return "underwater distortion motion warp nausea";
-	case GRAPHICS_WATERALPHA: return "water liquid transparency opacity translucent";
+	case GRAPHICS_WATERWARP: return "underwater distortion motion sickness warp wobble nausea";
+	case GRAPHICS_WATERALPHA: return "water lava slime teleporter liquid transparency opacity translucent clear";
 	case GRAPHICS_CSHIFTAUTO: return "underwater liquid tint color shift palette";
 	case GRAPHICS_SKY: return "skybox clouds environment backdrop";
 	default: return NULL;
@@ -24557,11 +24580,11 @@ static const char *MenuSearch_GameKeywords(int index)
 	{
 	case GAME_ALWAYSRUN: return "autorun speed movement walk running";
 	case GAME_ROLLANGLE: return "strafe angle banking tilt lean motion comfort";
-	case GAME_FOV: return "fov field view angle zoom camera motion comfort";
+	case GAME_FOV: return "fov field view angle wide zoom camera motion sickness comfort";
 	case GAME_VISUALCOMFORT: return "preset reduced motion accessibility motion sickness shake bob tilt underwater warp flash vignette gl_polyblend";
 	case GAME_FLASHES: return "screen flash lightning damage brightness accessibility photosensitivity";
-	case GAME_WEAPONBOB: return "gun weapon sway bob motion animation comfort";
-	case GAME_DAMAGEKICK: return "camera shake recoil damage knockback motion comfort";
+	case GAME_WEAPONBOB: return "gun weapon sway bob bobbing motion sickness animation comfort";
+	case GAME_DAMAGEKICK: return "camera screen shake shaking recoil damage knockback motion comfort";
 	case GAME_DAMAGETINT: return "damage red flash tint screen color";
 	case GAME_AUTOSWITCH: return "weapon switch pickup priority autoswap";
 	case GAME_CONSOLECHAT: return "chat console messagemode typing";
@@ -24570,11 +24593,11 @@ static const char *MenuSearch_GameKeywords(int index)
 	case GAME_STRAIGHTSHAFT: return "lightning beam shaft straight aim";
 	case GAME_DEADBODYFILTER: return "corpses gibs bodies hide remove performance";
 	case GAME_MM1MUTE: return "chat mute messages messagemode public";
-	case GAME_VIEWMODEL: return "weapon gun model hand hide";
+	case GAME_VIEWMODEL: return "weapon gun model viewmodel hand hide";
 	case GAME_TEAMCOLOR: return "teammate ally player color colour";
 	case GAME_ENEMYCOLOR: return "opponent enemy player color colour";
 	case GAME_CTFMODELSWAP: return "ctf capture flag player models threewave";
-	case GAME_PLAYERXRAY: return "players enemies teammates outlines visibility walls";
+	case GAME_PLAYERXRAY: return "players enemies teammates outlines visibility see through walls wallhack";
 	case GAME_TEXTURELESS: return "flat textures solid colors visibility competitive";
 	default: return NULL;
 	}
@@ -24585,7 +24608,7 @@ static const char *MenuSearch_HUDKeywords(int index)
 	switch (index)
 	{
 	case HUD_CROSSHAIR: return "reticle aim sight";
-	case HUD_NETGRAPH: return "netgraph lag ping packet loss jitter latency network diagnostics hitch";
+	case HUD_NETGRAPH: return "netgraph lag ping packet loss jitter latency network diagnostics hitch stutter";
 	case HUD_SCALE: return "interface ui size scaling zoom dpi";
 	case HUD_SCRSIZE: return "viewport view size statusbar screen area";
 	case HUD_SBALPHA: return "statusbar transparency opacity translucent";
@@ -24815,6 +24838,18 @@ static const char *MenuSearch_PlayerXrayKeywords(int index)
 	}
 }
 
+static const char *MenuSearch_DownloadMapsKeywords(int index)
+{
+	(void)index;
+	return "get install new custom maps levels bsp quakeworld qw online internet catalog";
+}
+
+static const char *MenuSearch_DownloadModsKeywords(int index)
+{
+	(void)index;
+	return "get install new custom mods addons expansions episodes campaigns slipseer online internet catalog";
+}
+
 static const char *MenuSearch_ExtrasKeywords(int index);
 static const char *MenuSearch_DiscordKeywords(int index);
 static const char *MenuSearch_SavingKeywords(int index);
@@ -24932,6 +24967,21 @@ static qboolean M_MenuSearch_OpenHostItem(int index)
 	case MENUSEARCH_HOST_PROTOCOL: lanConfig_cursor = M_LanConfig_NewGameProtocolCursor(); break;
 	case MENUSEARCH_HOST_GAMEOPTIONS: lanConfig_cursor = M_LanConfig_NewGameOkCursor(); break;
 	}
+	return true;
+}
+
+static qboolean M_MenuSearch_OpenDownloadMapsItem(int index)
+{
+	(void)index;
+	maps_from_gameoptions = false;
+	M_Menu_DownloadMaps_f();
+	return m_state == m_downloadmaps;
+}
+
+static qboolean M_MenuSearch_OpenDownloadModsItem(int index)
+{
+	(void)index;
+	M_Menu_DownloadMods_f();
 	return true;
 }
 
@@ -25065,6 +25115,10 @@ enum
 	MENUSEARCH_PROVIDER_SAVING,
 	MENUSEARCH_PROVIDER_STARTUP,
 	MENUSEARCH_PROVIDER_DEMOOPTIONS,
+	MENUSEARCH_PROVIDER_GAMEOPTIONS,
+	MENUSEARCH_PROVIDER_DOWNLOADMAPS,
+	MENUSEARCH_PROVIDER_DOWNLOADMODS,
+	MENUSEARCH_PROVIDER_SETTINGS,	/* last: menu rows are collected first */
 	MENUSEARCH_PROVIDER_COUNT
 };
 
@@ -25094,15 +25148,32 @@ static const menusearch_provider_t menusearch_providers[MENUSEARCH_PROVIDER_COUN
 	[MENUSEARCH_PROVIDER_DISCORD] = {"discord", "Options > Misc > Discord", menusearch_discord_labels, Q_COUNTOF(menusearch_discord_labels), M_Discord_GetItemText, M_Discord_GetItemCvar, M_Discord_GetItemHintText, MenuSearch_DiscordKeywords, M_Discord_GetValueText, NULL, M_MenuSearch_OpenDiscordItem},
 	[MENUSEARCH_PROVIDER_SAVING] = {"saving", "Options > Misc > Saving", menusearch_saving_labels, Q_COUNTOF(menusearch_saving_labels), M_Saving_GetItemText, M_Saving_GetItemCvar, NULL, MenuSearch_SavingKeywords, M_Saving_GetValueText, NULL, M_MenuSearch_OpenSavingItem},
 	[MENUSEARCH_PROVIDER_STARTUP] = {"startup", "Options > Startup", menusearch_startup_labels, Q_COUNTOF(menusearch_startup_labels), M_Startup_GetItemText, M_Startup_GetItemCvar, NULL, MenuSearch_StartupKeywords, NULL, MenuSearch_StartupAvailable, M_MenuSearch_OpenStartupItem},
-	[MENUSEARCH_PROVIDER_DEMOOPTIONS] = {"demooptions", "Options > Demo Options", menusearch_demooptions_labels, Q_COUNTOF(menusearch_demooptions_labels), M_DemoOptions_GetItemText, M_DemoOptions_GetItemCvar, NULL, MenuSearch_DemoOptionsKeywords, M_DemoOptions_GetValueText, NULL, M_MenuSearch_OpenDemoOptionsItem}
+	[MENUSEARCH_PROVIDER_DEMOOPTIONS] = {"demooptions", "Options > Demo Options", menusearch_demooptions_labels, Q_COUNTOF(menusearch_demooptions_labels), M_DemoOptions_GetItemText, M_DemoOptions_GetItemCvar, NULL, MenuSearch_DemoOptionsKeywords, M_DemoOptions_GetValueText, NULL, M_MenuSearch_OpenDemoOptionsItem},
+	[MENUSEARCH_PROVIDER_GAMEOPTIONS] = {"gameoptions", "Multiplayer > New Game > Game Options", menusearch_gameoptions_labels, Q_COUNTOF(menusearch_gameoptions_labels), MenuSearch_GameOptionsText, NULL, NULL, MenuSearch_GameOptionsKeywords, NULL, MenuSearch_NetworkAvailable, M_MenuSearch_OpenGameOptionsItem},
+	[MENUSEARCH_PROVIDER_DOWNLOADMAPS] = {"downloadmaps", "Single Player > Levels", menusearch_downloadmaps_labels, Q_COUNTOF(menusearch_downloadmaps_labels), MenuSearch_DownloadMapsText, NULL, NULL, MenuSearch_DownloadMapsKeywords, NULL, MenuSearch_DownloadMapsAvailable, M_MenuSearch_OpenDownloadMapsItem},
+	[MENUSEARCH_PROVIDER_DOWNLOADMODS] = {"downloadmods", "Mods", menusearch_downloadmods_labels, Q_COUNTOF(menusearch_downloadmods_labels), MenuSearch_DownloadModsText, NULL, NULL, MenuSearch_DownloadModsKeywords, NULL, NULL, M_MenuSearch_OpenDownloadModsItem},
+	/* count is live, see MenuSearch_Count */
+	[MENUSEARCH_PROVIDER_SETTINGS] = {"settings", "Console", NULL, 0, MenuSearch_SettingText, MenuSearch_SettingCvar, NULL, NULL, NULL, MenuSearch_SettingAvailable, M_MenuSearch_OpenSettingItem}
 };
 COMPILE_TIME_ASSERT(menusearch_provider_count, Q_COUNTOF(menusearch_providers) == MENUSEARCH_PROVIDER_COUNT);
+
+static qboolean MenuSearch_IsSettings(const menusearch_provider_t *provider)
+{
+	return provider == &menusearch_providers[MENUSEARCH_PROVIDER_SETTINGS];
+}
+
+/* Console settings come from the bundled descriptions, which load on first use
+ * rather than at startup, so their row count is not in the table. */
+static int MenuSearch_Count(const menusearch_provider_t *provider)
+{
+	return MenuSearch_IsSettings(provider) ? Desc_Count() : provider->count;
+}
 
 static const char *MenuSearch_Label(const menusearch_provider_t *provider, int index)
 {
 	const char *label;
 
-	if (!provider || index < 0 || index >= provider->count)
+	if (!provider || index < 0 || index >= MenuSearch_Count(provider))
 		return "";
 	label = provider->expected_labels ? provider->expected_labels[index] : NULL;
 	if (label && label[0])
@@ -25117,6 +25188,7 @@ static struct
 	enum m_state_e origin_state;
 	qboolean block_b_until_release;
 	char query[MENU_SEARCH_QUERY_CHARS + 1];
+	char built_query[MENU_SEARCH_QUERY_CHARS + 1];	/* what results[] was built from */
 	menu_textfield_t field;
 	menusearch_result_t results[MENU_SEARCH_MAX_RESULTS];
 	int result_count;
@@ -25166,22 +25238,77 @@ static void MenuSearch_Normalize(const char *in, char *out, size_t outsize)
 static qboolean MenuSearch_ItemAvailable(const menusearch_provider_t *provider, int index)
 {
 	if (!provider || !provider->text_fn || !provider->open_fn ||
-		index < 0 || index >= provider->count || !MenuSearch_Label(provider, index)[0])
+		index < 0 || index >= MenuSearch_Count(provider) || !MenuSearch_Label(provider, index)[0])
 		return false;
 	return !provider->available_fn || provider->available_fn(index);
 }
 
 #define MENU_SEARCH_FUZZY_WORD_CHARS 63
 
-/* The scored haystack is the normalized fields joined by single spaces. Sized
- * from the parts so growing a field buffer cannot silently start truncating. */
 #define MENU_SEARCH_LABEL_CHARS		95
 #define MENU_SEARCH_PATH_CHARS		95
 #define MENU_SEARCH_CVARNAME_CHARS	95
 #define MENU_SEARCH_HINT_CHARS		191
 #define MENU_SEARCH_KEYWORD_CHARS	191
-#define MENU_SEARCH_HAYSTACK_CHARS	(MENU_SEARCH_LABEL_CHARS + MENU_SEARCH_PATH_CHARS + \
-	MENU_SEARCH_CVARNAME_CHARS + MENU_SEARCH_HINT_CHARS + MENU_SEARCH_KEYWORD_CHARS + 4)
+#define MENU_SEARCH_DESC_CHARS		191
+
+/* The bundled caption for a row, or NULL. Defined with the menu tooltips. */
+static const char *MenuSearch_Description(const menusearch_provider_t *provider, int index);
+
+/* Players' words for the same thing. A term in a group also finds rows that
+ * only use another word from it, ranked below rows using the typed word. Use
+ * per-row keywords for anything that is not interchangeable everywhere. */
+static const char * const menusearch_synonyms[] = {
+	"fps framerate maxfps",
+	"lag laggy latency ping delay",
+	"stutter stuttering hitch hitching choppy slow performance",
+	"gun guns weapon weapons",
+	"opacity opaque transparency transparent translucent alpha seethrough",
+	"sound sounds audio sfx",
+	"mic microphone headset",
+	"controller gamepad joystick xbox playstation dualsense dualshock ps4 ps5 steamdeck",
+	"rumble vibration vibrate haptics",
+	"sensitivity sens dpi",
+	"bind binds binding bindings keybind keybinds keybinding rebind remap hotkey hotkeys",
+	"hud overlay interface ui gui",
+	"crosshair reticle crosshairs",
+	"sick sickness nausea dizzy comfort accessibility",
+	"epilepsy epileptic seizure photosensitivity flash flashes flashing strobe",
+	"bright brightness gamma darkness",
+	"resolution 1080p 1440p 4k 720p",
+	"widescreen ultrawide fov aspect",
+	"borderless windowed fullscreen",
+	"spectator spectate spectating observer",
+	"corpse corpses bodies deadbody gibs",
+	"teammate teammates ally allies friend friends",
+	"enemy enemies opponent opponents",
+	"map maps level levels",
+	"mod mods addon addons expansion expansions",
+	"demo demos replay replays recording recordings",
+	"screenshot screenshots screencap snapshot",
+	"nickname nick username alias name",
+	"favorite favorites favourite favourites bookmark bookmarks",
+	"profanity swearing swear censor curse",
+	"language translate translation translator",
+	"smooth smoothing interpolation lerp",
+	"pixelated pixel pixels retro nearest",
+	"size scale scaling bigger larger smaller",
+	"quit exit leave",
+	"default defaults reset restore",
+	"coop cooperative",
+	"deathmatch dm ffa",
+	"health hp powerup powerups pickup pickups items",
+	"soundtrack song songs music bgm",
+	"battery power cpu throttle",
+};
+
+/* Words that shape a question without naming a setting. They may raise a row
+ * that really contains them ("Show FPS") but never rule one out. */
+static const char menusearch_filler[] =
+	" a an and any are at be by can cant change disable do does dont enable for from get "
+	"have how i in is it less make me more my no not of off on option or please set setting "
+	"show stop that the this to too turn use want what when where which why with without "
+	"work working you your ";
 
 /* Records the query terms already scored, so a repeat is skipped. */
 static qboolean MenuSearch_HasTerm(const char *seen, const char *term)
@@ -25280,72 +25407,221 @@ static int MenuSearch_FuzzyFieldScore(const char *field, const char *term)
 	return best_score;
 }
 
-static int MenuSearch_Score(const menusearch_provider_t *provider, int index, const char *query)
+/* How much of the query a row has to answer. Each looser level runs only when the
+ * one before it found nothing, so a typo guess never dilutes real matches. */
+typedef enum
 {
-	char label[MENU_SEARCH_LABEL_CHARS + 1], path[MENU_SEARCH_PATH_CHARS + 1];
-	char cvarname[MENU_SEARCH_CVARNAME_CHARS + 1], hint[MENU_SEARCH_HINT_CHARS + 1];
+	MENUSEARCH_MATCH_EXACT,		/* every term, as typed or by synonym */
+	MENUSEARCH_MATCH_FUZZY,		/* every term, allowing typos */
+	MENUSEARCH_MATCH_PARTIAL,	/* at least one term */
+	MENUSEARCH_MATCH_COUNT
+} menusearch_match_t;
+
+typedef enum
+{
+	MENUSEARCH_WORD_NONE,
+	MENUSEARCH_WORD_INSIDE,
+	MENUSEARCH_WORD_JOINED,		/* "antialiasing" for "anti aliasing" */
+	MENUSEARCH_WORD_PREFIX,
+	MENUSEARCH_WORD_WHOLE
+} menusearch_word_t;
+
+typedef struct
+{
+	char label[MENU_SEARCH_LABEL_CHARS + 1];
+	char path[MENU_SEARCH_PATH_CHARS + 1];
+	char cvarname[MENU_SEARCH_CVARNAME_CHARS + 1];
+	char hint[MENU_SEARCH_HINT_CHARS + 1];
 	char keywords[MENU_SEARCH_KEYWORD_CHARS + 1];
-	char haystack[MENU_SEARCH_HAYSTACK_CHARS + 1];
-	char terms[MENU_SEARCH_QUERY_CHARS + 1], *term;
+	char desc[MENU_SEARCH_DESC_CHARS + 1];
+} menusearch_fields_t;
+
+static menusearch_word_t MenuSearch_MatchWord(const char *field, const char *term)
+{
+	size_t len = strlen(term);
+	const char *at, *f, *t;
+	menusearch_word_t best = MENUSEARCH_WORD_NONE;
+
+	for (at = field; (at = strstr(at, term)) != NULL; at++)
+	{
+		if (at != field && at[-1] != ' ')
+			best = q_max(best, MENUSEARCH_WORD_INSIDE);
+		else if (at[len] && at[len] != ' ')
+			best = q_max(best, MENUSEARCH_WORD_PREFIX);
+		else
+			return MENUSEARCH_WORD_WHOLE;
+	}
+	if (best || len < 5)
+		return best;
+	for (at = field; *at; at++)
+	{
+		if (at != field && at[-1] != ' ')
+			continue;
+		for (f = at, t = term; *f && *t; f++)
+		{
+			if (*f == ' ')
+				continue;
+			if (*f != *t)
+				break;
+			t++;
+		}
+		if (!*t)
+			return MENUSEARCH_WORD_JOINED;
+	}
+	return MENUSEARCH_WORD_NONE;
+}
+
+static int MenuSearch_TermScore(const menusearch_fields_t *f, const char *term)
+{
+	/* Short terms hide inside unrelated words ("lag" in "flag"), so outside
+	 * names they have to start a word. */
+	menusearch_word_t least = strlen(term) < 4 ? MENUSEARCH_WORD_PREFIX : MENUSEARCH_WORD_INSIDE;
+	menusearch_word_t word;
+
+	if (!strcmp(f->label, term))
+		return 1000;
+	if (!strncmp(f->label, term, strlen(term)))
+		return 600;
+	word = MenuSearch_MatchWord(f->label, term);
+	if (word >= MENUSEARCH_WORD_PREFIX)
+		return 400;
+	if (word)
+		return 300;
+	if (MenuSearch_MatchWord(f->cvarname, term))
+		return 280;
+	word = MenuSearch_MatchWord(f->keywords, term);
+	if (word >= least)
+		return word == MENUSEARCH_WORD_WHOLE ? 250 : word == MENUSEARCH_WORD_PREFIX ? 240 : 180;
+	if (MenuSearch_MatchWord(f->path, term) >= least)
+		return 170;
+	if (MenuSearch_MatchWord(f->hint, term) >= least)
+		return 100;
+	/* Captions are prose: only a word the player started typing counts. */
+	word = MenuSearch_MatchWord(f->desc, term);
+	if (word >= MENUSEARCH_WORD_PREFIX)
+		return word == MENUSEARCH_WORD_WHOLE ? 90 : 70;
+	return 0;
+}
+
+static int MenuSearch_SynonymScore(const menusearch_fields_t *f, const char *term)
+{
+	int best = 0;
+	size_t i;
+
+	for (i = 0; i < Q_COUNTOF(menusearch_synonyms); ++i)
+	{
+		char words[128], *word, *next;
+
+		if (MenuSearch_MatchWord(menusearch_synonyms[i], term) != MENUSEARCH_WORD_WHOLE)
+			continue;
+		q_strlcpy(words, menusearch_synonyms[i], sizeof(words));
+		for (word = words; word; word = next)
+		{
+			next = strchr(word, ' ');
+			if (next)
+				*next++ = 0;
+			if (MenuSearch_MatchWord(f->label, word) == MENUSEARCH_WORD_WHOLE)
+				best = q_max(best, 160);
+			else if (MenuSearch_MatchWord(f->cvarname, word) == MENUSEARCH_WORD_WHOLE ||
+				MenuSearch_MatchWord(f->keywords, word) == MENUSEARCH_WORD_WHOLE)
+				best = q_max(best, 120);
+			else if (MenuSearch_MatchWord(f->desc, word) == MENUSEARCH_WORD_WHOLE)
+				best = q_max(best, 50);
+		}
+	}
+	return best;
+}
+
+static int MenuSearch_FuzzyScore(const menusearch_fields_t *f, const char *term)
+{
+	int best = 0, score;
+
+	score = MenuSearch_FuzzyFieldScore(f->label, term);
+	if (score) best = q_max(best, score + 60);
+	score = MenuSearch_FuzzyFieldScore(f->cvarname, term);
+	if (score) best = q_max(best, score + 40);
+	score = MenuSearch_FuzzyFieldScore(f->keywords, term);
+	if (score) best = q_max(best, score + 25);
+	score = MenuSearch_FuzzyFieldScore(f->path, term);
+	if (score) best = q_max(best, score + 10);
+	score = MenuSearch_FuzzyFieldScore(f->hint, term);
+	return q_max(best, score);
+}
+
+static qboolean MenuSearch_IsFiller(const char *term)
+{
+	char padded[MENU_SEARCH_QUERY_CHARS + 3];
+
+	q_snprintf(padded, sizeof(padded), " %s ", term);
+	return strstr(menusearch_filler, padded) != NULL;
+}
+
+static int MenuSearch_Score(const menusearch_provider_t *provider, int index, const char *query, menusearch_match_t match)
+{
+	menusearch_fields_t f;
+	char terms[MENU_SEARCH_QUERY_CHARS + 1], *term, *next;
 	char seen[MENU_SEARCH_QUERY_CHARS + 2];
+	qboolean all_filler = true;
 	cvar_t *cv;
-	int score = 0;
+	int score = 0, matched = 0;
 
 	/* Normalize each callback result before fetching the next: providers are
 	 * free to return a pointer into a shared static buffer, so no two of these
 	 * strings may be held live at once. */
-	MenuSearch_Normalize(MenuSearch_Label(provider, index), label, sizeof(label));
-	MenuSearch_Normalize(provider->path, path, sizeof(path));
+	MenuSearch_Normalize(MenuSearch_Label(provider, index), f.label, sizeof(f.label));
+	MenuSearch_Normalize(provider->path, f.path, sizeof(f.path));
 	cv = provider->cvar_fn ? provider->cvar_fn(index) : NULL;
-	MenuSearch_Normalize(cv ? cv->name : "", cvarname, sizeof(cvarname));
-	MenuSearch_Normalize(provider->hint_fn ? provider->hint_fn(index) : NULL, hint, sizeof(hint));
-	MenuSearch_Normalize(provider->keywords_fn ? provider->keywords_fn(index) : NULL, keywords, sizeof(keywords));
-	q_snprintf(haystack, sizeof(haystack), "%s %s %s %s %s", label, path, cvarname, hint, keywords);
+	MenuSearch_Normalize(cv ? cv->name : "", f.cvarname, sizeof(f.cvarname));
+	MenuSearch_Normalize(provider->hint_fn ? provider->hint_fn(index) : NULL, f.hint, sizeof(f.hint));
+	MenuSearch_Normalize(provider->keywords_fn ? provider->keywords_fn(index) : NULL, f.keywords, sizeof(f.keywords));
+	MenuSearch_Normalize(MenuSearch_Description(provider, index), f.desc, sizeof(f.desc));
+
+	q_strlcpy(terms, query, sizeof(terms));
+	for (term = strtok(terms, " "); term && all_filler; term = strtok(NULL, " "))
+		all_filler = MenuSearch_IsFiller(term);
+
 	q_strlcpy(terms, query, sizeof(terms));
 	seen[0] = 0;
-
-	for (term = strtok(terms, " "); term; term = strtok(NULL, " "))
+	for (term = terms; term; term = next)
 	{
-		const char *match;
+		int term_score;
 
+		next = strchr(term, ' ');
+		if (next)
+			*next++ = 0;
 		/* A term repeated in the query must not score its item twice. */
-		if (MenuSearch_HasTerm(seen, term))
+		if (!*term || MenuSearch_HasTerm(seen, term))
 			continue;
 		q_strlcat(seen, term, sizeof(seen));
 		q_strlcat(seen, " ", sizeof(seen));
 
-		match = strstr(haystack, term);
-		if (!match)
+		if (!all_filler && MenuSearch_IsFiller(term))
 		{
-			int fuzzy_score = 0;
-			int field_score;
-
-			field_score = MenuSearch_FuzzyFieldScore(label, term);
-			if (field_score) fuzzy_score = q_max(fuzzy_score, field_score + 60);
-			field_score = MenuSearch_FuzzyFieldScore(cvarname, term);
-			if (field_score) fuzzy_score = q_max(fuzzy_score, field_score + 40);
-			field_score = MenuSearch_FuzzyFieldScore(keywords, term);
-			if (field_score) fuzzy_score = q_max(fuzzy_score, field_score + 25);
-			field_score = MenuSearch_FuzzyFieldScore(path, term);
-			if (field_score) fuzzy_score = q_max(fuzzy_score, field_score + 10);
-			field_score = MenuSearch_FuzzyFieldScore(hint, term);
-			if (field_score) fuzzy_score = q_max(fuzzy_score, field_score);
-			if (!fuzzy_score)
-				return 0;
-			score += fuzzy_score;
+			if (MenuSearch_MatchWord(f.label, term) == MENUSEARCH_WORD_WHOLE)
+				score += 60;
 			continue;
 		}
-		score += 100;
-		if (!strcmp(label, term)) score += 900;
-		else if (!strncmp(label, term, strlen(term))) score += 500;
-		else if (strstr(label, term)) score += 300;
-		else if (strstr(cvarname, term)) score += 180;
-		else if (strstr(keywords, term)) score += 140;
-		else if (strstr(path, term)) score += 100;
+		term_score = MenuSearch_TermScore(&f, term);
+		term_score = q_max(term_score, MenuSearch_SynonymScore(&f, term));
+		if (!term_score && match >= MENUSEARCH_MATCH_FUZZY)
+			term_score = MenuSearch_FuzzyScore(&f, term);
+		if (term_score)
+			matched++;
+		else if (match != MENUSEARCH_MATCH_PARTIAL)
+			return 0;
+		score += term_score;
 	}
-	if (!strcmp(label, query)) score += 1600;
-	else if (cvarname[0] && !strcmp(cvarname, query)) score += 1500;
-	else if (!strncmp(label, query, strlen(query))) score += 800;
+	if (!matched)
+		return 0;
+	if (match == MENUSEARCH_MATCH_PARTIAL)
+		score += matched * 1000;	/* more of the question answered comes first */
+	if (!strcmp(f.label, query)) score += 1600;
+	else if (f.cvarname[0] && !strcmp(f.cvarname, query)) score += 1500;
+	else if (!strncmp(f.label, query, strlen(query))) score += 800;
+	/* A menu row is easier to use than a console setting, so it goes first
+	 * unless the setting was asked for by name. */
+	if (MenuSearch_IsSettings(provider) && strcmp(f.label, query))
+		score = q_max(1, score / 20);
 	return score;
 }
 
@@ -25390,13 +25666,15 @@ static void MenuSearch_Rebuild(void)
 	char query[MENU_SEARCH_QUERY_CHARS + 1];
 	const menusearch_provider_t *old_provider = NULL;
 	int old_index = -1;
-	int p, i;
+	int match, p, i;
 
-	if (menusearch.cursor >= 0 && menusearch.cursor < menusearch.result_count)
+	/* A new query starts on its best match; a refresh keeps the selection. */
+	if (!strcmp(menusearch.query, menusearch.built_query) && menusearch.cursor >= 0 && menusearch.cursor < menusearch.result_count)
 	{
 		old_provider = menusearch.results[menusearch.cursor].provider;
 		old_index = menusearch.results[menusearch.cursor].index;
 	}
+	q_strlcpy(menusearch.built_query, menusearch.query, sizeof(menusearch.built_query));
 	MenuSearch_Normalize(menusearch.query, query, sizeof(query));
 	menusearch.empty_mode = query[0] == 0;
 	if (menu_search_debug.value)
@@ -25426,13 +25704,14 @@ static void MenuSearch_Rebuild(void)
 		return;
 	}
 
+	for (match = 0; match < MENUSEARCH_MATCH_COUNT && !menusearch.result_count; ++match)
 	for (p = 0; p < (int)Q_COUNTOF(menusearch_providers); ++p)
-		for (i = 0; i < menusearch_providers[p].count; ++i)
+		for (i = 0; i < MenuSearch_Count(&menusearch_providers[p]); ++i)
 		{
 			int score;
 			if (!MenuSearch_ItemAvailable(&menusearch_providers[p], i))
 				continue;
-			score = MenuSearch_Score(&menusearch_providers[p], i, query);
+			score = MenuSearch_Score(&menusearch_providers[p], i, query, (menusearch_match_t)match);
 			if (score)
 			{
 				int recent;
@@ -25563,6 +25842,7 @@ static void M_MenuSearch_Open(void)
 	if (menusearch.origin_state != m_state)
 		menusearch.query[0] = 0;
 	menusearch.origin_state = m_state;
+	MenuSearch_RefreshSettings();
 	M_TextField_Init(&menusearch.field, menusearch.query, MENU_SEARCH_QUERY_CHARS, false);
 	MenuSearch_Rebuild();
 	M_LivePreview_Reset();
@@ -25941,6 +26221,12 @@ static void M_MenuSearch_Draw(void)
 		selected = &menusearch.results[menusearch.cursor];
 		q_snprintf(detail, sizeof(detail), "%s > %s", selected->provider->path,
 			MenuSearch_Label(selected->provider, selected->index));
+		if (MenuSearch_IsSettings(selected->provider))
+		{	/* a bare cvar name says little, so explain it */
+			const char *desc = MenuSearch_Description(selected->provider, selected->index);
+			if (desc)
+				q_strlcpy(detail, desc, sizeof(detail));
+		}
 		if (Key_IsShortcutModifierDown())
 		{
 			cvar_t *cv = selected->provider->cvar_fn ? selected->provider->cvar_fn(selected->index) : NULL;
@@ -25953,7 +26239,7 @@ static void M_MenuSearch_Draw(void)
 		M_PrintScroll(MS_X(24), MS_B(164), 272 + MS_EXTRA_COLS * 8, detail, realtime, false);
 	}
 	else
-		M_Print(MS_X(24), MS_B(164), "Search covers native menu items");
+		M_Print(MS_X(24), MS_B(164), "Search covers menus and settings");
 	if (menusearch.status_until > realtime)
 		footer = menusearch.status;
 	M_PrintScroll(MS_X(24), MS_B(176), 272 + MS_EXTRA_COLS * 8, footer, 0.0, false);
@@ -26021,6 +26307,12 @@ static int MenuSearch_Validate(qboolean verbose)
 		for (i = 0; i < provider->count; ++i)
 		{
 			char expected[96], live[96];
+			const char *keywords = provider->keywords_fn ? provider->keywords_fn(i) : NULL;
+			if (keywords && strlen(keywords) > MENU_SEARCH_KEYWORD_CHARS)
+			{
+				Con_Printf("menu_search: %s[%d] keywords are too long\n", provider->id, i);
+				errors++;
+			}
 			if (!provider->expected_labels)
 				continue;
 			if (!provider->expected_labels[i][0])
@@ -34006,6 +34298,39 @@ M_GameOptions_CheckLeave
 Called when leaving Enter Level; validates and resolves priority with Select Level.
 ============
 */
+COMPILE_TIME_ASSERT(menusearch_gameoptions_count, Q_COUNTOF(menusearch_gameoptions_labels) == NUM_GAMEOPTIONS);
+
+static const char *MenuSearch_GameOptionsKeywords(int index)
+{
+	switch (index)
+	{
+	case GAMEOPTIONS_BEGIN: return "start host launch create server match";
+	case GAMEOPTIONS_MAXPLAYERS: return "maxplayers player slots limit host server size";
+	case GAMEOPTIONS_PUBLIC: return "sv_public private listed visible server browser host internet";
+	case GAMEOPTIONS_GAMETYPE: return "deathmatch dm cooperative coop mode host server";
+	case GAMEOPTIONS_TEAMPLAY: return "teams friendly fire ctf capture flag host server rules";
+	case GAMEOPTIONS_SKILL: return "difficulty easy normal hard nightmare monsters bots host";
+	case GAMEOPTIONS_FRAGLIMIT: return "fraglimit score kills win match end host rules";
+	case GAMEOPTIONS_TIMELIMIT: return "timelimit minutes match length duration end host rules";
+	case GAMEOPTIONS_MOD: return "game mod gamedir host server";
+	case GAMEOPTIONS_EPISODE: return "episode campaign mission pack map host";
+	case GAMEOPTIONS_LEVEL: return "map level start host";
+	case GAMEOPTIONS_SELECT_LEVEL: return "map browser choose pick list custom host";
+	case GAMEOPTIONS_ENTER_LEVEL: return "map name type custom host";
+	default: return NULL;
+	}
+}
+
+static qboolean M_MenuSearch_OpenGameOptionsItem(int index)
+{
+	m_multiplayer_cursor = MULTIPLAYER_NEWGAME;
+	/* Already here: only move, so a half-typed level name survives. */
+	if (m_state != m_gameoptions)
+		M_Menu_GameOptions_f();
+	gameoptions_cursor = index;
+	return true;
+}
+
 static void M_GameOptions_CheckLeave(void)
 {
 	if (!goptions_levelname[0])
@@ -51816,7 +52141,7 @@ static const char *MenuSearch_ExtrasKeywords(int index)
 	case EXTRAS_DOWNLOADPOLICY: return "downloads files allow block security server content";
 	case EXTRAS_CONNECTRETRIES: return "reconnect connection attempts retry timeout network";
 	case EXTRAS_QCEXTENSIONS: return "quakec qc mod extensions compatibility";
-	case EXTRAS_PREDICTION: return "network latency lag movement prediction interpolation";
+	case EXTRAS_PREDICTION: return "network latency lag movement prediction interpolation delay online";
 	case EXTRAS_AUTODEMO: return "automatic record recording replay demos";
 	case EXTRAS_PORTPINGPROBE: return "server query ping latency browser network";
 	case EXTRAS_SPAWNTRAINER: return "practice training spawn timing jump";
@@ -51828,10 +52153,10 @@ static const char *MenuSearch_ExtrasKeywords(int index)
 	case EXTRAS_LIVEPREVIEW: return "preview settings instant realtime";
 	case EXTRAS_TOOLTIPS: return "tooltips descriptions help captions explain";
 	case EXTRAS_DISCORD: return "discord status activity presence rich rpc webhook alerts community invite social privacy";
-	case EXTRAS_MODELVIEWER: return "models browser inspect preview mdl";
+	case EXTRAS_MODELVIEWER: return "models browser inspect preview mdl md3 md5";
 	case EXTRAS_SAVING: return "savegame autosave autoload checkpoints";
 	case EXTRAS_SHORTCUTS: return "hotkeys keyboard keys commands reference";
-	case EXTRAS_VERSION: return "about build release commit revision information";
+	case EXTRAS_VERSION: return "about build release commit revision information update upgrade latest";
 	default: return NULL;
 	}
 }
@@ -52543,49 +52868,56 @@ static const char *M_Tooltip_Lookup(const char *name)
 	return Desc_Short(name);
 }
 
-static const char *M_Tooltip_Text(const menusearch_provider_t *p, int index)
+/* The cvar or command a row stands for, or NULL. */
+static const char *M_Tooltip_Name(const menusearch_provider_t *p, int index, char *name, size_t size)
 {
 	cvar_t *cv = p->cvar_fn ? p->cvar_fn(index) : NULL;
-	const char *hint, *text;
-	char name[64];
+	const char *hint;
 	size_t len;
 
 	if (cv && cv->name)
-		return M_Tooltip_Lookup(cv->name);
+		return cv->name;
 	hint = p->hint_fn ? p->hint_fn(index) : NULL;
 	if (!hint || !*hint)
 		return NULL;
 	if (!q_strncasecmp(hint, "cmd ", 4))
 		hint += 4;
 	len = strcspn(hint, " ,");
-	if (!len || len >= sizeof(name))
+	if (!len || len >= size)
 		return NULL;
 	memcpy(name, hint, len);
 	name[len] = 0;
-	text = M_Tooltip_Lookup(name);
-	return text;
+	return name;
+}
+
+static const char *M_Tooltip_Text(const menusearch_provider_t *p, int index)
+{
+	char buf[64];
+	const char *name = M_Tooltip_Name(p, index, buf, sizeof(buf));
+
+	return name ? M_Tooltip_Lookup(name) : NULL;
 }
 
 /* Rows whose cvar is shared, or doesn't describe what the row does. */
-static const char *M_Tooltip_Override(int index)
+static const char *M_Tooltip_Override(const menusearch_provider_t *p, int index)
 {
-	switch (m_state)
+	switch (p - menusearch_providers)
 	{
-	case m_mouse:
+	case MENUSEARCH_PROVIDER_MOUSE:
 		if (index == MOUSE_ALWAYSMLOOK)
 			return "Lets the mouse look up and down. When off, moving it up or down walks you forward or back";
 		if (index == MOUSE_PITCHMODE)
 			return "Look straight up and down, or use original Quake's tighter limits";
 		break;
-	case m_game:
+	case MENUSEARCH_PROVIDER_GAME:
 		if (index == GAME_TEXTURELESS)
 			return "Replaces wall and floor textures with flat colors";
 		break;
-	case m_saving:
+	case MENUSEARCH_PROVIDER_SAVING:
 		if (index == SAVING_INDICATOR)
 			return "Shows a disk icon in the top right corner while the game is saving";
 		break;
-	case m_demooptions:
+	case MENUSEARCH_PROVIDER_DEMOOPTIONS:
 		if (index == DEMOOPTIONS_MINFRAMES)
 			return "Hides demos with fewer frames than this from the demo list";
 		if (index == DEMOOPTIONS_MINFRAMES_DELETE)
@@ -52595,6 +52927,102 @@ static const char *M_Tooltip_Override(int index)
 		break;
 	}
 	return NULL;
+}
+
+static const char *MenuSearch_Description(const menusearch_provider_t *provider, int index)
+{
+	char buf[64];
+	const char *text;
+
+	switch (provider - menusearch_providers)
+	{
+	case MENUSEARCH_PROVIDER_SKYWIND:		return menu_tooltip_skywind[index];
+	case MENUSEARCH_PROVIDER_PLAYERXRAY:	return menu_tooltip_playerxray[index];
+	case MENUSEARCH_PROVIDER_SETUP:			return menu_tooltip_setup[index];
+	case MENUSEARCH_PROVIDER_GAMEOPTIONS:	return menu_tooltip_gameoptions[index];
+	case MENUSEARCH_PROVIDER_KEYS:			return Desc_Short(quakebindnames[index].cmd);
+	case MENUSEARCH_PROVIDER_DOWNLOADMAPS:	return Desc_Short("menu_downloadmaps");
+	case MENUSEARCH_PROVIDER_DOWNLOADMODS:	return Desc_Short("menu_downloadmods");
+	default:								break;
+	}
+	text = M_Tooltip_Override(provider, index);
+	if (text)
+		return text;
+	/* unlike the footer, search also wants the self-explanatory rows */
+	text = M_Tooltip_Name(provider, index, buf, sizeof(buf));
+	return text ? Desc_Short(text) : NULL;
+}
+
+/* Described cvars that no menu row covers, one flag per description. Rebuilt
+ * each time search opens, since mods register cvars as they load. */
+static byte *menusearch_settings;
+static int menusearch_settings_count;
+
+static void MenuSearch_RefreshSettings(void)
+{
+	const char *name;
+	int i, p;
+
+	free(menusearch_settings);
+	menusearch_settings_count = Desc_Count();
+	menusearch_settings = (byte *)calloc(q_max(1, menusearch_settings_count), 1);
+	if (!menusearch_settings)
+		menusearch_settings_count = 0;
+	for (i = 0; i < menusearch_settings_count; ++i)
+	{
+		cvar_t *cv = Desc_Get(i, &name, NULL, NULL) ? Cvar_FindVar(name) : NULL;
+
+		/* Results show values, so credentials never qualify. An alias would
+		 * list its target twice. */
+		menusearch_settings[i] = cv && !strcmp(cv->name, name) &&
+			!(cv->flags & (CVAR_ROM | CVAR_SECRET)) && !strstr(name, "password");
+	}
+	for (p = 0; p < MENUSEARCH_PROVIDER_SETTINGS; ++p)
+	{
+		int row;
+		for (row = 0; row < menusearch_providers[p].count; ++row)
+		{
+			char buf[64];
+			const char *covered = M_Tooltip_Name(&menusearch_providers[p], row, buf, sizeof(buf));
+			for (i = 0; covered && i < menusearch_settings_count; ++i)
+				if (menusearch_settings[i] && Desc_Get(i, &name, NULL, NULL) && !q_strcasecmp(name, covered))
+				{
+					menusearch_settings[i] = false;
+					break;
+				}
+		}
+	}
+}
+
+static const char *MenuSearch_SettingText(int index)
+{
+	const char *name;
+	return Desc_Get(index, &name, NULL, NULL) ? name : "";
+}
+
+static cvar_t *MenuSearch_SettingCvar(int index)
+{
+	return Cvar_FindVar(MenuSearch_SettingText(index));
+}
+
+static qboolean MenuSearch_SettingAvailable(int index)
+{
+	return index < menusearch_settings_count && menusearch_settings[index] && MenuSearch_SettingCvar(index);
+}
+
+/* Opens the console with the name typed in, ready for a value. Running the bare
+ * name prints the current value and description above it. */
+static qboolean M_MenuSearch_OpenSettingItem(int index)
+{
+	const char *name = MenuSearch_SettingText(index);
+
+	m_state = m_none;
+	Con_ToggleConsole_f();
+	q_snprintf(key_lines[edit_line], sizeof(key_lines[edit_line]), "]%s ", name);
+	key_linepos = strlen(key_lines[edit_line]);
+	Key_ConsoleUndoReset();
+	Cbuf_AddText(va("%s\n", name));
+	return true;
 }
 
 static const char *M_Tooltip_LanConfig(int index)
@@ -52642,7 +53070,7 @@ static const char *M_Tooltip_Caption(int *index, int *bottom)
 	p = M_Tooltip_Current(index, bottom);
 	if (!p)
 		return NULL;
-	text = M_Tooltip_Override(*index);
+	text = M_Tooltip_Override(p, *index);
 	return text ? text : M_Tooltip_Text(p, *index);
 }
 

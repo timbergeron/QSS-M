@@ -8,6 +8,7 @@ engine shows about cvars and commands:
 - the line printed under a bare cvar query such as `fov` (Short Description)
 - `describe <name>` (Description, falling back to Short Description)
 - `apropos` / `find`, which also match description text
+- Ctrl/Cmd-K menu search, which ranks description matches below names and keywords
 
 The engine never reads the sheet. It reads `misc/descriptions.json` from
 `qssm.pak`, so the text works offline and changes only when a new package is
