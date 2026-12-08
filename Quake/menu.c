@@ -1083,6 +1083,15 @@ void M_PrintWhite (int cx, int cy, const char *str)
 	Draw_String (cx, cy, str);
 }
 
+/* One centered line in the footer tooltip style, for menus that reserve their
+   own hint row. Menus with free space below use M_SetMenuHint instead. */
+#define MENU_HINT_ALPHA 0.6f
+static void M_PrintHint (int y, const char *text)
+{
+	M_PrintRGBA (q_max (m_left, 160 - (int)strlen (text) * 4), y, text,
+		CL_PLColours_Parse ("0xffffff"), MENU_HINT_ALPHA, false);
+}
+
 void M_DrawTransPic (int x, int y, qpic_t *pic)
 {
 	Draw_Pic (x, y, pic); //johnfitz -- simplified becuase centering is handled elsewhere
@@ -8083,7 +8092,7 @@ void M_DownloadMaps_Draw(void)
 			tooltip = "already installed";
 
 		if (tooltip)
-			M_PrintWhite(x, y + downloadmapsmenu.list.viewsize * 8 + 16, tooltip);
+			M_PrintHint(y + downloadmapsmenu.list.viewsize * 8 + 16, tooltip);
 	}
 
 	if (downloadmapsmenu.list.search.len > 0)
@@ -9241,7 +9250,7 @@ void M_Setup_Draw (void)
 	M_DrawColorBar_Bot (64, SETUP_PANTS_BAR_Y, atoi(CL_PLColours_ToString (setup_bottom))); // woods #colorbar
 
 	if (!rgbactive && (setup_cursor == SETUP_CURSOR_SHIRT || setup_cursor == SETUP_CURSOR_PANTS)) // woods
-		M_PrintRGBA (64, 188, "+shift for RGB colors", CL_PLColours_Parse ("0xffffff"), 0.6f, false); // woods
+		M_SetMenuHint ("+shift for RGB colors", false); // woods
 
 	M_DrawTextBox (64, setup_cursor_table[SETUP_CURSOR_ACCEPT] - 8, 14, 1);  // woods #namemaker
 	M_Print (72, setup_cursor_table[SETUP_CURSOR_ACCEPT], "Accept Changes"); // woods #colorbar
@@ -9818,7 +9827,7 @@ void M_NameHistory_Draw (void)
 		M_PrintWhite (x, y + namehistorymenu.list.viewsize * 8 + 12, line);
 	}
 
-	M_Print (x, y + 2 + namehistorymenu.list.viewsize * 8 + 20,
+	M_PrintHint (y + 2 + namehistorymenu.list.viewsize * 8 + 20,
 		KEY_SHORTCUT_MODIFIER_NAME_LOWER "+backspace: delete");
 }
 
@@ -12399,7 +12408,7 @@ void M_Keys_Draw(void)
 			hint = va("%s = change, %s = clear", Key_KeynumToFriendlyString(K_ENTER), Key_KeynumToFriendlyString(K_BACKSPACE));
 		}
 
-		M_PrintWhite((320 - 8 * (int)strlen(hint)) / 2, M_BOTTOM(182), hint);
+		M_PrintHint(M_BOTTOM(182), hint);
 	}
 }
 
@@ -16705,11 +16714,7 @@ void M_Sky_Draw(void)
 	}
 
 	if (sky_field_editing)
-	{
-		const char *hint = "Tab completes, Enter applies, Esc cancels";
-		M_PrintRGBA((320 - (int)strlen(hint) * 8) / 2, 160, hint,
-			CL_PLColours_Parse("0xffffff"), 0.5f, false);
-	}
+		M_SetMenuHint("Tab completes, Enter applies, Esc cancels", false);
 }
 
 void M_Sky_Key(int k)
@@ -17177,9 +17182,9 @@ void M_SkyboxViewer_Draw(void)
 
 	if (selected)
 		M_PrintScroll(m_left + 16, SKYBOXVIEWER_DETAIL_Y, m_width - 32, selected->name, realtime, false);
-	M_PrintRGBA(m_left + 16, SKYBOXVIEWER_DETAIL_Y + 8,
-		"drag: look  wheel: zoom  Home: reset  Enter: use",
-		CL_PLColours_Parse("0xffffff"), 0.5f, false);
+	M_PrintHint(SKYBOXVIEWER_DETAIL_Y + 8, m_width >= 48 * 8 ?
+		"drag: look  wheel: zoom  Home: reset  Enter: use" :
+		"wheel: zoom  Home: reset  Enter: use");
 
 	if (skyboxviewermenu.list.search.len > 0)
 	{
@@ -23002,7 +23007,7 @@ void M_Console_Draw(void)
 	else if (consolemenu.search.len == 0 && console_cursor == CONSOLE_CONCOLOR)
 		M_SetMenuHint("+shift for RGB colors", false);
 	else if (consolemenu.search.len == 0 && console_cursor == CONSOLE_ANNOUNCE_TRANSFER)
-		M_SetMenuHint("Tell players your destination when switching servers.", true);
+		M_SetMenuHint("Tell players your destination when switching servers", true);
 
 	// Draw search box if search is active
 	if (consolemenu.search.len > 0)
@@ -23360,7 +23365,8 @@ static void M_Translate_PrintWrapped (int y, const char *text, int lines, qboole
 			if (word) length = word;
 		}
 		memcpy(line, text, length); line[length] = 0;
-		M_PrintWhite(centered ? (320 - (int)length * 8) / 2 : 16, y, line);
+		if (centered) M_PrintHint(y, line);
+		else M_PrintWhite(16, y, line);
 		text += length;
 		while (*text == ' ') text++;
 		y += 8;
@@ -23760,14 +23766,20 @@ static int M_Translate_ShortcutX (void)
 	return (320 - (int)strlen(KEY_SHORTCUT_MODIFIER_NAME_LOWER "+ a:add  e:edit  backspace:remove") * 8) / 2;
 }
 
+static void M_Translate_PrintShortcut (int x, const char *text, qboolean enabled)
+{
+	M_PrintRGBA(x, TRANSLATE_SHORTCUT_Y, text, CL_PLColours_Parse("0xffffff"),
+		enabled ? MENU_HINT_ALPHA : MENU_HINT_ALPHA * 0.5f, false);
+}
+
 static void M_Translate_DrawShortcuts (void)
 {
 	int x = M_Translate_ShortcutX();
-	M_Print(x, TRANSLATE_SHORTCUT_Y, KEY_SHORTCUT_MODIFIER_NAME_LOWER "+ ");
+	M_Translate_PrintShortcut(x, KEY_SHORTCUT_MODIFIER_NAME_LOWER "+ ", true);
 	x += ((int)strlen(KEY_SHORTCUT_MODIFIER_NAME_LOWER) + 2) * 8;
-	M_Translate_PrintMaybeDim(x, TRANSLATE_SHORTCUT_Y, "a:add", translatemenu.can_add);
-	M_Translate_PrintMaybeDim(x + 56, TRANSLATE_SHORTCUT_Y, "e:edit", translatemenu.adding || M_Translate_PlayerIndex() >= 0);
-	M_Translate_PrintMaybeDim(x + 120, TRANSLATE_SHORTCUT_Y, "backspace:remove", !translatemenu.adding && M_Translate_PlayerIndex() >= 0);
+	M_Translate_PrintShortcut(x, "a:add", translatemenu.can_add);
+	M_Translate_PrintShortcut(x + 56, "e:edit", translatemenu.adding || M_Translate_PlayerIndex() >= 0);
+	M_Translate_PrintShortcut(x + 120, "backspace:remove", !translatemenu.adding && M_Translate_PlayerIndex() >= 0);
 }
 
 static void M_Translate_Draw (void)
@@ -26991,7 +27003,7 @@ static void Tools_DrawHint(tools_hit_t hover)
 	else
 		hint = "Enter copy  Tab next  Esc back";
 
-	M_Print((320 - (int)strlen(hint) * 8) / 2, TOOLS_HINT_Y, hint);
+	M_PrintHint(TOOLS_HINT_Y, hint);
 }
 
 static void Tools_Copy(qboolean hex)
@@ -28293,51 +28305,25 @@ void M_Discord_Draw(void)
 	M_DrawCharacter(160, DISCORD_ROW_Y(discordmenu.cursor),
 		12 + ((int)(realtime * 4) & 1));
 
+	/* the rows' own descriptions are in M_Tooltip_Override */
 	if (discordmenu.editing)
+		M_SetMenuHint("Enter saves, Esc cancels. Leave empty to clear", false);
+	else if (discordmenu.cursor == DISCORD_JOIN && !discordmenu.search.len)
 	{
-		M_PrintWhite(8, 104, "Enter saves; Esc cancels; submit an");
-		M_PrintWhite(8, 112, "empty field to clear");
-	}
-	else if (discordmenu.cursor == DISCORD_WEBHOOK)
-	{
-		M_PrintWhite(8, 104, "Forwards background mentions and direct");
-		M_PrintWhite(8, 112, "messages");
-	}
-	else if (discordmenu.cursor == DISCORD_ACTIVITY)
-	{
-		M_PrintWhite(8, 104, "Controls what Discord shows about your");
-		M_PrintWhite(8, 112, "QSS-M activity");
-	}
-	else if (discordmenu.cursor == DISCORD_TEST)
-	{
-		M_PrintWhite(8, 104, "Sends a test message to the configured");
-		M_PrintWhite(8, 112, "webhook");
-	}
-	else if (discordmenu.cursor == DISCORD_JOIN)
-	{
-		const char *tooltip = "Join NetQuake Players Discord";
-		const char *count_text;
-		char count_buffer[16];
+		static char online_text[32];
 		int online_count;
-		int count_x;
 
-		M_PrintWhite((320 - 8 * strlen(tooltip)) / 2, 104, tooltip);
 		switch (Discord_CommunityStatus(&online_count))
 		{
 		case DISCORD_COMMUNITY_READY:
-			q_snprintf(count_buffer, sizeof(count_buffer), "%d", online_count);
-			count_text = " online";
-			count_x = (320 - 8 * (strlen(count_buffer) + strlen(count_text))) / 2;
-			M_Print2(count_x, 112, count_buffer);
-			M_PrintWhite(count_x + 8 * strlen(count_buffer), 112, count_text);
+			q_snprintf(online_text, sizeof(online_text), "%d online", online_count);
+			M_SetMenuHint(online_text, false);
 			break;
 		case DISCORD_COMMUNITY_ERROR:
-			count_text = "Discord count unavailable";
-			M_PrintWhite((320 - 8 * strlen(count_text)) / 2, 112, count_text);
+			M_SetMenuHint("Discord count unavailable", false);
 			break;
 		default:
-			count_text = "Checking Discord";
-			M_PrintWhite((320 - 8 * strlen(count_text)) / 2, 112, count_text);
+			M_SetMenuHint("Checking Discord", false);
 			break;
 		}
 	}
@@ -32961,7 +32947,7 @@ void M_History_Draw(void)
 		if (historymenu.list.scroll + historymenu.list.viewsize < historymenu.list.numitems)
 			M_DrawEllipsisBar(x, y + historymenu.list.viewsize * 8, cols);
 	}
-	M_PrintWhite(x, y + 2 + historymenu.list.viewsize * 8 + 10,
+	M_PrintHint(y + 2 + historymenu.list.viewsize * 8 + 10,
 		KEY_SHORTCUT_MODIFIER_NAME_LOWER "+backspace: delete");
 }
 
@@ -33252,7 +33238,7 @@ void M_Bookmarks_Draw(void)
 			M_DrawEllipsisBar(x, y + bookmarksmenu.list.viewsize * 8, cols);
 	}
 
-	M_Print(x, y + 2 + bookmarksmenu.list.viewsize * 8 + 20,
+	M_PrintHint(y + 2 + bookmarksmenu.list.viewsize * 8 + 20,
 		KEY_SHORTCUT_MODIFIER_NAME_LOWER "+  a:add  e:edit  backspace:delete");
 }
 
@@ -43113,7 +43099,7 @@ void M_DownloadMods_Draw(void)
 	selected_item = M_DownloadMods_SelectedItem();
 	if (downloadmodsfetch.active)
 	{
-		Draw_StringGradientSweep(x, y + downloadmodsmenu.list.viewsize * 8 + 16,
+		Draw_StringGradientSweep(160 - 20 * 4, y + downloadmodsmenu.list.viewsize * 8 + 16,
 			"refreshing mods list", 96.0f, 48.0f, 1.0f, true);
 	}
 	else if (downloadmodsmenu.list.search.len == 0 && selected_item)
@@ -43137,7 +43123,7 @@ void M_DownloadMods_Draw(void)
 			tooltip = "enter to download";
 
 		if (tooltip)
-			M_PrintWhite(x, y + downloadmodsmenu.list.viewsize * 8 + 16, tooltip);
+			M_PrintHint(y + downloadmodsmenu.list.viewsize * 8 + 16, tooltip);
 	}
 
 	if (downloadmodsmenu.list.search.len > 0)
@@ -48817,7 +48803,7 @@ void M_AudioBrowser_Draw(void)
 	else if (audiomenu.status[0] && realtime - audiomenu.status_time < 2.0)
 		M_PrintScroll(AUDIO_LIST_X, M_BOTTOM(184), m_width - 32, audiomenu.status, realtime, false);
 	else
-		M_Print(m_left + (m_width - (int)strlen(bottom_hints) * 8) / 2, M_BOTTOM(184), bottom_hints);
+		M_PrintHint(M_BOTTOM(184), bottom_hints);
 }
 
 void M_AudioBrowser_Key(int key)
@@ -52635,11 +52621,11 @@ void M_PakLoading_Draw(void)
 		M_DrawListSearch(x - 8, M_BOTTOM(176), 32, list->search.text, list->search.len, matched);
 	}
 	else if (!pak_reorder_enabled)
-		M_PrintWhite(x, M_BOTTOM(180), "Re-ordering disabled");
+		M_PrintHint(M_BOTTOM(180), "Re-ordering disabled");
 	else if (pakmenu.dragging)
-		M_PrintWhite(x, M_BOTTOM(180), "Arrows: Move  Enter/Space: Drop");
+		M_PrintHint(M_BOTTOM(180), "Arrows: Move  Enter/Space: Drop");
 	else
-		M_PrintWhite(x, M_BOTTOM(180), "Enter/Space: Grab  Arrows: Move");
+		M_PrintHint(M_BOTTOM(180), "Enter/Space: Grab  Arrows: Move");
 }
 
 void M_PakLoading_Key(int k)
@@ -52803,10 +52789,10 @@ static const char * const menu_tooltip_skip[] = {
 /* Skywind's four sliders all live in one r_skywind cvar, so the sheet has
    no row per slider. */
 static const char * const menu_tooltip_skywind[SKYWIND_ITEMS] = {
-	"How fast the sky drifts. Negative values reverse it, and 0 stops it.",
-	"The compass direction the sky drifts toward.",
-	"Tilts the drift up or down.",
-	"Seconds per drift cycle. Longer feels calmer.",
+	"How fast the sky drifts. Negative values reverse it, and 0 stops it",
+	"The compass direction the sky drifts toward",
+	"Tilts the drift up or down",
+	"Seconds per drift cycle. Longer feels calmer",
 };
 
 /* Player Xray packs every row into one r_player_xray cvar. */
@@ -52894,7 +52880,7 @@ static const menusearch_provider_t *M_Tooltip_Current(int *index, int *bottom)
 		// rows plus the "more below" ellipsis bar
 		*bottom = CONTROLLER_TOP_Y + (q_min(M_Controller_GetVisibleItemCount(), CONTROLLER_MAX_VISIBLE) + 1) * 8;
 		break;
-	case m_sky:			provider = MENUSEARCH_PROVIDER_SKY; *index = sky_cursor; break;
+	case m_sky:			if (!sky_field_editing) { provider = MENUSEARCH_PROVIDER_SKY; *index = sky_cursor; } break;
 	case m_voip:		provider = MENUSEARCH_PROVIDER_VOIP; *index = voip_cursor; break;
 	case m_crosshair:	if (!crosshairmenu.search.len) { provider = MENUSEARCH_PROVIDER_CROSSHAIR; *index = crosshair_cursor; } break;
 	case m_extras:
@@ -52908,7 +52894,8 @@ static const menusearch_provider_t *M_Tooltip_Current(int *index, int *bottom)
 	case m_saving:		provider = MENUSEARCH_PROVIDER_SAVING; *index = saving_cursor; break;
 	case m_startup:		if (!startupmenu.search.len && !startupmenu.custom_editing) { provider = MENUSEARCH_PROVIDER_STARTUP; *index = startup_cursor; } break;
 	case m_demooptions:	if (!demooptionsmenu.search.len) { provider = MENUSEARCH_PROVIDER_DEMOOPTIONS; *index = demooptions_cursor; } break;
-	default:			break;	// Discord and Translate draw their own help
+	case m_discord:		if (!discordmenu.search.len && !discordmenu.editing) { provider = MENUSEARCH_PROVIDER_DISCORD; *index = discordmenu.cursor; } break;
+	default:			break;	// Translate draws its own help
 	}
 	if (provider < 0 || *index < 0 || *index >= menusearch_providers[provider].count)
 		return NULL;
@@ -52979,6 +52966,16 @@ static const char *M_Tooltip_Override(const menusearch_provider_t *p, int index)
 			return "Hides demos with fewer frames than this from the demo list";
 		if (index == DEMOOPTIONS_MINFRAMES_DELETE)
 			return "Hide only keeps short demos on disk. Hide & delete also deletes new recordings that are too short";
+		break;
+	case MENUSEARCH_PROVIDER_DISCORD:
+		if (index == DISCORD_ACTIVITY)
+			return "Controls what Discord shows about your QSS-M activity";
+		if (index == DISCORD_WEBHOOK)
+			return "Forwards mentions and direct messages to Discord while the game is in the background";
+		if (index == DISCORD_TEST)
+			return "Sends a test message to the configured webhook";
+		if (index == DISCORD_JOIN)
+			return "Join the NetQuake Players Discord";
 		break;
 	default:
 		break;
@@ -53235,6 +53232,6 @@ static void M_DrawTooltip(void)
 		int hcount = M_Tooltip_Wrap(hint, q_max(cols, 32), hlines, MENU_TOOLTIP_MAX_LINES);
 		for (i = 0; i < hcount; i++)
 			M_PrintRGBA(160 - (int)strlen(hlines[i]) * 4, top + (count + i) * MENU_TOOLTIP_LINE,
-				hlines[i], CL_PLColours_Parse("0xffffff"), 0.6f, false);
+				hlines[i], CL_PLColours_Parse("0xffffff"), MENU_HINT_ALPHA, false);
 	}
 }

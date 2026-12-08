@@ -61,7 +61,9 @@ Two-line and three-line captions are balanced: the fewest lines that fit, split
 to near-equal widths so no word is left on its own. A menu's own short hint
 ("+shift for RGB colors", "strength 0 = disabled") goes through
 `M_SetMenuHint` and is drawn in the same slot under the caption, so the caption
-never jumps when a hint comes and goes. Skywind's four sliders share one
+never jumps when a hint comes and goes. Menus that reserve their own hint row
+(list menus, the color picker) draw it with `M_PrintHint`, in the same style.
+Skywind's four sliders share one
 `r_skywind` cvar, so their captions live in `menu_tooltip_skywind` in `menu.c`
 rather than in the sheet.
 
