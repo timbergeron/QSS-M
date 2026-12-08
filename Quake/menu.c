@@ -80,6 +80,7 @@ void (*vid_menumousefn)(int cx, int cy); // woods #mousemenu
 
 enum m_state_e m_state;
 int m_mousex, m_mousey; // woods #mousemenu
+static float m_mousex_exact, m_mousey_exact; /* same point before rounding to menu units */
 
 /* woods -- usable menu area in CANVAS_MENU units (iw). The classic slot is
    (0,0)-(320,200); list menus grow into the extra room a larger window gives
@@ -21519,20 +21520,15 @@ static struct
 void renderCircle(float cx, float cy, float r, int num_segments, float line_width);
 void renderSmoothDot(float cx, float cy, float size);
 
-void M_DrawMenuCrosshair(int x, int y)
+/* maxscale caps the size in menu units so a preview can stay inside its frame */
+static void M_DrawMenuCrosshairColor(int x, int y, plcolour_t color, float maxscale)
 {
 	float base_scale = CLAMP(1.0f, scr_crosshairscale.value, 10.0f);
 	float menu_scale = q_min((float)glwidth / 320.0f, (float)glheight / 200.0f);
 	menu_scale = CLAMP(1.0f, scr_menuscale.value, menu_scale);
 
 	// Adjust scale to match viewport
-	float s = (base_scale / menu_scale) / 1.0f;
-
-	plcolour_t color;
-	if (strcmp(scr_crosshaircolor.string, "") == 0)
-		color = CL_PLColours_Parse("0xffffff");
-	else
-		color = CL_PLColours_Parse(scr_crosshaircolor.string);
+	float s = q_min(base_scale / menu_scale, maxscale);
 
 	plcolour_t outline = CL_PLColours_Parse("0x000000");
 	float alpha = scr_crosshairalpha.value;
@@ -21679,6 +21675,12 @@ void M_DrawMenuCrosshair(int x, int y)
 	// Restore matrix and GL state
 	glPopMatrix();
 	glPopAttrib();
+}
+
+void M_DrawMenuCrosshair(int x, int y)
+{
+	const char *color = scr_crosshaircolor.string[0] ? scr_crosshaircolor.string : "0xffffff";
+	M_DrawMenuCrosshairColor(x, y, CL_PLColours_Parse(color), 10.0f);
 }
 
 static plcolour_t Tools_ColorFromRGB(byte r, byte g, byte b);
@@ -26429,60 +26431,70 @@ void M_MenuSearch_CloseForVideoRestart(void)
 
 /* end MENU SEARCH */
 
-#define TOOLS_PICKER_WIDTH 192
-#define TOOLS_PICKER_HEIGHT 96
-#define TOOLS_SLIDER_HEIGHT 12
-#define TOOLS_SLIDER_GAP 12
-#define TOOLS_INFO_TOP_GAP 12
-#define TOOLS_HINT_GAP 8
+/* Color picker: a saturation/brightness field, a hue bar, and one row with the
+   new and old colors, their values, and the caller's own preview. */
+#define TOOLS_X 40
+#define TOOLS_WIDTH 240
+#define TOOLS_TITLE_Y 12
+#define TOOLS_AREA_Y 28
+#define TOOLS_AREA_HEIGHT 88
+#define TOOLS_AREA_RADIUS 4
+#define TOOLS_HUE_Y 127
+#define TOOLS_HUE_HEIGHT 8
+#define TOOLS_HUE_CAP (TOOLS_HUE_HEIGHT / 2)
+#define TOOLS_HUE_SPAN (TOOLS_WIDTH - 2 * TOOLS_HUE_CAP)
+#define TOOLS_HUE_SLOP 5		/* extra grab room above and below the thin bar */
+#define TOOLS_INFO_Y 147
+#define TOOLS_INFO_HEIGHT 32
+#define TOOLS_INFO_GAP 6
+#define TOOLS_VALUE_WIDTH 132
+#define TOOLS_VALUE_PAD 6
+#define TOOLS_VALUE_HEIGHT (TOOLS_INFO_HEIGHT / 2)
+#define TOOLS_PREVIEW_WIDTH 36
+#define TOOLS_PREVIEW_X (TOOLS_X + TOOLS_WIDTH - TOOLS_PREVIEW_WIDTH)
+#define TOOLS_HINT_Y 188
 
-#define TOOLS_PICKER_Y 24
-#define TOOLS_SLIDER_Y (TOOLS_PICKER_Y + TOOLS_PICKER_HEIGHT + TOOLS_SLIDER_GAP)
-#define TOOLS_INFO_Y (TOOLS_SLIDER_Y + TOOLS_SLIDER_HEIGHT + TOOLS_INFO_TOP_GAP)
-#define TOOLS_HINT_Y (TOOLS_INFO_Y + Tools_TextBoxPixelHeight(1) + TOOLS_HINT_GAP)
-
-#define TOOLS_HEX_BOX_WIDTH 11
-#define TOOLS_RGB_BOX_WIDTH 17
-#define TOOLS_SWATCH_WIDTH 32
-#define TOOLS_SWATCH_GAP 8
-#define TOOLS_INFO_GAP 16
-
-#define TOOLS_SAT_STEP (1.0f / (TOOLS_PICKER_WIDTH - 1))
-#define TOOLS_VAL_STEP (1.0f / (TOOLS_PICKER_HEIGHT - 1))
-#define TOOLS_HUE_STEP (1.0f / (TOOLS_PICKER_WIDTH - 1))
+#define TOOLS_AREA_STEP 0.01f
+#define TOOLS_HUE_STEP (1.0f / 360.0f)
+#define TOOLS_HUE_WHEEL_STEP (1.0f / 72.0f)
+#define TOOLS_KNOB_RADIUS 4.5f
+#define TOOLS_KNOB_GROW 1.5f
+#define TOOLS_ROUND_SEGMENTS 12
+#define TOOLS_ROUND_POINTS (4 * (TOOLS_ROUND_SEGMENTS + 1))
 
 enum
 {
 	TOOLS_FOCUS_AREA,
-	TOOLS_FOCUS_HUE
+	TOOLS_FOCUS_HUE,
+	TOOLS_FOCUS_COUNT
 };
+
+typedef enum
+{
+	TOOLS_HIT_NONE,
+	TOOLS_HIT_AREA,
+	TOOLS_HIT_HUE,
+	TOOLS_HIT_ORIGINAL,
+	TOOLS_HIT_HEX,
+	TOOLS_HIT_RGB
+} tools_hit_t;
 
 static struct
 {
 	float hue;
 	float saturation;
 	float value;
+	byte rgb[3];			/* exact color; typed and pasted values never drift through HSV */
+	byte original[3];
 	int focus;
+	float focus_grow[TOOLS_FOCUS_COUNT];
+	double last_draw;
 	qboolean dragging_area;
 	qboolean dragging_hue;
-	qboolean initialized;
+	char hex[7];			/* digits typed so far, empty when not typing */
+	char copied[24];
+	double copied_until;
 } toolsmenu;
-static double toolsmenu_hex_flash_until;
-static double toolsmenu_rgb_flash_until;
-
-typedef struct
-{
-	qboolean attempted;
-	qboolean ready;
-	GLuint program;
-	GLint u_ring_color;
-	GLint u_fill_color;
-	GLint u_radius;
-	GLint u_ring_width;
-	GLint u_aa_width;
-} tools_circle_shader_t;
-
-static tools_circle_shader_t tools_circle_shader;
 
 static qboolean ColorPicker_CanApply(void)
 {
@@ -26500,9 +26512,7 @@ static void ColorPicker_ReturnToParent(qboolean apply)
 	{
 		if (apply)
 		{
-			byte rgb[3];
-			hsvtorgb(toolsmenu.hue, toolsmenu.saturation, toolsmenu.value, rgb);
-			plcolour_t c = Tools_ColorFromRGB(rgb[0], rgb[1], rgb[2]);
+			plcolour_t c = Tools_ColorFromRGB(toolsmenu.rgb[0], toolsmenu.rgb[1], toolsmenu.rgb[2]);
 			Cvar_Set("scr_crosshaircolor", CL_PLColours_ToString(c));
 			q_strlcpy(last_crosshair_color, CL_PLColours_ToString(c), sizeof(last_crosshair_color));
 		}
@@ -26517,88 +26527,9 @@ static void ColorPicker_ReturnToParent(qboolean apply)
 		M_Menu_Options_f();
 }
 
-static float Tools_Clamp01(float value)
-{
-	if (value < 0.0f)
-		return 0.0f;
-	if (value > 1.0f)
-		return 1.0f;
-	return value;
-}
-
 static float Tools_WrapHue(float value)
 {
-	while (value < 0.0f)
-		value += 1.0f;
-	while (value >= 1.0f)
-		value -= 1.0f;
-	return value;
-}
-
-static int Tools_TextBoxPixelWidth(int width)
-{
-	return (width + 2) * 8;
-}
-
-static int Tools_TextBoxPixelHeight(int lines)
-{
-	return (lines + 2) * 8;
-}
-
-static int Tools_GetLayoutOriginX(void)
-{
-	int total_width = TOOLS_SWATCH_WIDTH + TOOLS_SWATCH_GAP + TOOLS_PICKER_WIDTH;
-	return (320 - total_width) / 2;
-}
-
-static int Tools_GetSwatchX(void)
-{
-	return Tools_GetLayoutOriginX();
-}
-
-static int Tools_GetPickerX(void)
-{
-	return Tools_GetLayoutOriginX() + TOOLS_SWATCH_WIDTH + TOOLS_SWATCH_GAP;
-}
-
-static int Tools_GetPickerY(void)
-{
-	return TOOLS_PICKER_Y;
-}
-
-static int Tools_GetSliderX(void)
-{
-	return Tools_GetPickerX();
-}
-
-static int Tools_GetSliderY(void)
-{
-	return TOOLS_SLIDER_Y;
-}
-
-static int Tools_GetHexBoxX(void)
-{
-	int hex_width = Tools_TextBoxPixelWidth(TOOLS_HEX_BOX_WIDTH);
-	int rgb_width = Tools_TextBoxPixelWidth(TOOLS_RGB_BOX_WIDTH);
-	int total_width = hex_width + TOOLS_INFO_GAP + rgb_width;
-	return (320 - total_width) / 2;
-}
-
-static int Tools_GetRgbBoxX(void)
-{
-	return Tools_GetHexBoxX()
-		+ Tools_TextBoxPixelWidth(TOOLS_HEX_BOX_WIDTH)
-		+ TOOLS_INFO_GAP;
-}
-
-static int Tools_GetInfoRowY(void)
-{
-	return TOOLS_INFO_Y;
-}
-
-static int Tools_GetHintY(void)
-{
-	return TOOLS_HINT_Y;
+	return value - floorf(value);
 }
 
 static plcolour_t Tools_ColorFromRGB(byte r, byte g, byte b)
@@ -26612,501 +26543,505 @@ static plcolour_t Tools_ColorFromRGB(byte r, byte g, byte b)
 	return c;
 }
 
-static qboolean Tools_PointInRect(int mx, int my, int x, int y, int w, int h)
+static void Tools_HueToFloat(float hue, float out[3])
 {
-	return (mx >= x && mx < x + w && my >= y && my < y + h);
+	float h = Tools_WrapHue(hue) * 6.0f;
+
+	out[0] = CLAMP(0.0f, fabsf(h - 3.0f) - 1.0f, 1.0f);
+	out[1] = CLAMP(0.0f, 2.0f - fabsf(h - 2.0f), 1.0f);
+	out[2] = CLAMP(0.0f, 2.0f - fabsf(h - 4.0f), 1.0f);
 }
 
-static void Tools_DrawBackground(void)
+static void Tools_SetHSV(float hue, float saturation, float value)
 {
-	/* no background tint for color picker */
-}
+	float pure[3];
 
-static qboolean Tools_MouseOverPicker(void)
-{
-	return Tools_PointInRect(m_mousex, m_mousey,
-		Tools_GetPickerX(), Tools_GetPickerY(),
-		TOOLS_PICKER_WIDTH, TOOLS_PICKER_HEIGHT);
-}
+	toolsmenu.hue = hue;
+	toolsmenu.saturation = CLAMP(0.0f, saturation, 1.0f);
+	toolsmenu.value = CLAMP(0.0f, value, 1.0f);
 
-static qboolean Tools_MouseOverSlider(void)
-{
-	return Tools_PointInRect(m_mousex, m_mousey,
-		Tools_GetSliderX(), Tools_GetSliderY(),
-		TOOLS_PICKER_WIDTH, TOOLS_SLIDER_HEIGHT);
-}
-
-static qboolean Tools_MouseOverHexBox(void)
-{
-	return Tools_PointInRect(m_mousex, m_mousey,
-		Tools_GetHexBoxX(), Tools_GetInfoRowY(),
-		Tools_TextBoxPixelWidth(TOOLS_HEX_BOX_WIDTH),
-		Tools_TextBoxPixelHeight(1));
-}
-
-static qboolean Tools_MouseOverRgbBox(void)
-{
-	return Tools_PointInRect(m_mousex, m_mousey,
-		Tools_GetRgbBoxX(), Tools_GetInfoRowY(),
-		Tools_TextBoxPixelWidth(TOOLS_RGB_BOX_WIDTH),
-		Tools_TextBoxPixelHeight(1));
-}
-
-static void Tools_RGBToHSV(byte r, byte g, byte b, float* h, float* s, float* v)
-{
-	float rf = r / 255.0f;
-	float gf = g / 255.0f;
-	float bf = b / 255.0f;
-	float maxc = q_max(rf, q_max(gf, bf));
-	float minc = q_min(rf, q_min(gf, bf));
-	float delta = maxc - minc;
-
-	*v = maxc;
-
-	if (delta < 0.00001f)
-	{
-		*s = 0.0f;
-		*h = 0.0f;
-		return;
-	}
-
-	if (maxc > 0.0f)
-		*s = delta / maxc;
-	else
-		*s = 0.0f;
-
-	if (rf >= maxc)
-		*h = (gf - bf) / delta;
-	else if (gf >= maxc)
-		*h = 2.0f + (bf - rf) / delta;
-	else
-		*h = 4.0f + (rf - gf) / delta;
-
-	*h /= 6.0f;
-	if (*h < 0.0f)
-		*h += 1.0f;
+	Tools_HueToFloat(hue, pure);
+	for (int i = 0; i < 3; i++)
+		toolsmenu.rgb[i] = (byte)(toolsmenu.value *
+			(1.0f + (pure[i] - 1.0f) * toolsmenu.saturation) * 255.0f + 0.5f);
 }
 
 static void Tools_SetColorFromRGB(byte r, byte g, byte b)
 {
-	float h, s, v;
-	Tools_RGBToHSV(r, g, b, &h, &s, &v);
-	toolsmenu.hue = Tools_WrapHue(h);
-	toolsmenu.saturation = Tools_Clamp01(s);
-	toolsmenu.value = Tools_Clamp01(v);
+	int maxc = q_max(r, q_max(g, b));
+	int delta = maxc - q_min(r, q_min(g, b));
+
+	toolsmenu.rgb[0] = r;
+	toolsmenu.rgb[1] = g;
+	toolsmenu.rgb[2] = b;
+	toolsmenu.value = maxc / 255.0f;
+
+	/* black has no saturation and greys have no hue: keep the knobs put */
+	if (maxc)
+		toolsmenu.saturation = (float)delta / maxc;
+	if (delta)
+	{
+		float h;
+		if (r == maxc)
+			h = (float)(g - b) / delta;
+		else if (g == maxc)
+			h = 2.0f + (float)(b - r) / delta;
+		else
+			h = 4.0f + (float)(r - g) / delta;
+		toolsmenu.hue = Tools_WrapHue(h / 6.0f);
+	}
 }
 
-static void Tools_EnsureInitialized(void)
+static qboolean Tools_HasPreview(void)
 {
-	if (toolsmenu.initialized)
-		return;
-
-	Tools_SetColorFromRGB(0x66, 0x23, 0x23);
-	toolsmenu.focus = TOOLS_FOCUS_AREA;
-	toolsmenu.initialized = true;
+	return ColorPicker_CanApply() && crosshair.value > 0;
 }
 
-static void Tools_UpdateAreaFromMouse(int mx, int my)
+/* the swatch takes whatever the values and the optional preview leave over */
+static int Tools_SwatchWidth(void)
 {
-	float sx = (mx - Tools_GetPickerX()) / (float)(TOOLS_PICKER_WIDTH - 1);
-	float vy = 1.0f - (my - Tools_GetPickerY()) / (float)(TOOLS_PICKER_HEIGHT - 1);
-	toolsmenu.saturation = Tools_Clamp01(sx);
-	toolsmenu.value = Tools_Clamp01(vy);
+	int width = TOOLS_WIDTH - TOOLS_INFO_GAP - TOOLS_VALUE_WIDTH;
+	if (Tools_HasPreview())
+		width -= TOOLS_INFO_GAP + TOOLS_PREVIEW_WIDTH;
+	return width;
 }
 
-static void Tools_UpdateHueFromMouse(int mx)
+static tools_hit_t Tools_HitTest(float mx, float my)
 {
-	float hue = (mx - Tools_GetSliderX()) / (float)(TOOLS_PICKER_WIDTH - 1);
-	toolsmenu.hue = Tools_Clamp01(hue);
+	float swatch_w = Tools_SwatchWidth();
+	float value_x = TOOLS_X + swatch_w + TOOLS_INFO_GAP;
+
+	if (mx < TOOLS_X || mx >= TOOLS_X + TOOLS_WIDTH)
+		return TOOLS_HIT_NONE;
+	if (my >= TOOLS_AREA_Y && my < TOOLS_AREA_Y + TOOLS_AREA_HEIGHT)
+		return TOOLS_HIT_AREA;
+	if (my >= TOOLS_HUE_Y - TOOLS_HUE_SLOP && my < TOOLS_HUE_Y + TOOLS_HUE_HEIGHT + TOOLS_HUE_SLOP)
+		return TOOLS_HIT_HUE;
+	if (my < TOOLS_INFO_Y || my >= TOOLS_INFO_Y + TOOLS_INFO_HEIGHT)
+		return TOOLS_HIT_NONE;
+	if (ColorPicker_CanApply() && mx >= TOOLS_X + swatch_w * 0.5f && mx < TOOLS_X + swatch_w)
+		return TOOLS_HIT_ORIGINAL;
+	if (mx >= value_x && mx < value_x + TOOLS_VALUE_WIDTH)
+		return my < TOOLS_INFO_Y + TOOLS_VALUE_HEIGHT ? TOOLS_HIT_HEX : TOOLS_HIT_RGB;
+	return TOOLS_HIT_NONE;
 }
 
-static void Tools_ColorToFloat4(plcolour_t color, float alpha, float out_rgba[4])
+static void Tools_UpdateAreaFromMouse(void)
 {
-	if (color.type == 2)
-	{
-		out_rgba[0] = color.rgb[0] / 255.0f;
-		out_rgba[1] = color.rgb[1] / 255.0f;
-		out_rgba[2] = color.rgb[2] / 255.0f;
-	}
-	else
-	{
-		byte* pal = (byte*)&d_8to24table[(color.basic << 4) + 8];
-		out_rgba[0] = pal[0] / 255.0f;
-		out_rgba[1] = pal[1] / 255.0f;
-		out_rgba[2] = pal[2] / 255.0f;
-	}
-
-	out_rgba[3] = alpha;
+	Tools_SetHSV(toolsmenu.hue,
+		(m_mousex_exact - TOOLS_X) / TOOLS_WIDTH,
+		1.0f - (m_mousey_exact - TOOLS_AREA_Y) / TOOLS_AREA_HEIGHT);
 }
 
-static void Tools_SetGLColour(plcolour_t color, float alpha)
+static void Tools_UpdateHueFromMouse(void)
 {
-	float r, g, b;
-
-	if (color.type == 2)
-	{
-		r = color.rgb[0] / 255.0f;
-		g = color.rgb[1] / 255.0f;
-		b = color.rgb[2] / 255.0f;
-	}
-	else
-	{
-		byte* pal = (byte*)&d_8to24table[(color.basic << 4) + 8];
-		r = pal[0] / 255.0f;
-		g = pal[1] / 255.0f;
-		b = pal[2] / 255.0f;
-	}
-
-	glColor4f(r, g, b, alpha);
+	float hue = (m_mousex_exact - (TOOLS_X + TOOLS_HUE_CAP)) / TOOLS_HUE_SPAN;
+	Tools_SetHSV(CLAMP(0.0f, hue, 1.0f), toolsmenu.saturation, toolsmenu.value);
 }
 
-static qboolean Tools_InitCircleShader(void)
+static float Tools_PixelSize(void)
 {
-	if (tools_circle_shader.attempted)
-		return tools_circle_shader.ready;
-
-	tools_circle_shader.attempted = true;
-
-	if (!gl_glsl_able || !GL_CreateShaderFunc || !GL_ShaderSourceFunc
-		|| !GL_CompileShaderFunc || !GL_GetShaderivFunc || !GL_CreateProgramFunc
-		|| !GL_AttachShaderFunc || !GL_LinkProgramFunc || !GL_GetProgramivFunc
-		|| !GL_DeleteShaderFunc || !GL_DeleteProgramFunc || !GL_UseProgramFunc
-		|| !GL_GetUniformLocationFunc || !GL_Uniform4fFunc || !GL_Uniform1fFunc)
-	{
-		return false;
-	}
-
-	const GLchar* vert_source =
-		"#version 110\n"
-		"varying vec2 v_offset;\n"
-		"void main()\n"
-		"{\n"
-		"\tgl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;\n"
-		"\tv_offset = gl_MultiTexCoord0.xy;\n"
-		"}\n";
-
-	const GLchar* frag_source =
-		"#version 110\n"
-		"varying vec2 v_offset;\n"
-		"uniform vec4 u_ring_color;\n"
-		"uniform vec4 u_fill_color;\n"
-		"uniform float u_radius;\n"
-		"uniform float u_ring_width;\n"
-		"uniform float u_aa_width;\n"
-		"\n"
-		"float band(float dist, float start, float end, float aa)\n"
-		"{\n"
-		"\tfloat a = smoothstep(start - aa, start + aa, dist);\n"
-		"\tfloat b = smoothstep(end - aa, end + aa, dist);\n"
-		"\treturn clamp(a - b, 0.0, 1.0);\n"
-		"}\n"
-		"\n"
-		"void main()\n"
-		"{\n"
-		"\tfloat dist = length(v_offset);\n"
-		"\tfloat ring_start = max(u_radius - u_ring_width, 0.0);\n"
-		"\tfloat fill_radius = max(ring_start, 0.0);\n"
-		"\n"
-		"\tfloat ring_mask = band(dist, ring_start, u_radius, u_aa_width);\n"
-		"\tfloat fill_mask = clamp(1.0 - smoothstep(fill_radius - u_aa_width,\n"
-		"\t\tfill_radius + u_aa_width, dist), 0.0, 1.0);\n"
-		"\n"
-		"\tfloat total = ring_mask + fill_mask;\n"
-		"\tif (total <= 0.0)\n"
-		"\t\tdiscard;\n"
-		"\n"
-		"\tvec4 color = vec4(0.0);\n"
-		"\tcolor += u_ring_color * ring_mask;\n"
-		"\tcolor += u_fill_color * fill_mask;\n"
-		"\n"
-		"\tcolor.rgb /= max(total, 1e-5);\n"
-		"\tcolor.a = clamp(total, 0.0, 1.0);\n"
-		"\tgl_FragColor = color;\n"
-		"}\n";
-
-	GLuint vert = GL_CreateShaderFunc(GL_VERTEX_SHADER);
-	GL_ShaderSourceFunc(vert, 1, &vert_source, NULL);
-	GL_CompileShaderFunc(vert);
-
-	GLint compiled = GL_FALSE;
-	GL_GetShaderivFunc(vert, GL_COMPILE_STATUS, &compiled);
-	if (!compiled)
-	{
-		GL_DeleteShaderFunc(vert);
-		return false;
-	}
-
-	GLuint frag = GL_CreateShaderFunc(GL_FRAGMENT_SHADER);
-	GL_ShaderSourceFunc(frag, 1, &frag_source, NULL);
-	GL_CompileShaderFunc(frag);
-	GL_GetShaderivFunc(frag, GL_COMPILE_STATUS, &compiled);
-	if (!compiled)
-	{
-		GL_DeleteShaderFunc(vert);
-		GL_DeleteShaderFunc(frag);
-		return false;
-	}
-
-	GLuint program = GL_CreateProgramFunc();
-	GL_AttachShaderFunc(program, vert);
-	GL_AttachShaderFunc(program, frag);
-	GL_LinkProgramFunc(program);
-
-	GLint linked = GL_FALSE;
-	GL_GetProgramivFunc(program, GL_LINK_STATUS, &linked);
-	if (!linked)
-	{
-		GL_DeleteShaderFunc(vert);
-		GL_DeleteShaderFunc(frag);
-		GL_DeleteProgramFunc(program);
-		return false;
-	}
-
-	GL_DeleteShaderFunc(vert);
-	GL_DeleteShaderFunc(frag);
-
-	tools_circle_shader.program = program;
-	tools_circle_shader.u_ring_color = GL_GetUniformLocationFunc(program, "u_ring_color");
-	tools_circle_shader.u_fill_color = GL_GetUniformLocationFunc(program, "u_fill_color");
-	tools_circle_shader.u_radius = GL_GetUniformLocationFunc(program, "u_radius");
-	tools_circle_shader.u_ring_width = GL_GetUniformLocationFunc(program, "u_ring_width");
-	tools_circle_shader.u_aa_width = GL_GetUniformLocationFunc(program, "u_aa_width");
-
-	tools_circle_shader.ready = tools_circle_shader.u_ring_color >= 0
-		&& tools_circle_shader.u_fill_color >= 0
-		&& tools_circle_shader.u_radius >= 0
-		&& tools_circle_shader.u_ring_width >= 0
-		&& tools_circle_shader.u_aa_width >= 0;
-
-	if (!tools_circle_shader.ready)
-	{
-		GL_DeleteProgramFunc(program);
-		memset(&tools_circle_shader, 0, sizeof(tools_circle_shader));
-		tools_circle_shader.attempted = true;
-		tools_circle_shader.ready = false;
-		return false;
-	}
-
-	return true;
+	menucanvas_t mc;
+	Draw_GetMenuCanvas(&mc);
+	return 1.0f / mc.scale;
 }
 
-static qboolean Tools_DrawPickerMarkerWithShader(float center_x, float center_y, int radius,
-	plcolour_t ring, plcolour_t fill)
+static void Tools_BeginShapes(void)
 {
-	if (!tools_circle_shader.ready && !Tools_InitCircleShader())
-		return false;
-
-	float ring_rgba[4];
-	float fill_rgba[4];
-	Tools_ColorToFloat4(ring, 1.0f, ring_rgba);
-	Tools_ColorToFloat4(fill, 1.0f, fill_rgba);
-
-	float radius_f = (float)radius;
-	float ring_width = q_max(0.5f, radius_f * 0.10f);
-	float aa_width = 0.25f;
-	float extent = radius_f + ring_width + aa_width;
-
-	glPushAttrib(GL_ENABLE_BIT | GL_LINE_BIT | GL_POINT_BIT | GL_COLOR_BUFFER_BIT | GL_HINT_BIT);
-
 	glDisable(GL_TEXTURE_2D);
 	glEnable(GL_BLEND);
-	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	glDisable(GL_ALPHA_TEST);
-
-	GL_UseProgramFunc(tools_circle_shader.program);
-	GL_Uniform4fFunc(tools_circle_shader.u_ring_color,
-		ring_rgba[0], ring_rgba[1], ring_rgba[2], ring_rgba[3]);
-	GL_Uniform4fFunc(tools_circle_shader.u_fill_color,
-		fill_rgba[0], fill_rgba[1], fill_rgba[2], fill_rgba[3]);
-	GL_Uniform1fFunc(tools_circle_shader.u_radius, radius_f);
-	GL_Uniform1fFunc(tools_circle_shader.u_ring_width, ring_width);
-	GL_Uniform1fFunc(tools_circle_shader.u_aa_width, aa_width);
-
-	glBegin(GL_TRIANGLE_STRIP);
-
-	glTexCoord2f(-extent, -extent);
-	glVertex2f(center_x - extent, center_y - extent);
-
-	glTexCoord2f(extent, -extent);
-	glVertex2f(center_x + extent, center_y - extent);
-
-	glTexCoord2f(-extent, extent);
-	glVertex2f(center_x - extent, center_y + extent);
-
-	glTexCoord2f(extent, extent);
-	glVertex2f(center_x + extent, center_y + extent);
-
-	glEnd();
-
-	GL_UseProgramFunc(0);
-
-	glPopAttrib();
-	return true;
+	glShadeModel(GL_SMOOTH);
 }
 
-static void Tools_DrawPickerMarker(float center_x, float center_y, int radius,
-	plcolour_t ring, plcolour_t fill)
+static void Tools_EndShapes(void)
 {
-	if (radius <= 0)
-		return;
-
-	if (Tools_DrawPickerMarkerWithShader(center_x, center_y, radius, ring, fill))
-		return;
-
-	glPushAttrib(GL_ENABLE_BIT | GL_LINE_BIT | GL_POINT_BIT | GL_COLOR_BUFFER_BIT | GL_HINT_BIT);
-
-	glDisable(GL_TEXTURE_2D);
-	glEnable(GL_BLEND);
-	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	glDisable(GL_ALPHA_TEST);
-	Tools_SetGLColour(ring, 1.0f);
-	renderCircle(center_x, center_y, (float)radius, 128, 1.0f);
-
-	float fill_size = q_max(1.0f, (float)(radius - 1) * 1.0f);
-	Tools_SetGLColour(fill, 1.0f);
-	renderSmoothDot(center_x, center_y, fill_size);
-
-	glPopAttrib();
-}
-
-static void Tools_DrawPicker(const byte current_rgb[3])
-{
-	int picker_x = Tools_GetPickerX();
-	int picker_y = Tools_GetPickerY();
-
-	for (int y = 0; y < TOOLS_PICKER_HEIGHT; y += 2)
+	glShadeModel(GL_FLAT);
+	glEnable(GL_TEXTURE_2D);
+	if (gl_menu_alpha < 1.0f)
+		glColor4f(1, 1, 1, gl_menu_alpha);
+	else
 	{
-		float value = 1.0f - (float)y / (float)(TOOLS_PICKER_HEIGHT - 1);
-		int draw_h = q_min(2, TOOLS_PICKER_HEIGHT - y);
+		glColor3f(1, 1, 1);
+		glDisable(GL_BLEND);
+		glEnable(GL_ALPHA_TEST);
+	}
+}
 
-		for (int x = 0; x < TOOLS_PICKER_WIDTH; x += 2)
+/* Rounded rectangle with a feathered edge. The color runs linearly from
+   "from" to "to", across the box or down it, so any triangulation shades it
+   exactly. Call between Tools_BeginShapes and Tools_EndShapes. */
+static void Tools_RoundedGradient(float x, float y, float w, float h, float radius,
+	unsigned char corners, float feather, const float from[4], const float to[4], qboolean vertical)
+{
+	static const unsigned char corner_bits[4] = {
+		DRAW_CORNER_BR, DRAW_CORNER_BL, DRAW_CORNER_TL, DRAW_CORNER_TR
+	};
+	float inner[TOOLS_ROUND_POINTS + 1][2], outer[TOOLS_ROUND_POINTS + 1][2];
+	float colors[TOOLS_ROUND_POINTS + 1][4];
+	int count = 0;
+
+	radius = q_min(radius, 0.5f * q_min(w, h));
+	for (int corner = 0; corner < 4; corner++)
+	{
+		float r = (corners & corner_bits[corner]) ? radius : 0.0f;
+		float cx = (corner == 0 || corner == 3) ? x + w - r : x + r;
+		float cy = corner < 2 ? y + h - r : y + r;
+
+		for (int i = 0; i <= TOOLS_ROUND_SEGMENTS; i++, count++)
 		{
-			float saturation = (float)x / (float)(TOOLS_PICKER_WIDTH - 1);
-			byte rgb[3];
-			hsvtorgb(toolsmenu.hue, saturation, value, rgb);
+			float angle = (corner + (float)i / TOOLS_ROUND_SEGMENTS) * 0.5f * (float)M_PI;
+			float nx = cosf(angle), ny = sinf(angle);
+			float inset = q_max(0.0f, r - 0.5f * feather);
+			float frac;
 
-			Draw_FillPlayer(picker_x + x,
-				picker_y + y,
-				q_min(2, TOOLS_PICKER_WIDTH - x),
-				draw_h,
-				Tools_ColorFromRGB(rgb[0], rgb[1], rgb[2]),
-				1);
+			inner[count][0] = cx + nx * inset;
+			inner[count][1] = cy + ny * inset;
+			outer[count][0] = cx + nx * (r + 0.5f * feather);
+			outer[count][1] = cy + ny * (r + 0.5f * feather);
+
+			frac = vertical ? (inner[count][1] - y) / h : (inner[count][0] - x) / w;
+			for (int c = 0; c < 4; c++)
+				colors[count][c] = from[c] + (to[c] - from[c]) * frac;
+			colors[count][3] *= gl_menu_alpha;
 		}
 	}
+	memcpy(inner[count], inner[0], sizeof(inner[0]));
+	memcpy(outer[count], outer[0], sizeof(outer[0]));
+	memcpy(colors[count], colors[0], sizeof(colors[0]));
 
-	int marker_x = picker_x + (int)(toolsmenu.saturation * (TOOLS_PICKER_WIDTH - 1) + 0.5f);
-	int marker_y = picker_y + (int)((1.0f - toolsmenu.value) * (TOOLS_PICKER_HEIGHT - 1) + 0.5f);
-	marker_x = q_max(picker_x, q_min(marker_x, picker_x + TOOLS_PICKER_WIDTH - 1));
-	marker_y = q_max(picker_y, q_min(marker_y, picker_y + TOOLS_PICKER_HEIGHT - 1));
-
-	int brightness = (current_rgb[0] + current_rgb[1] + current_rgb[2]) / 3;
-	plcolour_t ring = brightness > 140
-		? Tools_ColorFromRGB(0, 0, 0)
-		: Tools_ColorFromRGB(255, 255, 255);
-
-	int marker_radius = 4;
-	plcolour_t fill = Tools_ColorFromRGB(current_rgb[0], current_rgb[1], current_rgb[2]);
-	Tools_DrawPickerMarker(marker_x + 0.5f, marker_y + 0.5f, marker_radius,
-		ring, fill);
-}
-
-static void Tools_DrawHueSlider(void)
-{
-	int slider_x = Tools_GetSliderX();
-	int slider_y = Tools_GetSliderY();
-
-	for (int x = 0; x < TOOLS_PICKER_WIDTH; x += 2)
+	glBegin(GL_TRIANGLE_FAN);
+	glColor4f(0.5f * (from[0] + to[0]), 0.5f * (from[1] + to[1]), 0.5f * (from[2] + to[2]),
+		0.5f * (from[3] + to[3]) * gl_menu_alpha);
+	glVertex2f(x + 0.5f * w, y + 0.5f * h);
+	for (int i = 0; i <= count; i++)
 	{
-		float hue = (float)x / (float)(TOOLS_PICKER_WIDTH - 1);
-		byte rgb[3];
-		hsvtorgb(hue, 1.0f, 1.0f, rgb);
-
-		Draw_FillPlayer(slider_x + x,
-			slider_y,
-			q_min(2, TOOLS_PICKER_WIDTH - x),
-			TOOLS_SLIDER_HEIGHT,
-			Tools_ColorFromRGB(rgb[0], rgb[1], rgb[2]),
-			1);
+		glColor4fv(colors[i]);
+		glVertex2fv(inner[i]);
 	}
+	glEnd();
 
-	int hue_x = slider_x + (int)(toolsmenu.hue * (TOOLS_PICKER_WIDTH - 1) + 0.5f);
-	hue_x = q_max(slider_x, q_min(hue_x, slider_x + TOOLS_PICKER_WIDTH - 1));
+	glBegin(GL_TRIANGLE_STRIP);
+	for (int i = 0; i <= count; i++)
 	{
-		byte hrgb[3];
-		hsvtorgb(toolsmenu.hue, 1.0f, 1.0f, hrgb);
-		plcolour_t fill = Tools_ColorFromRGB(hrgb[0], hrgb[1], hrgb[2]);
-		int brightness = (hrgb[0] + hrgb[1] + hrgb[2]) / 3;
-		plcolour_t ring = brightness > 140
-			? Tools_ColorFromRGB(0, 0, 0)
-			: Tools_ColorFromRGB(255, 255, 255);
-
-		float center_x = hue_x + 0.5f;
-		float center_y = slider_y + (TOOLS_SLIDER_HEIGHT / 2.0f);
-		Tools_DrawPickerMarker(center_x, center_y, 4, ring, fill);
+		glColor4fv(colors[i]);
+		glVertex2fv(inner[i]);
+		glColor4f(colors[i][0], colors[i][1], colors[i][2], 0.0f);
+		glVertex2fv(outer[i]);
 	}
+	glEnd();
 }
 
-static void Tools_DrawSwatch(const byte rgb[3])
+static void Tools_Rounded(float x, float y, float w, float h, float radius,
+	unsigned char corners, float feather, const float rgba[4])
 {
-	int swatch_x = Tools_GetSwatchX();
-	int swatch_y = Tools_GetPickerY();
-	int swatch_h = TOOLS_PICKER_HEIGHT;
-
-	Draw_FillPlayer(swatch_x, swatch_y, TOOLS_SWATCH_WIDTH, swatch_h,
-		Tools_ColorFromRGB(rgb[0], rgb[1], rgb[2]), 1);
+	Tools_RoundedGradient(x, y, w, h, radius, corners, feather, rgba, rgba, false);
 }
 
-static void Tools_DrawInfo(const byte rgb[3])
+static void Tools_Disc(float cx, float cy, float radius, float feather, const float rgba[4])
 {
-	char hex_line[32];
-	char rgb_line[32];
+	Tools_Rounded(cx - radius, cy - radius, 2 * radius, 2 * radius, radius,
+		DRAW_CORNERS_ALL, feather, rgba);
+}
 
-	q_snprintf(hex_line, sizeof(hex_line), "HEX #%02X%02X%02X", rgb[0], rgb[1], rgb[2]);
-	q_snprintf(rgb_line, sizeof(rgb_line), "RGB %d, %d, %d", rgb[0], rgb[1], rgb[2]);
+/* faint rim so dark colors never melt into the menu background */
+static void Tools_Rim(float x, float y, float w, float h, float radius, float pixel)
+{
+	static const float rim[4] = {1.0f, 1.0f, 1.0f, 0.25f};
+	float out = q_max(0.5f, pixel);
+	Tools_Rounded(x - out, y - out, w + 2 * out, h + 2 * out, radius + out,
+		DRAW_CORNERS_ALL, pixel, rim);
+}
 
-	int info_y = Tools_GetInfoRowY();
-	int hex_box_x = Tools_GetHexBoxX();
-	int rgb_box_x = Tools_GetRgbBoxX();
+static void Tools_BytesToFloat4(const byte rgb[3], float out[4])
+{
+	for (int i = 0; i < 3; i++)
+		out[i] = rgb[i] / 255.0f;
+	out[3] = 1.0f;
+}
 
-	M_DrawTextBox(hex_box_x, info_y, TOOLS_HEX_BOX_WIDTH, 1);
-	if (realtime < toolsmenu_hex_flash_until)
-		M_PrintWhite(hex_box_x + 8, info_y + 8, hex_line);
+/* plain round slider handle, shared with the audio browser */
+static void Tools_DrawHandle(float cx, float cy, float radius, plcolour_t color)
+{
+	float rgba[4];
+	Tools_BytesToFloat4(CL_PLColours_ToRGB(&color), rgba);
+	Tools_BeginShapes();
+	Tools_Disc(cx, cy, radius, Tools_PixelSize(), rgba);
+	Tools_EndShapes();
+}
+
+/* white ring over a soft shadow reads on every color, so it never has to flip */
+static void Tools_Knob(float cx, float cy, float grow, float pixel, const float fill[4])
+{
+	static const float shadow[4] = {0.0f, 0.0f, 0.0f, 0.45f};
+	static const float ring[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+	float radius = TOOLS_KNOB_RADIUS + TOOLS_KNOB_GROW * grow;
+
+	Tools_Disc(cx, cy + 0.5f, radius + 0.5f, 2.0f, shadow);
+	Tools_Disc(cx, cy, radius, pixel, ring);
+	Tools_Disc(cx, cy, radius - 1.25f, pixel, fill);
+}
+
+static void Tools_DrawArea(float pixel)
+{
+	static const float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+	static const float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+	static const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+	float pure[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+	float fill[4];
+
+	Tools_HueToFloat(toolsmenu.hue, pure);
+	Tools_BytesToFloat4(toolsmenu.rgb, fill);
+
+	Tools_Rim(TOOLS_X, TOOLS_AREA_Y, TOOLS_WIDTH, TOOLS_AREA_HEIGHT, TOOLS_AREA_RADIUS, pixel);
+	Tools_RoundedGradient(TOOLS_X, TOOLS_AREA_Y, TOOLS_WIDTH, TOOLS_AREA_HEIGHT,
+		TOOLS_AREA_RADIUS, DRAW_CORNERS_ALL, pixel, white, pure, false);
+	Tools_RoundedGradient(TOOLS_X, TOOLS_AREA_Y, TOOLS_WIDTH, TOOLS_AREA_HEIGHT,
+		TOOLS_AREA_RADIUS, DRAW_CORNERS_ALL, pixel, clear, black, true);
+
+	Tools_Knob(TOOLS_X + toolsmenu.saturation * TOOLS_WIDTH,
+		TOOLS_AREA_Y + (1.0f - toolsmenu.value) * TOOLS_AREA_HEIGHT,
+		toolsmenu.focus_grow[TOOLS_FOCUS_AREA], pixel, fill);
+}
+
+static void Tools_DrawHueBar(float pixel)
+{
+	float pure[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+
+	Tools_Rim(TOOLS_X, TOOLS_HUE_Y, TOOLS_WIDTH, TOOLS_HUE_HEIGHT, TOOLS_HUE_CAP, pixel);
+	/* both ends are red, so a red capsule under the spectrum gives round caps */
+	Tools_Rounded(TOOLS_X, TOOLS_HUE_Y, TOOLS_WIDTH, TOOLS_HUE_HEIGHT, TOOLS_HUE_CAP,
+		DRAW_CORNERS_ALL, pixel, pure);
+
+	glBegin(GL_TRIANGLE_STRIP);
+	for (int i = 0; i <= 6; i++)
+	{
+		float x = TOOLS_X + TOOLS_HUE_CAP + TOOLS_HUE_SPAN * i / 6.0f;
+		Tools_HueToFloat(i / 6.0f, pure);
+		glColor4f(pure[0], pure[1], pure[2], gl_menu_alpha);
+		glVertex2f(x, TOOLS_HUE_Y);
+		glVertex2f(x, TOOLS_HUE_Y + TOOLS_HUE_HEIGHT);
+	}
+	glEnd();
+
+	Tools_HueToFloat(toolsmenu.hue, pure);
+	Tools_Knob(TOOLS_X + TOOLS_HUE_CAP + toolsmenu.hue * TOOLS_HUE_SPAN,
+		TOOLS_HUE_Y + TOOLS_HUE_HEIGHT * 0.5f,
+		toolsmenu.focus_grow[TOOLS_FOCUS_HUE], pixel, pure);
+}
+
+static void Tools_DrawInfo(tools_hit_t hover, float pixel)
+{
+	static const float highlight[4] = {1.0f, 1.0f, 1.0f, 0.12f};
+	static const float well[4] = {0.0f, 0.0f, 0.0f, 0.75f};
+	qboolean preview = Tools_HasPreview();
+	int swatch_w = Tools_SwatchWidth();
+	int value_x = TOOLS_X + swatch_w + TOOLS_INFO_GAP;
+	float fill[4];
+	char text[32];
+
+	Tools_BeginShapes();
+	Tools_Rim(TOOLS_X, TOOLS_INFO_Y, swatch_w, TOOLS_INFO_HEIGHT, TOOLS_AREA_RADIUS, pixel);
+	Tools_BytesToFloat4(toolsmenu.rgb, fill);
+	Tools_Rounded(TOOLS_X, TOOLS_INFO_Y, swatch_w, TOOLS_INFO_HEIGHT,
+		TOOLS_AREA_RADIUS, DRAW_CORNERS_ALL, pixel, fill);
+	if (ColorPicker_CanApply())
+	{
+		Tools_BytesToFloat4(toolsmenu.original, fill);
+		Tools_Rounded(TOOLS_X + swatch_w / 2, TOOLS_INFO_Y,
+			swatch_w / 2, TOOLS_INFO_HEIGHT, TOOLS_AREA_RADIUS,
+			DRAW_CORNER_TR | DRAW_CORNER_BR, pixel, fill);
+	}
+	Tools_Rim(value_x, TOOLS_INFO_Y, TOOLS_VALUE_WIDTH, TOOLS_INFO_HEIGHT, TOOLS_AREA_RADIUS, pixel);
+	Tools_Rounded(value_x, TOOLS_INFO_Y, TOOLS_VALUE_WIDTH, TOOLS_INFO_HEIGHT,
+		TOOLS_AREA_RADIUS, DRAW_CORNERS_ALL, pixel, well);
+	if (hover == TOOLS_HIT_HEX || hover == TOOLS_HIT_RGB)
+		Tools_Rounded(value_x, TOOLS_INFO_Y + (hover == TOOLS_HIT_RGB ? TOOLS_VALUE_HEIGHT : 0),
+			TOOLS_VALUE_WIDTH, TOOLS_VALUE_HEIGHT, TOOLS_AREA_RADIUS, DRAW_CORNERS_ALL, pixel, highlight);
+	if (preview)
+	{
+		Tools_Rim(TOOLS_PREVIEW_X, TOOLS_INFO_Y, TOOLS_PREVIEW_WIDTH, TOOLS_INFO_HEIGHT, TOOLS_AREA_RADIUS, pixel);
+		Tools_Rounded(TOOLS_PREVIEW_X, TOOLS_INFO_Y, TOOLS_PREVIEW_WIDTH, TOOLS_INFO_HEIGHT,
+			TOOLS_AREA_RADIUS, DRAW_CORNERS_ALL, pixel, well);
+	}
+	Tools_EndShapes();
+
+	if (toolsmenu.hex[0])
+		q_snprintf(text, sizeof(text), "#%s%c", toolsmenu.hex, ((int)(realtime * 4) & 1) ? 11 : ' ');
 	else
-		M_Print(hex_box_x + 8, info_y + 8, hex_line);
+		q_snprintf(text, sizeof(text), "#%02X%02X%02X", toolsmenu.rgb[0], toolsmenu.rgb[1], toolsmenu.rgb[2]);
+	M_Print(value_x + TOOLS_VALUE_PAD, TOOLS_INFO_Y + 4, "Hex");
+	M_PrintWhite(value_x + TOOLS_VALUE_PAD + 4 * 8, TOOLS_INFO_Y + 4, text);
 
-	M_DrawTextBox(rgb_box_x, info_y, TOOLS_RGB_BOX_WIDTH, 1);
-	if (realtime < toolsmenu_rgb_flash_until)
-		M_PrintWhite(rgb_box_x + 8, info_y + 8, rgb_line);
-	else
-		M_Print(rgb_box_x + 8, info_y + 8, rgb_line);
+	q_snprintf(text, sizeof(text), "%d %d %d", toolsmenu.rgb[0], toolsmenu.rgb[1], toolsmenu.rgb[2]);
+	M_Print(value_x + TOOLS_VALUE_PAD, TOOLS_INFO_Y + TOOLS_VALUE_HEIGHT + 4, "RGB");
+	M_PrintWhite(value_x + TOOLS_VALUE_PAD + 4 * 8, TOOLS_INFO_Y + TOOLS_VALUE_HEIGHT + 4, text);
 
-	const char* hint = ColorPicker_CanApply()
-		? "Enter apply, Esc cancel, click to copy"
-		: "Click boxes above to copy";
-	int hint_x = (320 - (int)strlen(hint) * 8) / 2;
-	M_Print(hint_x, Tools_GetHintY(), hint);
+	if (preview)
+		M_DrawMenuCrosshairColor(TOOLS_PREVIEW_X + TOOLS_PREVIEW_WIDTH / 2,
+			TOOLS_INFO_Y + TOOLS_INFO_HEIGHT / 2,
+			Tools_ColorFromRGB(toolsmenu.rgb[0], toolsmenu.rgb[1], toolsmenu.rgb[2]),
+			(TOOLS_INFO_HEIGHT / 2 - 2) / 17.0f);
 }
 
-static void Tools_CopyHexToClipboard(void)
+static void Tools_DrawHint(tools_hit_t hover)
 {
-	byte rgb[3];
-	hsvtorgb(toolsmenu.hue, toolsmenu.saturation, toolsmenu.value, rgb);
-	char hex_line[16];
-	q_snprintf(hex_line, sizeof(hex_line), "#%02X%02X%02X", rgb[0], rgb[1], rgb[2]);
-	Clipboard_SetText(hex_line);
-	toolsmenu_hex_flash_until = realtime + 1.0;
+	const char *hint;
+
+	if (toolsmenu.hex[0])
+		hint = "Type 6 digits, Esc to undo";
+	else if (realtime < toolsmenu.copied_until)
+	{
+		hint = va("Copied %s", toolsmenu.copied);
+		M_PrintWhite((320 - (int)strlen(hint) * 8) / 2, TOOLS_HINT_Y, hint);
+		return;
+	}
+	else if (hover == TOOLS_HIT_HEX)
+		hint = "Click to copy, or type a new one";
+	else if (hover == TOOLS_HIT_RGB)
+		hint = "Click to copy";
+	else if (hover == TOOLS_HIT_ORIGINAL)
+		hint = "Click to go back to this color";
+	else if (ColorPicker_CanApply())
+		hint = "Enter apply  Tab next  Esc back";
+	else
+		hint = "Enter copy  Tab next  Esc back";
+
+	M_Print((320 - (int)strlen(hint) * 8) / 2, TOOLS_HINT_Y, hint);
+}
+
+static void Tools_Copy(qboolean hex)
+{
+	if (hex)
+		q_snprintf(toolsmenu.copied, sizeof(toolsmenu.copied), "#%02X%02X%02X",
+			toolsmenu.rgb[0], toolsmenu.rgb[1], toolsmenu.rgb[2]);
+	else
+		q_snprintf(toolsmenu.copied, sizeof(toolsmenu.copied), "%d,%d,%d",
+			toolsmenu.rgb[0], toolsmenu.rgb[1], toolsmenu.rgb[2]);
+	Clipboard_SetText(toolsmenu.copied);
+	toolsmenu.copied_until = realtime + 1.5;
 	S_NotificationSound_Copy();
 }
 
-static void Tools_CopyRgbToClipboard(void)
+/* accepts RRGGBB and RGB, with or without a # or 0x prefix */
+static qboolean Tools_ParseHex(const char *text, byte rgb[3])
 {
+	char digits[7];
+	unsigned int value;
+	size_t len;
+
+	if (text[0] == '#')
+		text++;
+	else if (text[0] == '0' && (text[1] == 'x' || text[1] == 'X'))
+		text += 2;
+
+	len = strspn(text, "0123456789abcdefABCDEF");
+	if ((len != 3 && len != 6) || text[len])
+		return false;
+	for (int i = 0; i < 6; i++)
+		digits[i] = text[len == 3 ? i / 2 : i];
+	digits[6] = 0;
+
+	value = (unsigned int)strtoul(digits, NULL, 16);
+	rgb[0] = (value >> 16) & 255;
+	rgb[1] = (value >> 8) & 255;
+	rgb[2] = value & 255;
+	return true;
+}
+
+static void Tools_Paste(void)
+{
+	char *clip = PL_GetClipboardData();
+	char text[32];
 	byte rgb[3];
-	hsvtorgb(toolsmenu.hue, toolsmenu.saturation, toolsmenu.value, rgb);
-	char buf[32];
-	q_snprintf(buf, sizeof(buf), "%d,%d,%d", rgb[0], rgb[1], rgb[2]);
-	Clipboard_SetText(buf);
-	toolsmenu_rgb_flash_until = realtime + 1.0;
-	S_NotificationSound_Copy();
+	int r, g, b, start, end, used = 0;
+	qboolean ok;
+
+	if (!clip)
+		return;
+	start = (int)strspn(clip, " \t\r\n");
+	q_strlcpy(text, clip + start, sizeof(text));
+	Z_Free(clip);
+	for (end = (int)strlen(text); end > 0 && q_isspace(text[end - 1]); end--)
+		text[end - 1] = 0;
+
+	ok = Tools_ParseHex(text, rgb);
+	if (!ok && (sscanf(text, "%d , %d , %d%n", &r, &g, &b, &used) == 3 ||
+		sscanf(text, "%d %d %d%n", &r, &g, &b, &used) == 3) && !text[used] &&
+		r >= 0 && r <= 255 && g >= 0 && g <= 255 && b >= 0 && b <= 255)
+	{
+		rgb[0] = (byte)r;
+		rgb[1] = (byte)g;
+		rgb[2] = (byte)b;
+		ok = true;
+	}
+
+	if (ok)
+		Tools_SetColorFromRGB(rgb[0], rgb[1], rgb[2]);
+	S_LocalSound(ok ? "misc/menu2.wav" : "misc/menu3.wav");
+}
+
+/* Returns true when the key belonged to hex typing. Any other key drops a
+   half-typed value and then does its normal job. */
+static qboolean Tools_HexKey(int k)
+{
+	size_t len = strlen(toolsmenu.hex);
+	byte rgb[3];
+
+	if (((k >= '0' && k <= '9') || (k >= 'a' && k <= 'f') || (k >= 'A' && k <= 'F')) &&
+		!Key_IsShortcutModifierDown() && !keydown[K_ALT])
+	{
+		toolsmenu.hex[len] = (char)q_toupper(k);
+		toolsmenu.hex[len + 1] = 0;
+		if (len + 1 == 6)
+		{
+			if (Tools_ParseHex(toolsmenu.hex, rgb))
+				Tools_SetColorFromRGB(rgb[0], rgb[1], rgb[2]);
+			toolsmenu.hex[0] = 0;
+			S_LocalSound("misc/menu2.wav");
+		}
+		return true;
+	}
+
+	if (!len || k == K_SHIFT)
+		return false;
+
+	switch (k)
+	{
+	case K_BACKSPACE:
+		toolsmenu.hex[len - 1] = 0;
+		return true;
+	case K_ENTER:
+	case K_KP_ENTER:
+		/* three digits are shorthand, anything else is unfinished */
+		if (Tools_ParseHex(toolsmenu.hex, rgb))
+		{
+			Tools_SetColorFromRGB(rgb[0], rgb[1], rgb[2]);
+			toolsmenu.hex[0] = 0;
+			S_LocalSound("misc/menu2.wav");
+		}
+		return true;
+	case K_ESCAPE:
+		toolsmenu.hex[0] = 0;
+		return true;
+	default:
+		toolsmenu.hex[0] = 0;
+		return false;
+	}
+}
+
+static void Tools_Nudge(int dx, int dy)
+{
+	float scale = keydown[K_SHIFT] ? 10.0f : 1.0f;
+
+	if (toolsmenu.focus == TOOLS_FOCUS_AREA)
+		Tools_SetHSV(toolsmenu.hue,
+			toolsmenu.saturation + dx * TOOLS_AREA_STEP * scale,
+			toolsmenu.value + dy * TOOLS_AREA_STEP * scale);
+	else
+		Tools_SetHSV(Tools_WrapHue(toolsmenu.hue + (dx + dy) * TOOLS_HUE_STEP * scale),
+			toolsmenu.saturation, toolsmenu.value);
+	S_LocalSound("misc/menu3.wav");
 }
 
 void M_Menu_ColorPicker_f(void)
@@ -27118,38 +27053,51 @@ void M_Menu_ColorPicker_f(void)
 	if (!colorpicker_return_fn)
 		colorpicker_return_fn = M_Menu_Options_f;
 
-	Tools_EnsureInitialized();
-	/* Non-crosshair callers start from a fresh random hue */
-	if (colorpicker_return_fn != M_Menu_Crosshair_f)
-	{
-		toolsmenu.hue = (float)rand() / (float)RAND_MAX;
-		toolsmenu.saturation = 1.0f;
-		toolsmenu.value = 1.0f;
-	}
-	/* If opened from setup or other menus, keep current hue/sat/val; if opened from crosshair, it was seeded before entry */
+	/* The crosshair menu seeds its own color; others start from a random hue */
+	if (!ColorPicker_CanApply())
+		Tools_SetHSV((float)rand() / (float)RAND_MAX, 1.0f, 1.0f);
+
+	memcpy(toolsmenu.original, toolsmenu.rgb, sizeof(toolsmenu.original));
+	toolsmenu.focus = TOOLS_FOCUS_AREA;
+	toolsmenu.focus_grow[TOOLS_FOCUS_AREA] = 1.0f;
+	toolsmenu.focus_grow[TOOLS_FOCUS_HUE] = 0.0f;
+	toolsmenu.last_draw = realtime;
 	toolsmenu.dragging_area = false;
 	toolsmenu.dragging_hue = false;
-	toolsmenu_hex_flash_until = 0;
-	toolsmenu_rgb_flash_until = 0;
+	toolsmenu.hex[0] = 0;
+	toolsmenu.copied_until = 0;
 
 	IN_UpdateGrabs();
 }
 
 void M_ColorPicker_Draw(void)
 {
-	Tools_DrawBackground();
+	const char *title = ColorPicker_CanApply() ? "Crosshair Color" : "Color Picker";
+	qboolean dragging = (toolsmenu.dragging_area || toolsmenu.dragging_hue) && keydown[K_MOUSE1];
+	tools_hit_t hover = dragging ? TOOLS_HIT_NONE : Tools_HitTest(m_mousex_exact, m_mousey_exact);
+	float pixel = Tools_PixelSize();
+	float ease = 1.0f - expf(-18.0f * (float)q_max(0.0, realtime - toolsmenu.last_draw));
 
-	byte rgb[3];
-	hsvtorgb(toolsmenu.hue, toolsmenu.saturation, toolsmenu.value, rgb);
+	toolsmenu.last_draw = realtime;
+	for (int i = 0; i < TOOLS_FOCUS_COUNT; i++)
+		toolsmenu.focus_grow[i] += ((toolsmenu.focus == i ? 1.0f : 0.0f) - toolsmenu.focus_grow[i]) * ease;
 
-	Tools_DrawSwatch(rgb);
-	Tools_DrawPicker(rgb);
-	Tools_DrawHueSlider();
-	Tools_DrawInfo(rgb);
+	M_PrintWhite((320 - (int)strlen(title) * 8) / 2, TOOLS_TITLE_Y, title);
+
+	Tools_BeginShapes();
+	Tools_DrawArea(pixel);
+	Tools_DrawHueBar(pixel);
+	Tools_EndShapes();
+
+	Tools_DrawInfo(hover, pixel);
+	Tools_DrawHint(hover);
 }
 
 void M_ColorPicker_Key(int k)
 {
+	if (Tools_HexKey(k))
+		return;
+
 	switch (k)
 	{
 	case K_ESCAPE:
@@ -27159,65 +27107,32 @@ void M_ColorPicker_Key(int k)
 		ColorPicker_ReturnToParent(false);
 		break;
 
+	case K_TAB:
+	case K_LSHOULDER:
+	case K_RSHOULDER:
+		toolsmenu.focus = toolsmenu.focus == TOOLS_FOCUS_AREA ? TOOLS_FOCUS_HUE : TOOLS_FOCUS_AREA;
+		S_LocalSound("misc/menu1.wav");
+		break;
+
 	case K_LEFTARROW:
-		if (toolsmenu.focus == TOOLS_FOCUS_AREA)
-			toolsmenu.saturation = Tools_Clamp01(toolsmenu.saturation - TOOLS_SAT_STEP);
-		else
-			toolsmenu.hue = Tools_WrapHue(toolsmenu.hue - TOOLS_HUE_STEP);
-		S_LocalSound("misc/menu3.wav");
+		Tools_Nudge(-1, 0);
 		break;
-
 	case K_RIGHTARROW:
-		if (toolsmenu.focus == TOOLS_FOCUS_AREA)
-			toolsmenu.saturation = Tools_Clamp01(toolsmenu.saturation + TOOLS_SAT_STEP);
-		else
-			toolsmenu.hue = Tools_WrapHue(toolsmenu.hue + TOOLS_HUE_STEP);
-		S_LocalSound("misc/menu3.wav");
+		Tools_Nudge(1, 0);
 		break;
-
-	case K_MWHEELDOWN:
-		if (Tools_MouseOverPicker())
-		{
-			toolsmenu.focus = TOOLS_FOCUS_AREA;
-			toolsmenu.saturation = Tools_Clamp01(toolsmenu.saturation - TOOLS_SAT_STEP);
-			S_LocalSound("misc/menu3.wav");
-		}
-		else if (Tools_MouseOverSlider())
-		{
-			toolsmenu.focus = TOOLS_FOCUS_HUE;
-			toolsmenu.hue = Tools_WrapHue(toolsmenu.hue - TOOLS_HUE_STEP);
-			S_LocalSound("misc/menu3.wav");
-		}
-		break;
-
-	case K_MWHEELUP:
-		if (Tools_MouseOverPicker())
-		{
-			toolsmenu.focus = TOOLS_FOCUS_AREA;
-			toolsmenu.saturation = Tools_Clamp01(toolsmenu.saturation + TOOLS_SAT_STEP);
-			S_LocalSound("misc/menu3.wav");
-		}
-		else if (Tools_MouseOverSlider())
-		{
-			toolsmenu.focus = TOOLS_FOCUS_HUE;
-			toolsmenu.hue = Tools_WrapHue(toolsmenu.hue + TOOLS_HUE_STEP);
-			S_LocalSound("misc/menu3.wav");
-		}
-		break;
-
 	case K_UPARROW:
-		if (toolsmenu.focus == TOOLS_FOCUS_AREA)
-			toolsmenu.value = Tools_Clamp01(toolsmenu.value + TOOLS_VAL_STEP);
-		else
-			toolsmenu.hue = Tools_WrapHue(toolsmenu.hue + TOOLS_HUE_STEP);
-		S_LocalSound("misc/menu3.wav");
+		Tools_Nudge(0, 1);
+		break;
+	case K_DOWNARROW:
+		Tools_Nudge(0, -1);
 		break;
 
-	case K_DOWNARROW:
-		if (toolsmenu.focus == TOOLS_FOCUS_AREA)
-			toolsmenu.value = Tools_Clamp01(toolsmenu.value - TOOLS_VAL_STEP);
-		else
-			toolsmenu.hue = Tools_WrapHue(toolsmenu.hue - TOOLS_HUE_STEP);
+	/* the wheel always turns the hue, so it works while aiming in the field */
+	case K_MWHEELUP:
+	case K_MWHEELDOWN:
+		Tools_SetHSV(Tools_WrapHue(toolsmenu.hue +
+			(k == K_MWHEELUP ? TOOLS_HUE_WHEEL_STEP : -TOOLS_HUE_WHEEL_STEP)),
+			toolsmenu.saturation, toolsmenu.value);
 		S_LocalSound("misc/menu3.wav");
 		break;
 
@@ -27225,63 +27140,65 @@ void M_ColorPicker_Key(int k)
 	case K_KP_ENTER:
 	case K_ABUTTON:
 		if (ColorPicker_CanApply())
-		{
 			ColorPicker_ReturnToParent(true);
-			break;
-		}
-		Tools_CopyHexToClipboard();
-		S_LocalSound("misc/menu1.wav");
+		else
+			Tools_Copy(true);
+		break;
+
+	case 'c':
+	case 'C':
+		if (Key_IsShortcutModifierDown())
+			Tools_Copy(true);
+		break;
+
+	case 'v':
+	case 'V':
+		if (Key_IsShortcutModifierDown())
+			Tools_Paste();
 		break;
 
 	case K_MOUSE1:
-		if (Tools_MouseOverPicker())
+		switch (Tools_HitTest(m_mousex_exact, m_mousey_exact))
 		{
-			Tools_UpdateAreaFromMouse(m_mousex, m_mousey);
+		case TOOLS_HIT_AREA:
 			toolsmenu.dragging_area = true;
+			toolsmenu.dragging_hue = false;
 			toolsmenu.focus = TOOLS_FOCUS_AREA;
+			Tools_UpdateAreaFromMouse();
 			S_LocalSound("misc/menu3.wav");
-		}
-		else if (Tools_MouseOverSlider())
-		{
-			Tools_UpdateHueFromMouse(m_mousex);
+			break;
+		case TOOLS_HIT_HUE:
 			toolsmenu.dragging_hue = true;
+			toolsmenu.dragging_area = false;
 			toolsmenu.focus = TOOLS_FOCUS_HUE;
+			Tools_UpdateHueFromMouse();
 			S_LocalSound("misc/menu3.wav");
+			break;
+		case TOOLS_HIT_ORIGINAL:
+			Tools_SetColorFromRGB(toolsmenu.original[0], toolsmenu.original[1], toolsmenu.original[2]);
+			S_LocalSound("misc/menu1.wav");
+			break;
+		case TOOLS_HIT_HEX:
+			Tools_Copy(true);
+			break;
+		case TOOLS_HIT_RGB:
+			Tools_Copy(false);
+			break;
+		default:
+			break;
 		}
-		else if (Tools_MouseOverHexBox())
-		{
-			Tools_CopyHexToClipboard();
-		}
-		else if (Tools_MouseOverRgbBox())
-			Tools_CopyRgbToClipboard();
 		break;
 	}
 }
 
 void M_ColorPicker_Mousemove(int cx, int cy)
 {
-	if (toolsmenu.dragging_area)
-	{
-		if (!keydown[K_MOUSE1])
-		{
-			toolsmenu.dragging_area = false;
-			return;
-		}
-
-		Tools_UpdateAreaFromMouse(cx, cy);
-		return;
-	}
-
-	if (toolsmenu.dragging_hue)
-	{
-		if (!keydown[K_MOUSE1])
-		{
-			toolsmenu.dragging_hue = false;
-			return;
-		}
-
-		Tools_UpdateHueFromMouse(cx);
-	}
+	if (!keydown[K_MOUSE1])
+		toolsmenu.dragging_area = toolsmenu.dragging_hue = false;
+	else if (toolsmenu.dragging_area)
+		Tools_UpdateAreaFromMouse();
+	else if (toolsmenu.dragging_hue)
+		Tools_UpdateHueFromMouse();
 }
 
 /*
@@ -48720,8 +48637,7 @@ void M_AudioBrowser_Draw(void)
 	{
 		int handle_x = AUDIO_PANEL_X + 1 +
 			(int)((AUDIO_PANEL_W - 2) * progress + 0.5f);
-		Tools_DrawPickerMarker(handle_x + 0.5f, 60.0f, 3,
-			progress_color, progress_color);
+		Tools_DrawHandle(handle_x + 0.5f, 60.0f, 3, progress_color);
 	}
 	M_Print(AUDIO_PANEL_X, AUDIO_Y(68), va("%s / %s", elapsed, total));
 	if (*active)
@@ -48743,9 +48659,9 @@ void M_AudioBrowser_Draw(void)
 	Draw_FillPlayer(AUDIO_PANEL_X + 1, AUDIO_GAIN_Y + 1,
 		q_max(1, (int)((AUDIO_PANEL_W - 2) * audiomenu.gain)),
 		2, progress_color, 0.9f);
-	Tools_DrawPickerMarker(AUDIO_PANEL_X + 1 +
+	Tools_DrawHandle(AUDIO_PANEL_X + 1 +
 		(AUDIO_PANEL_W - 2) * audiomenu.gain + 0.5f, AUDIO_GAIN_Y + 2, 2,
-		progress_color, progress_color);
+		progress_color);
 	if (*format)
 		M_PrintScroll(AUDIO_PANEL_X, AUDIO_Y(148), AUDIO_PANEL_W, format, realtime, false);
 
@@ -49886,7 +49802,7 @@ void M_Keydown (int key, qboolean repeat)
 	 * clipboard has no file, keep it from becoming a printable search letter;
 	 * active text fields still receive it below for normal text paste. */
 	if (!bind_grab && (key == 'v' || key == 'V') &&
-		Key_IsShortcutModifierDown() && !M_TextEntry())
+		Key_IsShortcutModifierDown() && !M_TextEntry() && m_state != m_colorpicker)
 		return;
 
 	if (!repeat && !bind_grab && MenuSearch_CanOpenImplicit())
@@ -50179,8 +50095,10 @@ void M_Mousemove(int x, int y) // woods #mousemenu
 	if (bind_grab)
 		return;
 
-	if (!Draw_WindowToCanvas(CANVAS_MENU, x, y, &x, &y))
+	if (!Draw_WindowToCanvasExact(CANVAS_MENU, x, y, &m_mousex_exact, &m_mousey_exact))
 		return;
+	x = (int)floorf(m_mousex_exact + 0.5f);
+	y = (int)floorf(m_mousey_exact + 0.5f);
 	m_mousex = x;
 	m_mousey = y;
 	if (MenuSearch_IsActive())
