@@ -24320,7 +24320,7 @@ enum
 
 /* Rows of the host's Game Options screen, in GAMEOPTIONS_* order. */
 static const char * const menusearch_gameoptions_labels[] = {
-	"Begin Game", "Max Players", "Public", "Game Type", "Teamplay", "Skill",
+	"Begin Game", "Hostname", "Max Players", "Public", "Game Type", "Teamplay", "Skill",
 	"Frag Limit", "Time Limit", "Mod", "Episode", "Level", "Select Level", "Enter Level"
 };
 static const char * const menusearch_downloadmaps_labels[] = { "Download Maps" };
@@ -33906,6 +33906,7 @@ int maxplayers;
 enum
 {
 	GAMEOPTIONS_BEGIN,
+	GAMEOPTIONS_HOSTNAME,
 	GAMEOPTIONS_MAXPLAYERS,
 	GAMEOPTIONS_PUBLIC,
 	GAMEOPTIONS_GAMETYPE,
@@ -33920,7 +33921,8 @@ enum
 	GAMEOPTIONS_ENTER_LEVEL,
 	NUM_GAMEOPTIONS
 };
-static int gameoptions_cursor_table[] = {40, 56, 64, 72, 80, 88, 96, 104, 112, 128, 136, 160, 176};
+static int gameoptions_cursor_table[] = {40, 56, 64, 72, 80, 88, 96, 104, 112, 120, 136, 144, 168, 184};
+#define GAMEOPTIONS_HOSTNAME_TEXT_X	160
 #define GAMEOPTIONS_LEVEL_FIELD_BOX_X	152
 #define GAMEOPTIONS_LEVEL_FIELD_TEXT_X	160
 #define GAMEOPTIONS_LEVEL_FIELD_BOX_WIDTH	18
@@ -33936,6 +33938,8 @@ static char goptions_levelname[MAX_QPATH];
 static char goptions_levelhint[MAX_QPATH];
 static qboolean goptions_levelvalid;
 static menu_textfield_t goptions_level_field;
+static char goptions_hostname[16];	/* same limit as Player Setup */
+static menu_textfield_t goptions_hostname_field;
 
 static void M_GameOptions_UpdateLevelHint(void);
 static const char *M_GameOptions_SelectedMod(void);
@@ -34086,6 +34090,11 @@ static void M_GameOptions_LoadHistory(void)
 	if (M_GameOptions_ReadHistoryInt(json->root, "timelimit", 0, 60, &n))
 		Cvar_SetValue("timelimit", (float)n);
 
+	/* hostname isn't archived; a name set by a config or Player Setup wins. */
+	s = JSON_FindString(json->root, "hostname");
+	if (s && s[0] && NET_HostnameIsAuto())
+		Cvar_Set("hostname", s);
+
 	if (M_GameOptions_ReadHistoryInt(json->root, "episode", 0, M_GameOptions_EpisodeCount() - 1, &n))
 	{
 		startepisode = n;
@@ -34133,15 +34142,18 @@ static void M_GameOptions_SaveHistory(const char *selected_map)
 	const char *selected_mod = M_GameOptions_SelectedMod();
 	char *escaped_mod;
 	char *escaped_map;
+	char *escaped_hostname;
 	qboolean write_failed;
 
 	escaped_mod = JSON_EscapeString(selected_mod ? selected_mod : "");
 	escaped_map = JSON_EscapeString(selected_map ? selected_map : "");
-	if (!escaped_mod || !escaped_map)
+	escaped_hostname = JSON_EscapeString(NET_HostnameIsAuto() ? "" : hostname.string);
+	if (!escaped_mod || !escaped_map || !escaped_hostname)
 	{
 		Con_DPrintf("Failed to encode %s for writing\n", SHISTORY_FILENAME);
 		free(escaped_mod);
 		free(escaped_map);
+		free(escaped_hostname);
 		return;
 	}
 
@@ -34155,11 +34167,13 @@ static void M_GameOptions_SaveHistory(const char *selected_map)
 		Con_DPrintf("Failed to open %s for writing\n", SHISTORY_FILENAME);
 		free(escaped_mod);
 		free(escaped_map);
+		free(escaped_hostname);
 		return;
 	}
 
 	write_failed =
 		fprintf(file, "{\n") < 0 ||
+		fprintf(file, "  \"hostname\": \"%s\",\n", escaped_hostname) < 0 ||
 		fprintf(file, "  \"maxplayers\": %d,\n", maxplayers) < 0 ||
 		fprintf(file, "  \"sv_public\": %d,\n", sv_public.value ? 1 : 0) < 0 ||
 		fprintf(file, "  \"coop\": %d,\n", (int)coop.value) < 0 ||
@@ -34180,6 +34194,7 @@ static void M_GameOptions_SaveHistory(const char *selected_map)
 
 	free(escaped_mod);
 	free(escaped_map);
+	free(escaped_hostname);
 }
 
 void M_Menu_GameOptions_f (void)
@@ -34197,6 +34212,9 @@ void M_Menu_GameOptions_f (void)
 		M_GameOptions_LoadHistory();
 		gameoptions_history_loaded = true;
 	}
+	/* as in Player Setup, an automatic hostname is only a hint */
+	q_strlcpy(goptions_hostname, NET_HostnameIsAuto() ? "" : hostname.string, sizeof(goptions_hostname));
+	M_TextField_Init(&goptions_hostname_field, goptions_hostname, sizeof(goptions_hostname) - 1, false);
 	if (maxplayers == 0)
 		maxplayers = svs.maxclients;
 	if (maxplayers < 2)
@@ -34210,11 +34228,14 @@ static menu_textfield_t *M_GameOptions_GetFieldForCursor(void)
 {
 	if (gameoptions_cursor == GAMEOPTIONS_ENTER_LEVEL)
 		return &goptions_level_field;
+	if (gameoptions_cursor == GAMEOPTIONS_HOSTNAME)
+		return &goptions_hostname_field;
 	return NULL;
 }
 
 static void M_GameOptions_ClearTextSelections(void)
 {
+	M_TextField_ClearSelection(&goptions_hostname_field);
 	M_TextField_ClearSelection(&goptions_level_field);
 }
 
@@ -34306,6 +34327,7 @@ static const char *MenuSearch_GameOptionsKeywords(int index)
 	switch (index)
 	{
 	case GAMEOPTIONS_BEGIN: return "start host launch create server match";
+	case GAMEOPTIONS_HOSTNAME: return "server hostname host name title";
 	case GAMEOPTIONS_MAXPLAYERS: return "maxplayers player slots limit host server size";
 	case GAMEOPTIONS_PUBLIC: return "sv_public private listed visible server browser host internet";
 	case GAMEOPTIONS_GAMETYPE: return "deathmatch dm cooperative coop mode host server";
@@ -34523,6 +34545,20 @@ void M_GameOptions_Draw (void)
 	M_DrawTextBox (152, y-8, 10, 1);
 	M_Print (160, y, "begin game");
 	y+=16;
+
+	M_Print (0, y, "         Hostname");
+	M_TextField_DrawHighlight(&goptions_hostname_field, GAMEOPTIONS_HOSTNAME_TEXT_X, y);
+	if (goptions_hostname[0])
+		M_Print (GAMEOPTIONS_HOSTNAME_TEXT_X, y, goptions_hostname);
+	else
+	{
+		char auto_name[MAX_AUTO_HOSTNAME];
+		NET_BuildAutoHostname(cl_name.string, auto_name, sizeof(auto_name));
+		M_PrintRGBA(GAMEOPTIONS_HOSTNAME_TEXT_X, y, auto_name, CL_PLColours_Parse("0xffffff"), 0.5f, false);
+	}
+	if (gameoptions_cursor == GAMEOPTIONS_HOSTNAME)
+		M_TextField_DrawCursor(&goptions_hostname_field, GAMEOPTIONS_HOSTNAME_TEXT_X, y);
+	y+=8;
 
 	M_Print (0, y, "      Max players");
 	M_Print (160, y, va("%i", maxplayers) );
@@ -34816,8 +34852,14 @@ void M_GameOptions_Key (int key)
 {
 	menu_textfield_t *active_field = M_GameOptions_GetFieldForCursor();
 	int option_count;
+	char old_hostname[sizeof(goptions_hostname)];
+
+	q_strlcpy(old_hostname, goptions_hostname, sizeof(old_hostname));
 	if (active_field && M_TextField_Key(active_field, key))
 	{
+		/* Only on a real edit: moving the caret must not shorten a long name. */
+		if (strcmp(old_hostname, goptions_hostname))
+			Cvar_Set("hostname", goptions_hostname);
 		M_GameOptions_UpdateLevelHint();
 		return;
 	}
@@ -34863,7 +34905,7 @@ void M_GameOptions_Key (int key)
 		break;
 
 	case K_MWHEELDOWN:
-		if (gameoptions_cursor == GAMEOPTIONS_BEGIN || gameoptions_cursor == GAMEOPTIONS_SELECT_LEVEL || gameoptions_cursor == GAMEOPTIONS_ENTER_LEVEL)
+		if (gameoptions_cursor == GAMEOPTIONS_BEGIN || gameoptions_cursor == GAMEOPTIONS_HOSTNAME || gameoptions_cursor == GAMEOPTIONS_SELECT_LEVEL || gameoptions_cursor == GAMEOPTIONS_ENTER_LEVEL)
 			break;
 		S_LocalSound ("misc/menu3.wav");
 		M_NetStart_Change (-1);
@@ -34877,7 +34919,7 @@ void M_GameOptions_Key (int key)
 		break;
 
 	case K_MWHEELUP:
-		if (gameoptions_cursor == GAMEOPTIONS_BEGIN || gameoptions_cursor == GAMEOPTIONS_SELECT_LEVEL || gameoptions_cursor == GAMEOPTIONS_ENTER_LEVEL)
+		if (gameoptions_cursor == GAMEOPTIONS_BEGIN || gameoptions_cursor == GAMEOPTIONS_HOSTNAME || gameoptions_cursor == GAMEOPTIONS_SELECT_LEVEL || gameoptions_cursor == GAMEOPTIONS_ENTER_LEVEL)
 			break;
 		S_LocalSound ("misc/menu3.wav");
 		M_NetStart_Change (1);
@@ -34908,6 +34950,13 @@ void M_GameOptions_Key (int key)
 	case K_KP_ENTER:
 	case K_ABUTTON:
 	case K_MOUSE1: // woods #mousemenu
+		if (gameoptions_cursor == GAMEOPTIONS_HOSTNAME)
+		{
+			if (key == K_MOUSE1 && M_TextField_MouseInRow(m_mousey, gameoptions_cursor_table[GAMEOPTIONS_HOSTNAME]))
+				M_TextField_MouseClick(&goptions_hostname_field, m_mousex, GAMEOPTIONS_HOSTNAME_TEXT_X);
+			return;
+		}
+
 		if (key == K_MOUSE1 && gameoptions_cursor == GAMEOPTIONS_ENTER_LEVEL)
 		{
 			if (M_TextField_MouseInRow(m_mousey, gameoptions_cursor_table[GAMEOPTIONS_ENTER_LEVEL]))
@@ -34994,7 +35043,8 @@ void M_GameOptions_Mousemove(int cx, int cy) // woods #mousemenu
 {
 	int old_cursor;
 
-	if (textfield_mouse_dragging && textfield_drag_field == &goptions_level_field)
+	if (textfield_mouse_dragging &&
+		(textfield_drag_field == &goptions_level_field || textfield_drag_field == &goptions_hostname_field))
 	{
 		M_TextField_MouseDrag(cx);
 		return;
@@ -35015,12 +35065,16 @@ void M_GameOptions_Char(int key)
 {
 	menu_textfield_t *active_field = M_GameOptions_GetFieldForCursor();
 	if (active_field && M_TextField_Char(active_field, key))
+	{
+		if (active_field == &goptions_hostname_field)
+			Cvar_Set("hostname", goptions_hostname);
 		M_GameOptions_UpdateLevelHint();
+	}
 }
 
 qboolean M_GameOptions_TextEntry(void)
 {
-	return (gameoptions_cursor == GAMEOPTIONS_ENTER_LEVEL);
+	return (gameoptions_cursor == GAMEOPTIONS_HOSTNAME || gameoptions_cursor == GAMEOPTIONS_ENTER_LEVEL);
 }
 
 /*
@@ -52784,6 +52838,7 @@ static const char * const menu_tooltip_join[] = {
 };
 
 static const char * const menu_tooltip_gameoptions[NUM_GAMEOPTIONS] = {
+	[GAMEOPTIONS_HOSTNAME]		= "The name other players see for this game",
 	[GAMEOPTIONS_MAXPLAYERS]	= "The most players who can be in the game at once, including you",
 	[GAMEOPTIONS_PUBLIC]		= "Lists your game in the public server browser so anyone can find it",
 	[GAMEOPTIONS_TEAMPLAY]		= "Teams up players by pants color, with or without friendly fire",
