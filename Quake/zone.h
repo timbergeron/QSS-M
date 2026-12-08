@@ -69,8 +69,18 @@ Zone block
 
 */
 
-#ifdef __linux__
-//#include <valgrind/memcheck.h>
+/* Build with -DUSE_VALGRIND (Misc/valgrind/build-linux-valgrind.sh) to teach
+ * Memcheck about the zone and hunk sub-allocators. Without it Memcheck only
+ * sees the big malloc() blocks they carve up, so use-after-free across map
+ * changes and reads of recycled Hunk_AllocNoFill memory go unnoticed. */
+#ifdef USE_VALGRIND
+#include <valgrind/memcheck.h>
+/* Pixels read back from the GL driver. Software rasterisers (llvmpipe) build
+ * them in JIT code from SIMD lanes Memcheck can't prove defined, which would
+ * otherwise flag every PNG encode and file write downstream. */
+#define QMEM_DRIVER_OUTPUT(p, n)	VALGRIND_MAKE_MEM_DEFINED ((p), (n))
+#else
+#define QMEM_DRIVER_OUTPUT(p, n)	((void)0)
 #endif
 
 void Memory_Init (void *buf, int size);

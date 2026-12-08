@@ -1,7 +1,18 @@
 name: Linux (Valgrind)
 
 # Runtime diagnostics are opt-in; push/PR CI only builds and packages.
-on: [workflow_dispatch]
+on:
+  workflow_dispatch:
+    inputs:
+      scenarios:
+        description: "Scenarios: quick (sp,mp), full (sp,demo,ui,mp), or a comma list of smoke,sp,demo,ui,mp"
+        required: false
+        default: full
+      track_fds:
+        description: "Report leaked file descriptors and sockets (--track-fds=yes)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -10,7 +21,7 @@ jobs:
   valgrind:
     name: x64
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 150
     env:
       SDL3_VERSION: "3.4.22"
       SDL3_COMMIT: "4efb4a0d95e8187a77f2574d197e6843e483c5bf"
@@ -109,6 +120,9 @@ jobs:
           ./Misc/valgrind/build-linux-valgrind.sh
 
       - name: Run valgrind
+        env:
+          VALGRIND_SCENARIOS: ${{ inputs.scenarios || 'full' }}
+          VALGRIND_TRACK_FDS: ${{ inputs.track_fds && '1' || '0' }}
         run: |
           export LD_LIBRARY_PATH="$SDL3_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           set -eux
@@ -121,10 +135,9 @@ jobs:
         with:
           name: valgrind-logs
           path: |
-            artifacts/valgrind.log
-            artifacts/valgrind-combined.log
-            artifacts/valgrind-server-local.log
-            artifacts/server-local.log
+            artifacts/valgrind-*.log
+            artifacts/console-*.log
+            artifacts/valgrind-summary.txt
           if-no-files-found: warn
           retention-days: 14
 

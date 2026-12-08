@@ -21,7 +21,18 @@ else
   MAKEARGS="-j2"
 fi
 
-export QSS_CFLAGS="$(qssm_build_cflags)"
+# Frame pointers keep Memcheck's stack traces intact; USE_VALGRIND turns on the
+# zone/hunk client requests in zone.c so Memcheck can see inside Quake's own
+# allocators. Set QSS_VALGRIND_HOOKS=0 to build without them.
+QSS_CFLAGS="$(qssm_build_cflags) -fno-omit-frame-pointer"
+if [ "${QSS_VALGRIND_HOOKS:-1}" != 0 ]; then
+  if ! printf '#include <valgrind/memcheck.h>\n' | ${CC:-cc} -E -x c - >/dev/null 2>&1; then
+    echo "valgrind/memcheck.h not found; install valgrind or set QSS_VALGRIND_HOOKS=0" >&2
+    exit 1
+  fi
+  QSS_CFLAGS="$QSS_CFLAGS -DUSE_VALGRIND"
+fi
+export QSS_CFLAGS
 export QSS_LDFLAGS="-Wl,--allow-multiple-definition"
 
 make clean

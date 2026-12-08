@@ -45,3 +45,16 @@
    fun:llvm::mc::RegisterMCTargetOptionsFlags*
    obj:*/libLLVM.so*
 }
+
+# llvmpipe JIT-compiles shaders through LLVM, whose optimiser branches on
+# padding bytes Memcheck cannot prove defined (seen on aarch64 LLVM 20).
+{
+   libLLVM_cond
+   Memcheck:Cond
+   obj:*/libLLVM.so*
+}
+{
+   libLLVM_value8
+   Memcheck:Value8
+   obj:*/libLLVM.so*
+}

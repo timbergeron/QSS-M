@@ -23,6 +23,16 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 
+#ifdef USE_VALGRIND
+#define QMEM_NOACCESS(p, n)		VALGRIND_MAKE_MEM_NOACCESS ((p), (n))
+#define QMEM_UNDEFINED(p, n)	VALGRIND_MAKE_MEM_UNDEFINED ((p), (n))
+#define QMEM_DEFINED(p, n)		VALGRIND_MAKE_MEM_DEFINED ((p), (n))
+#else
+#define QMEM_NOACCESS(p, n)		((void)0)
+#define QMEM_UNDEFINED(p, n)	((void)0)
+#define QMEM_DEFINED(p, n)		((void)0)
+#endif
+
 #define	DYNAMIC_SIZE	(4 * 1024 * 1024) // ericw -- was 512KB (64-bit) / 384KB (32-bit)
 
 #define	ZONEID	0x1d4a11
@@ -106,6 +116,10 @@ void Z_Free (void *ptr)
 		if (other == mainzone->rover)
 			mainzone->rover = block;
 	}
+
+	// the free block's payload (including any merged-away headers) is now
+	// off limits until Z_TagMalloc hands it out again
+	QMEM_NOACCESS ((byte *)block + sizeof(memblock_t), block->size - sizeof(memblock_t));
 }
 
 
@@ -141,6 +155,8 @@ static void *Z_TagMalloc (int size, int tag)
 //
 // found a block big enough
 //
+	// the free payload is poisoned; open it up before writing a split header
+	QMEM_UNDEFINED ((byte *)base + sizeof(memblock_t), base->size - sizeof(memblock_t));
 	extra = base->size - size;
 	if (extra >  MINFRAGMENT)
 	{	// there will be a free fragment after the allocated block
@@ -153,6 +169,7 @@ static void *Z_TagMalloc (int size, int tag)
 		newblock->next->prev = newblock;
 		base->next = newblock;
 		base->size = size;
+		QMEM_NOACCESS ((byte *)newblock + sizeof(memblock_t), extra - sizeof(memblock_t));
 	}
 
 	base->tag = tag;				// no longer a free block
@@ -163,6 +180,8 @@ static void *Z_TagMalloc (int size, int tag)
 
 // marker for memory trash testing
 	*(int *)((byte *)base + base->size - 4) = ZONEID;
+	// the trash tester is never read back; poison it so overruns are reported
+	QMEM_NOACCESS ((byte *)base + base->size - 4, 4);
 
 	return (void *) ((byte *)base + sizeof(memblock_t));
 }
@@ -599,6 +618,7 @@ static void *Hunk_AllocInternal (int size, const char *name, hunkflags_t flags)
 		seg->size = newsize;
 		seg->used = 0;
 		seg->dirty = 0;
+		QMEM_NOACCESS (SEG_MEM (seg), newsize);
 
 		hunk_segments[hunk_numsegments++] = seg;
 		hunk_low_used = seg->base;
@@ -613,10 +633,15 @@ static void *Hunk_AllocInternal (int size, const char *name, hunkflags_t flags)
 		hunk_low_used += size;
 		seg->used = end;
 
+		// poisoned until now, by segment creation or Hunk_FreeToLowMark
+		QMEM_UNDEFINED (h, size);
 		if (flags & HF_CLEAR)
 		{
 			if (start < seg->dirty)
 				memset (h, 0, (size_t)(q_min (end, seg->dirty) - start));
+			// past the dirty mark the memory is still zero from calloc
+			if (end > seg->dirty)
+				QMEM_DEFINED (SEG_MEM (seg) + q_max (start, seg->dirty), end - q_max (start, seg->dirty));
 		}
 		if (end > seg->dirty)
 			seg->dirty = end;
@@ -749,7 +774,13 @@ void Hunk_FreeToLowMark (int mark)
 
 	hunk_low_used = mark;
 	for (i = Hunk_SegForOfs (hunk_low_used); i < hunk_numsegments; i++)
-		hunk_segments[i]->used = q_max (0, hunk_low_used - hunk_segments[i]->base);
+	{
+		hunkseg_t *seg = hunk_segments[i];
+		int used = q_max (0, hunk_low_used - seg->base);
+		if (used < seg->used)
+			QMEM_NOACCESS (SEG_MEM (seg) + used, seg->used - used);
+		seg->used = used;
+	}
 }
 
 char *Hunk_Strdup (const char *s, const char *name)
@@ -1126,6 +1157,7 @@ static void Memory_InitZone (memzone_t *zone, int size)
 	block->tag = 0;			// free block
 	block->id = ZONEID;
 	block->size = size - sizeof(memzone_t);
+	QMEM_NOACCESS ((byte *)block + sizeof(memblock_t), block->size - sizeof(memblock_t));
 }
 
 /*
@@ -1145,6 +1177,7 @@ void Memory_Init (void *buf, int size)
 	hunk_segments[0]->dirty = 0;
 	hunk_numsegments = 1;
 	hunk_low_used = 0;
+	QMEM_NOACCESS (SEG_MEM (hunk_segments[0]), hunk_segments[0]->size);
 
 	Cache_Init ();
 	p = COM_CheckParm ("-zone");

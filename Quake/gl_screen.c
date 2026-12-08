@@ -7124,6 +7124,7 @@ static void SCR_ScreenshotCollectReadbacks (qboolean wait)
 				if (pixels)
 				{
 					memcpy (job->pixels, pixels, job->pixel_bytes);
+					QMEM_DRIVER_OUTPUT (job->pixels, job->pixel_bytes);
 					ok = GL_UnmapBufferFunc (GL_PIXEL_PACK_BUFFER);
 				}
 				GL_BindBufferFunc (GL_PIXEL_PACK_BUFFER, binding);
@@ -7421,6 +7422,7 @@ void SCR_ScreenShot_f (void)
 	glPixelStorei (GL_PACK_ALIGNMENT, 1);/* for widths that aren't a multiple of 4 */
 	GL_ReadScenePixels (glx, gly, glwidth, glheight, GL_RGB, GL_UNSIGNED_BYTE,
 		job->pixels);
+	QMEM_DRIVER_OUTPUT (job->pixels, buffer_size);
 
 	if (blocked_sound)
 		S_UnblockSound ();
