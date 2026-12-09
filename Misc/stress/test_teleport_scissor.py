@@ -33,8 +33,11 @@ mplane_t frustum[5];
 int r_frustumplanes;
 static mleaf_t leaves[5];
 static int decompressions;
+static qboolean slab, slabvised;
 mleaf_t *r_viewleaf = leaves + 4;
 mleaf_t *Mod_PointInLeaf(vec3_t p, qmodel_t *model) {
+    if (slab) // open | liquid to -108 | open to -116 | solid; leaf 0 is solid
+        return &leaves[p[2] > -100 ? 1 : p[2] > -108 ? 2 : p[2] > -116 ? 3 : 0];
     return &leaves[(p[0] > 0 ? 2 : 0) + (p[2] > -100 ? 1 : 0)];
 }
 byte *Mod_NoVisPVS(qmodel_t *model) { assert(!"unexpected novis"); return NULL; }
@@ -42,6 +45,11 @@ byte *Mod_LeafPVS(mleaf_t *leaf, qmodel_t *model) {
     static byte bits;
     assert(leaf->contents != CONTENTS_SOLID);
     decompressions++;
+    if (slab) { // bit n is leaf n+1, as in a real map
+        bits = 1 << (leaf-leaves-1);
+        if (slabvised && leaf == leaves+2) bits |= 4;
+        return &bits;
+    }
     bits = 1 << (leaf-leaves);
     return &bits;
 }
@@ -76,15 +84,16 @@ static qboolean RSceneCache_SurfaceListReserve(msurface_t ***surfs, size_t *max,
 source += function(world, 'static void RSceneCache_AddTeleportSurface(')
 
 for name in ('R_TeleportPlane', 'R_TeleportFindPlane', 'R_TeleportScreenBounds',
-             'R_TeleportMergePVS', 'R_TeleportResetPlane', 'R_TeleportAllocPlane',
+             'R_TeleportFarLeaf', 'R_TeleportMergePVS', 'R_TeleportResetPlane', 'R_TeleportAllocPlane',
              'R_TeleportCollect', 'R_TeleportScissorBounds',
              'R_TeleportScissor', 'R_TeleportFrustum', 'R_TeleportClip'):
     result_type = {
         'R_TeleportFindPlane': 'int',
+        'R_TeleportFarLeaf': 'mleaf_t',
         'R_TeleportAllocPlane': 'int',
         'R_TeleportScreenBounds': 'qboolean',
     }.get(name, 'void')
-    declaration = 'static ' + result_type + ' ' + name + ' ('
+    declaration = 'static ' + result_type + (' *' if result_type == 'mleaf_t' else ' ') + name + ' ('
     source += function(warp, declaration)
 source += r'''
 static unsigned rng=0x17efa341;
@@ -163,6 +172,32 @@ int main(void) {
     int previous=decompressions;
     R_TeleportCollect(&surf,NULL);
     assert(decompressions==previous+2 && vis[0]==16 && vis[1]==2);
+
+    // Opaque-liquid vis sees nothing beyond a slab: add the far side and the
+    // viewer. Vis that already sees through must gain nothing.
+    static qmodel_t model;
+    model.leafs = leaves; cl.worldmodel = &model;
+    leaves[2].contents = CONTENTS_WATER;
+    slab = true;
+    quad(-40,-20,-100,10,10);
+    for (int vised=0; vised<2; vised++) {
+        slabvised = vised;
+        teleport_numplanes=0;
+        memset(vis,0,sizeof(vis));
+        previous=decompressions;
+        R_TeleportCollect(&surf,NULL);
+        assert(vis[0]==(vised ? 2|4 : 2|4|8) && vis[1]==1);
+        assert(decompressions==previous+(vised ? 2 : 4));
+        R_TeleportCollect(&surf,NULL);
+        assert(decompressions==previous+(vised ? 2 : 4));
+    }
+    // Liquid backed by solid has no far side to look from.
+    leaves[3].contents = CONTENTS_SOLID; slabvised = false;
+    teleport_numplanes=0; memset(vis,0,sizeof(vis));
+    R_TeleportCollect(&surf,NULL);
+    assert(vis[0]==2);
+    slab = false; cl.worldmodel = NULL;
+    for (int i=0;i<5;i++) leaves[i].contents = CONTENTS_EMPTY;
 
     // Eye-plane crossings must disable cropping, including transformed faces.
     float mins[2],maxs[2];

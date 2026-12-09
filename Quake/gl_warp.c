@@ -238,6 +238,9 @@ unsigned int r_teleport_visframe;
  * by what lies inside the slab. Reflections mirror about each face's own
  * plane, so a face always renders its own. */
 #define TELEPORT_SHARE_DEPTH 32.0f
+/* How far to look through the liquid behind a face for open space. */
+#define TELEPORT_FAR_STEP 4.0f
+#define TELEPORT_FAR_STEPS 32
 typedef struct
 {
 	vec3_t normal, center;
@@ -246,6 +249,7 @@ typedef struct
 	GLuint fbo[2]; /* dedicated FBO per image to avoid attachment churn */
 	GLuint image[2]; /* refraction, reflection */
 	mleaf_t *pvsleaf[2]; /* last merged leaf per pass; reset on collection each view */
+	mleaf_t *pvsfarleaf; /* leaf beyond the liquid when pvsleaf[0] was merged, or NULL */
 	qboolean ready;
 	/* Slots persist across views so a plane keeps its images and queries. */
 	unsigned int seenframe; /* view that last collected it; only those are drawn */
@@ -624,6 +628,25 @@ static qboolean R_TeleportScreenBounds (msurface_t *surf, const float *matrix, f
 	return !(raw[1][0] < 0.0f || raw[0][0] > 1.0f || raw[1][1] < 0.0f || raw[0][1] > 1.0f);
 }
 
+/* The first open leaf beyond the liquid behind a face, or NULL if the liquid
+ * backs onto solid or is too deep to be a teleporter slab. */
+static mleaf_t *R_TeleportFarLeaf (const vec3_t center, const vec3_t normal)
+{
+	int i;
+	for (i = 1; i <= TELEPORT_FAR_STEPS; i++)
+	{
+		vec3_t origin;
+		mleaf_t *leaf;
+		VectorMA(center, -TELEPORT_FAR_STEP * i, normal, origin);
+		leaf = Mod_PointInLeaf(origin, cl.worldmodel);
+		if (leaf->contents == CONTENTS_SOLID || leaf->contents == CONTENTS_SKY)
+			return NULL;
+		if (leaf->contents > CONTENTS_WATER || leaf->contents < CONTENTS_LAVA)
+			return leaf;
+	}
+	return NULL;
+}
+
 /* Coplanar faces share images, but each face contributes visibility on both
  * sides. Never let a probe in solid turn an otherwise visible face into novis. */
 static void R_TeleportMergePVS (int index, const vec3_t center)
@@ -632,20 +655,40 @@ static void R_TeleportMergePVS (int index, const vec3_t center)
 	for (pass = 0; pass < 2; pass++)
 	{
 		vec3_t origin;
-		mleaf_t *leaf;
+		mleaf_t *leaf, *farleaf = NULL;
 		byte *src, *dst = teleport_vis + (index * 2 + pass) * (size_t)teleport_pvsbytes;
 		VectorMA(center, pass ? 0.1f : -0.1f, teleport_planes[index].normal, origin);
 		leaf = Mod_PointInLeaf(origin, cl.worldmodel);
 		if (leaf->contents == CONTENTS_SOLID || leaf->contents == CONTENTS_SKY)
 			leaf = r_viewleaf;
+		else if (!pass && leaf->contents <= CONTENTS_WATER && leaf->contents >= CONTENTS_LAVA)
+			farleaf = R_TeleportFarLeaf(center, teleport_planes[index].normal);
 		// Adjacent faces normally probe the same leaf. The union belongs to a
 		// specific plane and pass; sharing this memo across planes loses vis.
-		if (teleport_planes[index].pvsleaf[pass] == leaf)
+		if (teleport_planes[index].pvsleaf[pass] == leaf &&
+			(pass || teleport_planes[index].pvsfarleaf == farleaf))
 			continue;
 		src = r_novis.value ? Mod_NoVisPVS(cl.worldmodel) : Mod_LeafPVS(leaf, cl.worldmodel);
 		for (j = 0; j < teleport_pvsbytes; j++)
 			dst[j] |= src[j];
 		teleport_planes[index].pvsleaf[pass] = leaf;
+		if (pass)
+			continue;
+		teleport_planes[index].pvsfarleaf = farleaf;
+		// Maps vised with opaque liquids (jndm6) can't see out of the slab, which
+		// left the refraction black. Look from beyond it and from the eye instead.
+		if (!farleaf)
+			continue;
+		j = (int)(farleaf - cl.worldmodel->leafs) - 1;
+		if (!(src[j >> 3] & (1 << (j & 7))))
+		{
+			src = Mod_LeafPVS(farleaf, cl.worldmodel);
+			for (j = 0; j < teleport_pvsbytes; j++)
+				dst[j] |= src[j];
+			src = Mod_LeafPVS(r_viewleaf, cl.worldmodel);
+			for (j = 0; j < teleport_pvsbytes; j++)
+				dst[j] |= src[j];
+		}
 	}
 }
 
@@ -883,7 +926,7 @@ static void R_TeleportCollect (msurface_t *surf, const float *matrix)
 	VectorCopy(center, plane->center);
 	memcpy(plane->screenmins, mins, sizeof(mins));
 	memcpy(plane->screenmaxs, maxs, sizeof(maxs));
-	plane->pvsleaf[0] = plane->pvsleaf[1] = NULL;
+	plane->pvsleaf[0] = plane->pvsleaf[1] = plane->pvsfarleaf = NULL;
 	plane->ready = false;
 	plane->seenframe = teleport_frame;
 	R_TeleportMergePVS(index, center);

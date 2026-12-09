@@ -59,6 +59,9 @@ query read-back, skip decisions, face queries, slot reuse and face sharing.
   the entire map. Each plane/pass remembers its last merged leaf to avoid
   repeated decompression and union work for adjacent faces; the memo resets
   when targets are collected for the next view.
+- Maps vised with opaque liquids (jndm6) cannot see out of a teleporter slab,
+  which left its refraction black. When the liquid leaf behind a face does not
+  see the first open leaf beyond it, add that leaf's and the viewer's visibility.
 - Replace per-efrag visible-list searches with a separate subview stamp.
 - Mark which brush models contain teleporters at load time, avoiding surface
   scans for other models. Maps without usable teleporter normal maps skip
