@@ -210,7 +210,11 @@ static void SDLCALL paint_audio (void *unused, Uint8 *stream, int len)
 			len2 = len - len1;
 		}
 
+		/* Silence what was consumed: if the main thread stops mixing (e.g. a
+		 * Cmd-Tab stall), the device then plays silence instead of looping
+		 * the last ring's worth of audio. The mixer only ever writes the ring. */
 		SND_CopyScaled(stream, shm->buffer + pos, len1);
+		memset(shm->buffer + pos, silence, len1);
 
 		if (len2 <= 0)
 		{
@@ -219,6 +223,7 @@ static void SDLCALL paint_audio (void *unused, Uint8 *stream, int len)
 		else
 		{	/* wraparound? */
 			SND_CopyScaled(stream + len1, shm->buffer, len2);
+			memset(shm->buffer, silence, len2);
 			shm->samplepos = (len2 / (shm->samplebits / 8));
 		}
 
@@ -245,7 +250,7 @@ static void SDLCALL paint_audio (void *unused, Uint8 *stream, int len)
 
 		if (shm->samplebits == 16)
 		{
-			const short	*in = (const short *) shm->buffer;
+			short		*in = (short *) shm->buffer;
 			short		*out = (short *) stream;
 			for (f = 0; f < out_frames; f++)
 			{
@@ -254,6 +259,7 @@ static void SDLCALL paint_audio (void *unused, Uint8 *stream, int len)
 					sp = 0;
 				l = in[sp];
 				r = in[(sp + 1) % in_samples];
+				in[sp] = in[(sp + 1) % in_samples] = 0;	/* consumed: see fast path */
 				if (scale < 256)
 				{
 					l = (scale <= 0) ? 0 : SND_Scaled16 (l, scale);
@@ -268,7 +274,7 @@ static void SDLCALL paint_audio (void *unused, Uint8 *stream, int len)
 		}
 		else	/* 8-bit unsigned */
 		{
-			const unsigned char	*in = shm->buffer;
+			unsigned char		*in = shm->buffer;
 			unsigned char		*out = stream;
 			for (f = 0; f < out_frames; f++)
 			{
@@ -277,6 +283,7 @@ static void SDLCALL paint_audio (void *unused, Uint8 *stream, int len)
 					sp = 0;
 				l = in[sp];
 				r = in[(sp + 1) % in_samples];
+				in[sp] = in[(sp + 1) % in_samples] = silence;	/* consumed: see fast path */
 				if (scale < 256)
 				{
 					l = (scale <= 0) ? 128 : SND_ScaledU8 (l, scale);
