@@ -1408,86 +1408,379 @@ void Alias_List_f(void)
 /*
 ============
 Cmd_If_f -- woods #if
+
+if <condition> [then] <command> [else <command>]
+
+A condition is one or more clauses joined by "and"/"&&" and "or"/"||"
+("and" binds tighter). Each clause is <cvar> [<op> <value>].
+Values that both parse as numbers compare numerically; anything else
+compares as case-insensitive text, so "if name == bob" works. "isin" is
+true when the cvar's text appears inside the value ("if skill isin
+"2 3""). Without an operator, a numeric cvar is true when non-zero
+and any other cvar is true when it is not empty.
+
+The chosen branch runs right after the if, like an alias. A branch that
+is one quoted argument is unquoted, so "echo a; echo b" runs both
+commands; several arguments keep their original text and quoting.
+
+Operators, then/else, isin and and/or follow ezQuake's Cmd_If_Old and
+Cmd_If_New (ezquake-source e5f2f6ae62); no expression parser or regex.
 ============
 */
-void Cmd_If_f(void)
+typedef enum
 {
-	cvar_t* cvar;
-	char command[MAXCMDLINE];
-	char* cmd, * next_cmd;
-	int i;
-	float value;
-	enum { CHECK_NONZERO, CHECK_EQUAL, CHECK_NOT_EQUAL, CHECK_LESS, CHECK_GREATER, CHECK_LESS_EQUAL, CHECK_GREATER_EQUAL } check_type = CHECK_NONZERO;
+	IF_NONZERO, IF_EQUAL, IF_NOT_EQUAL, IF_LESS, IF_GREATER, IF_LESS_EQUAL, IF_GREATER_EQUAL,
+	IF_ISIN, IF_NOT_ISIN
+} if_op_t;
+
+static const struct { const char *name; if_op_t op; } if_ops[] =
+{
+	{ "==",    IF_EQUAL },
+	{ "=",     IF_EQUAL },
+	{ "!=",    IF_NOT_EQUAL },
+	{ "<>",    IF_NOT_EQUAL },
+	{ "<",     IF_LESS },
+	{ ">",     IF_GREATER },
+	{ "<=",    IF_LESS_EQUAL },
+	{ ">=",    IF_GREATER_EQUAL },
+	{ "isin",  IF_ISIN },		// woods (ezquake) #if
+	{ "!isin", IF_NOT_ISIN },
+};
+
+#define IF_MAX_TOKENS	(MAX_ARGS + 64)
+
+// The argument text after the command name, split the way
+// Cmd_TokenizeString splits it, with each token's raw extent kept so
+// branches can be copied with their quoting intact.
+typedef struct
+{
+	int			count;
+	const char	*starts[IF_MAX_TOKENS];
+	const char	*ends[IF_MAX_TOKENS];
+	char		words[IF_MAX_TOKENS][8];	// unquoted short tokens, for keywords and operators
+} if_tokens_t;
+
+static void Cmd_If_Usage (void)
+{
+	Con_Printf ("\nusage: if <cvar> [<op> <value>] [and|or ...] [then] <command> [else <command>]\n\n");
+	Con_Printf ("operators: == != < > <= >= isin !isin (also = and <>)\n");
+	Con_Printf ("numbers compare as numbers, anything else as text (case ignored)\n");
+	Con_Printf ("isin: the cvar's text appears inside the value\n");
+	Con_Printf ("with no operator, runs when the cvar is non-zero (or non-empty text)\n");
+	Con_Printf ("join conditions with and/&& and or/|| (and binds tighter)\n");
+	Con_Printf ("quote a branch to run several commands: \"echo a; echo b\"\n\n");
+	Con_Printf ("examples:\n");
+	Con_Printf ("  if r_drawviewmodel echo viewmodel on\n");
+	Con_Printf ("  if fov >= 110 \"fov 90; echo narrow\" else \"fov 110; echo wide\"\n");
+	Con_Printf ("  if skill isin \"2 3\" and coop echo hard coop\n\n");
+	Con_Printf ("see also: if_exists\n\n");
+}
+
+static qboolean Cmd_If_Tokenize (if_tokens_t *t)
+{
+	const char *data, *start;
+
+	t->count = 0;
+	data = Cmd_Args ();
+	for (;;)
+	{
+		while (*data && (unsigned char)*data <= ' ' && *data != '\n')
+			data++;
+		if (!*data || *data == '\n')
+			return true;
+		if (t->count == IF_MAX_TOKENS)
+		{
+			Con_Printf ("%s: too many arguments\n", Cmd_Argv(0));
+			return false;
+		}
+		start = data;
+		data = COM_Parse (data);
+		if (!data)
+			return true;
+		t->starts[t->count] = start;
+		t->ends[t->count] = data;
+		// a quoted token is never a keyword or operator
+		if (*start == '"' || strlen (com_token) >= sizeof(t->words[0]))
+			t->words[t->count][0] = 0;
+		else
+			q_strlcpy (t->words[t->count], com_token, sizeof(t->words[0]));
+		t->count++;
+	}
+}
+
+// Token i's text with quotes removed. Tokens past MAX_ARGS never reach
+// here: conditions sit at the front of the line.
+static const char *Cmd_If_Word (int i)
+{
+	return Cmd_Argv (i + 1);
+}
+
+// Copies the raw text of tokens [first, last) into dst. A lone quoted token
+// is copied unquoted so its ';' separators reach the command buffer.
+static qboolean Cmd_If_Branch (char *dst, size_t dstsize, const if_tokens_t *t, int first, int last)
+{
+	const char *from, *to;
+	size_t len;
+
+	if (first >= last)
+		return false;
+
+	from = t->starts[first];
+	to = t->ends[last - 1];
+	if (last - first == 1 && *from == '"')
+	{
+		from++;
+		if (to > from && to[-1] == '"')
+			to--;
+	}
+
+	len = to - from;
+	if (len >= dstsize)
+	{
+		Con_Printf ("%s: command too long\n", Cmd_Argv(0));
+		return false;
+	}
+	memcpy (dst, from, len);
+	dst[len] = 0;
+	return true;
+}
+
+// Splits tokens [first, count) at an optional leading "then" and the first
+// "else", checks both branches are present, and runs the chosen one.
+static void Cmd_If_Run (const if_tokens_t *t, int first, qboolean result)
+{
+	char	command[MAXCMDLINE];
+	int		i, else_at = -1, then_end;
+
+	if (first < t->count && !q_strcasecmp (t->words[first], "then"))
+		first++;
+
+	for (i = first; i < t->count; i++)
+	{
+		if (!q_strcasecmp (t->words[i], "else"))
+		{
+			else_at = i;
+			break;
+		}
+	}
+	then_end = else_at >= 0 ? else_at : t->count;
+
+	if (first >= then_end)
+	{
+		Con_Printf ("%s: missing command\n", Cmd_Argv(0));
+		return;
+	}
+	if (else_at >= 0 && else_at + 1 >= t->count)
+	{
+		Con_Printf ("%s: missing command after \"else\"\n", Cmd_Argv(0));
+		return;
+	}
+
+	if (result)
+	{
+		if (!Cmd_If_Branch (command, sizeof(command), t, first, then_end))
+			return;
+	}
+	else
+	{
+		if (else_at < 0)
+			return;
+		if (!Cmd_If_Branch (command, sizeof(command), t, else_at + 1, t->count))
+			return;
+	}
+
+	// run next, before anything already queued (same as alias expansion)
+	Cbuf_InsertText (command);
+}
+
+static qboolean Cmd_If_ParseNumber (const char *s, double *out)
+{
+	char *end;
+
+	while (*s == ' ' || *s == '\t')
+		s++;
+	if (!*s)
+		return false;
+	*out = strtod (s, &end);
+	if (end == s)
+		return false;
+	while (*end == ' ' || *end == '\t')
+		end++;
+	return *end == 0;
+}
+
+static qboolean Cmd_If_Compare (const char *lhs, if_op_t op, const char *rhs)
+{
+	double	a, b;
+	int		cmp;
+
+	switch (op)
+	{
+	case IF_NONZERO:
+		if (Cmd_If_ParseNumber (lhs, &a))
+			return a != 0;
+		return *lhs != 0;
+	case IF_ISIN:
+		return *lhs && q_strcasestr (rhs, lhs) != NULL;
+	case IF_NOT_ISIN:
+		return !(*lhs && q_strcasestr (rhs, lhs) != NULL);
+	default:
+		break;
+	}
+
+	if (Cmd_If_ParseNumber (lhs, &a) && Cmd_If_ParseNumber (rhs, &b))
+		cmp = (a > b) - (a < b);
+	else
+	{
+		cmp = q_strcasecmp (lhs, rhs);
+		cmp = (cmp > 0) - (cmp < 0);
+	}
+
+	switch (op)
+	{
+	case IF_EQUAL:			return cmp == 0;
+	case IF_NOT_EQUAL:		return cmp != 0;
+	case IF_LESS:			return cmp < 0;
+	case IF_GREATER:		return cmp > 0;
+	case IF_LESS_EQUAL:		return cmp <= 0;
+	case IF_GREATER_EQUAL:	return cmp >= 0;
+	default:				return false;
+	}
+}
+
+static qboolean Cmd_If_IsAnd (const char *w)
+{
+	return !q_strcasecmp (w, "and") || !strcmp (w, "&&");
+}
+
+static qboolean Cmd_If_IsOr (const char *w)
+{
+	return !q_strcasecmp (w, "or") || !strcmp (w, "||");
+}
+
+void Cmd_If_f (void)
+{
+	if_tokens_t	t;
+	cvar_t		*cvar;
+	const char	*rhs;
+	if_op_t		op;
+	int			pos, i;
+	qboolean	any_group = false, group = true, clause;
 
 	if (Cmd_Argc() < 3)
 	{
-		Con_Printf("\nif <cvar> [operator <value>] <command(s)>: execute command(s) based on the comparison of cvar to <value>\n\nsupported operators: ==, !=, <, >, <=, >=. if no operator is provided, non-zero cvar will trigger the command(s)\n\n");
+		Cmd_If_Usage ();
 		return;
 	}
-
-	cvar = Cvar_FindVar(Cmd_Argv(1));
-	if (!cvar)
-	{
-		Con_Printf("if: cvar %s not found\n", Cmd_Argv(1));
+	if (!Cmd_If_Tokenize (&t))
 		return;
-	}
-	// woods #remotecmd -- comparisons are an oracle: a server could probe a
-	// numeric password one guess (or one bisection step) at a time.
-	if ((cvar->flags & CVAR_SECRET) && Cmd_IsUntrusted ())
-	{
-		Con_Printf("if: %s is not available to server commands\n", cvar->name);
-		return;
-	}
 
-	if (Cmd_Argc() > 3)
+	// result = (c1 and c2 ...) or (c3 ...) or ...
+	pos = 0;
+	for (;;)
 	{
-		if (strcmp(Cmd_Argv(2), "==") == 0)
-			check_type = CHECK_EQUAL;
-		else if (strcmp(Cmd_Argv(2), "!=") == 0)
-			check_type = CHECK_NOT_EQUAL;
-		else if (strcmp(Cmd_Argv(2), "<") == 0)
-			check_type = CHECK_LESS;
-		else if (strcmp(Cmd_Argv(2), ">") == 0)
-			check_type = CHECK_GREATER;
-		else if (strcmp(Cmd_Argv(2), "<=") == 0)
-			check_type = CHECK_LESS_EQUAL;
-		else if (strcmp(Cmd_Argv(2), ">=") == 0)
-			check_type = CHECK_GREATER_EQUAL;
-
-		value = atof(Cmd_Argv(3));
-	}
-
-	if ((check_type == CHECK_NONZERO && cvar->value) ||
-		(check_type == CHECK_EQUAL && cvar->value == value) ||
-		(check_type == CHECK_NOT_EQUAL && cvar->value != value) ||
-		(check_type == CHECK_LESS && cvar->value < value) ||
-		(check_type == CHECK_GREATER && cvar->value > value) ||
-		(check_type == CHECK_LESS_EQUAL && cvar->value <= value) ||
-		(check_type == CHECK_GREATER_EQUAL && cvar->value >= value))
-	{
-		memset(command, 0, sizeof(command));
-		for (i = (check_type != CHECK_NONZERO) ? 4 : 2; i < Cmd_Argc(); i++)
+		if (pos >= t.count || pos + 1 >= Cmd_Argc())
 		{
-			q_strlcat(command, Cmd_Argv(i), sizeof(command));
-			if (i != Cmd_Argc() - 1)
-			{
-				q_strlcat(command, " ", sizeof(command));  // preserve spaces between arguments
-			}
+			Con_Printf ("if: missing cvar\n");
+			return;
 		}
 
-		cmd = strtok(command, ";");
-		while (cmd != NULL)
+		cvar = Cvar_FindVar (Cmd_If_Word (pos));
+		if (!cvar)
 		{
-			next_cmd = strtok(NULL, ";");
-			Cbuf_AddText(cmd);
-			Cbuf_AddText("\n");  // new line character to signify end of command
-			cmd = next_cmd;
-			if (next_cmd == NULL) // checking if strtok returned NULL
+			Con_Printf ("if: cvar \"%s\" not found\n", Cmd_If_Word (pos));
+			return;
+		}
+		// woods #remotecmd -- comparisons are an oracle: a server could probe a
+		// numeric password one guess (or one bisection step) at a time.
+		if ((cvar->flags & CVAR_SECRET) && Cmd_IsUntrusted ())
+		{
+			Con_Printf ("if: %s is not available to server commands\n", cvar->name);
+			return;
+		}
+		pos++;
+
+		op = IF_NONZERO;
+		rhs = "";
+		for (i = 0; pos < t.count && i < (int)countof(if_ops); i++)
+		{
+			if (!strcmp (t.words[pos], if_ops[i].name))
 			{
+				if (pos + 1 >= t.count)
+				{
+					Con_Printf ("if: missing value after \"%s\"\n", if_ops[i].name);
+					return;
+				}
+				op = if_ops[i].op;
+				rhs = Cmd_If_Word (pos + 1);
+				pos += 2;
 				break;
 			}
 		}
+
+		clause = Cmd_If_Compare (cvar->string, op, rhs);
+		group = group && clause;
+
+		if (pos < t.count && Cmd_If_IsAnd (t.words[pos]))
+		{
+			pos++;
+			continue;
+		}
+		any_group = any_group || group;
+		if (pos < t.count && Cmd_If_IsOr (t.words[pos]))
+		{
+			group = true;
+			pos++;
+			continue;
+		}
+		break;
 	}
+
+	Cmd_If_Run (&t, pos, any_group);
+}
+
+/*
+============
+Cmd_IfExists_f -- woods (ezquake) #if
+
+if_exists <cvar|alias|command> <name> [then] <command> [else <command>]
+
+From ezQuake's Cmd_If_Exists_f (ezquake-source 48da2f223f), with the
+same then/else branches as if instead of two positional commands.
+============
+*/
+void Cmd_IfExists_f (void)
+{
+	if_tokens_t	t;
+	const char	*type, *name;
+	qboolean	result;
+
+	if (Cmd_Argc() < 4)
+	{
+		Con_Printf ("\nusage: if_exists <cvar|alias|command> <name> [then] <command> [else <command>]\n\n");
+		Con_Printf ("examples:\n");
+		Con_Printf ("  if_exists cvar r_grass \"r_grass 1\"\n");
+		Con_Printf ("  if_exists alias +zoom echo found +zoom else echo no +zoom alias\n\n");
+		return;
+	}
+	if (!Cmd_If_Tokenize (&t))
+		return;
+
+	type = Cmd_Argv (1);
+	name = Cmd_Argv (2);
+	if (!q_strcasecmp (type, "cvar"))
+		result = Cvar_FindVar (name) != NULL;
+	else if (!q_strcasecmp (type, "alias"))
+		result = Cmd_AliasExists (name);
+	else if (!q_strcasecmp (type, "command") || !q_strcasecmp (type, "cmd"))
+		result = Cmd_Exists (name);
+	else
+	{
+		Con_Printf ("if_exists: type must be cvar, alias or command\n");
+		return;
+	}
+
+	Cmd_If_Run (&t, 2, result);
 }
 
 /*
@@ -1582,6 +1875,7 @@ void Cmd_Init (void)
 	Cmd_AddCommand("aliaslist", Alias_List_f); // woods #aliaslist
 	Cmd_AddCommand("history", Cmd_History_f); // woods #history
 	Cmd_AddCommand ("if", Cmd_If_f); // woods #if
+	Cmd_AddCommand ("if_exists", Cmd_IfExists_f); // woods #if
 	Cmd_AddCommand ("random", Random_f); // woods #randomcmd
 
 	Cvar_RegisterVariable (&cl_nopext);

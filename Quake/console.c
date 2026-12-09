@@ -4615,6 +4615,61 @@ static qboolean CompleteCvarList (const char* partial, void* unused) // woods #i
 	return true;
 }
 
+static qboolean CompleteIf (const char* partial, void* unused) // woods #if
+{
+	static const char *ops[] = { "==", "!=", "<", ">", "<=", ">=", "isin", "!isin" };
+	int i;
+
+	if (Cmd_Argc() == 2)
+		return CompleteCvarList (partial, unused);
+	if (Cmd_Argc() != 3)
+		return false;
+
+	for (i = 0; i < (int)countof(ops); i++)
+		Con_AddToTabList (ops[i], partial, NULL, NULL);
+	return true;
+}
+
+static qboolean CompleteIfExists (const char* partial, void* unused) // woods #if
+{
+	static const char *types[] = { "cvar", "alias", "command" };
+	const char *type;
+	cmdalias_t *alias;
+	cmd_function_t *cmd;
+	int i;
+
+	if (Cmd_Argc() == 2)
+	{
+		for (i = 0; i < (int)countof(types); i++)
+			Con_AddToTabList (types[i], partial, NULL, NULL);
+		return true;
+	}
+	if (Cmd_Argc() != 3)
+		return false;
+
+	type = Cmd_Argv (1);
+	if (!q_strcasecmp (type, "cvar"))
+	{
+		cvar_t *cvar;
+		for (cvar = Cvar_FindVarAfter ("", CVAR_NONE); cvar; cvar = cvar->next)
+			Con_AddToTabList (cvar->name, partial, "cvar", NULL);
+		return true;
+	}
+	if (!q_strcasecmp (type, "alias"))
+	{
+		for (alias = cmd_alias; alias; alias = alias->next)
+			Con_AddToTabList (alias->name, partial, "alias", NULL);
+		return true;
+	}
+	if (!q_strcasecmp (type, "command") || !q_strcasecmp (type, "cmd"))
+	{
+		for (cmd = cmd_functions; cmd; cmd = cmd->next)
+			Con_AddToTabList (cmd->name, partial, "command", NULL);
+		return true;
+	}
+	return false;
+}
+
 static qboolean CompleteCvarArcList(const char* partial, void* unused) // woods #iwtabcomplete
 {
 	cvar_t* cvar;
@@ -7047,7 +7102,8 @@ static const arg_completion_type_t arg_completion_types[] =
 	{ "seta",					CompleteCvarArcList,	NULL },
 	{ "cmdtoggle",				CompleteCommandList,	NULL },
 	{ "cmdcycle",				CompleteCommandList,	NULL },
-	{ "if",						CompleteGeneralList,	NULL },
+	{ "if",						CompleteIf,				NULL },
+	{ "if_exists",				CompleteIfExists,		NULL },
 	{ "play",					CompleteSoundList,		NULL },
 	{ "play2",					CompleteSoundList,		NULL },
 	{ "playvol",				CompleteSoundList,		NULL },
