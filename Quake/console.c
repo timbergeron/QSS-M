@@ -4615,13 +4615,46 @@ static qboolean CompleteCvarList (const char* partial, void* unused) // woods #i
 	return true;
 }
 
+typedef struct
+{
+	const char	*prefix;
+	const char	*partial;
+} complete_info_ctx_t;
+
+static void CompleteIf_InfoKey (void *ctx, const char *key, const char *value)
+{
+	const complete_info_ctx_t *c = (const complete_info_ctx_t *) ctx;
+
+	Con_AddToTabList (va ("%s%s", c->prefix, key), c->partial, value, NULL);
+}
+
 static qboolean CompleteIf (const char* partial, void* unused) // woods #if
 {
 	static const char *ops[] = { "==", "!=", "<", ">", "<=", ">=", "isin", "!isin" };
+	complete_info_ctx_t ctx;
 	int i;
 
 	if (Cmd_Argc() == 2)
+	{
+		// serverinfo:<key> / userinfo:<key> in place of a cvar
+		ctx.partial = partial;
+		if (!q_strncasecmp (partial, "serverinfo:", 11))
+		{
+			ctx.prefix = "serverinfo:";
+			if (cls.state == ca_connected)
+				Info_Enumerate (cl.serverinfo, CompleteIf_InfoKey, &ctx);
+			return true;
+		}
+		if (!q_strncasecmp (partial, "userinfo:", 9))
+		{
+			ctx.prefix = "userinfo:";
+			Info_Enumerate (cls.userinfo, CompleteIf_InfoKey, &ctx);
+			return true;
+		}
+		Con_AddToTabList ("serverinfo:", partial, "info", NULL);
+		Con_AddToTabList ("userinfo:", partial, "info", NULL);
 		return CompleteCvarList (partial, unused);
+	}
 	if (Cmd_Argc() != 3)
 		return false;
 

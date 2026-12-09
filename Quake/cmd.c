@@ -1412,7 +1412,10 @@ Cmd_If_f -- woods #if
 if <condition> [then] <command> [else <command>]
 
 A condition is one or more clauses joined by "and"/"&&" and "or"/"||"
-("and" binds tighter). Each clause is <cvar> [<op> <value>].
+("and" binds tighter). Each clause is <cvar> [<op> <value>]; in place of
+a cvar, serverinfo:<key> and userinfo:<key> read the server's info string
+and our own userinfo. Keys are case-sensitive; a missing key reads as
+empty text, not an error.
 Values that both parse as numbers compare numerically; anything else
 compares as case-insensitive text, so "if name == bob" works. "isin" is
 true when the cvar's text appears inside the value ("if skill isin
@@ -1467,12 +1470,14 @@ static void Cmd_If_Usage (void)
 	Con_Printf ("numbers compare as numbers, anything else as text (case ignored)\n");
 	Con_Printf ("isin: the cvar's text appears inside the value\n");
 	Con_Printf ("with no operator, runs when the cvar is non-zero (or non-empty text)\n");
+	Con_Printf ("serverinfo:<key> and userinfo:<key> test info keys (missing = empty)\n");
 	Con_Printf ("join conditions with and/&& and or/|| (and binds tighter)\n");
 	Con_Printf ("quote a branch to run several commands: \"echo a; echo b\"\n\n");
 	Con_Printf ("examples:\n");
 	Con_Printf ("  if r_drawviewmodel echo viewmodel on\n");
 	Con_Printf ("  if fov >= 110 \"fov 90; echo narrow\" else \"fov 110; echo wide\"\n");
-	Con_Printf ("  if skill isin \"2 3\" and coop echo hard coop\n\n");
+	Con_Printf ("  if skill isin \"2 3\" and coop echo hard coop\n");
+	Con_Printf ("  if serverinfo:mode == ctf exec ctf.cfg else exec dm.cfg\n\n");
 	Con_Printf ("see also: if_exists\n\n");
 }
 
@@ -1658,11 +1663,48 @@ static qboolean Cmd_If_IsOr (const char *w)
 	return !q_strcasecmp (w, "or") || !strcmp (w, "||");
 }
 
+// Resolves a clause's left side: a cvar, or serverinfo:<key> / userinfo:<key>.
+// Returns NULL (after printing why) when the clause can't be evaluated.
+static const char *Cmd_If_Lookup (const char *name, char *buf, size_t bufsize)
+{
+	cvar_t *cvar;
+
+	if (!q_strncasecmp (name, "serverinfo:", 11))
+	{
+		// stale after a disconnect until the next connection clears cl
+		if (cls.state != ca_connected || !name[11])
+			return "";
+		return Info_GetKey (cl.serverinfo, name + 11, buf, bufsize);
+	}
+	if (!q_strncasecmp (name, "userinfo:", 9))
+	{
+		// all of it is sent to the server anyway, so no secret check
+		if (!name[9])
+			return "";
+		return Info_GetKey (cls.userinfo, name + 9, buf, bufsize);
+	}
+
+	cvar = Cvar_FindVar (name);
+	if (!cvar)
+	{
+		Con_Printf ("if: cvar \"%s\" not found\n", name);
+		return NULL;
+	}
+	// woods #remotecmd -- comparisons are an oracle: a server could probe a
+	// numeric password one guess (or one bisection step) at a time.
+	if ((cvar->flags & CVAR_SECRET) && Cmd_IsUntrusted ())
+	{
+		Con_Printf ("if: %s is not available to server commands\n", cvar->name);
+		return NULL;
+	}
+	return cvar->string;
+}
+
 void Cmd_If_f (void)
 {
 	if_tokens_t	t;
-	cvar_t		*cvar;
-	const char	*rhs;
+	char		infobuf[1024];
+	const char	*lhs, *rhs;
 	if_op_t		op;
 	int			pos, i;
 	qboolean	any_group = false, group = true, clause;
@@ -1685,19 +1727,9 @@ void Cmd_If_f (void)
 			return;
 		}
 
-		cvar = Cvar_FindVar (Cmd_If_Word (pos));
-		if (!cvar)
-		{
-			Con_Printf ("if: cvar \"%s\" not found\n", Cmd_If_Word (pos));
+		lhs = Cmd_If_Lookup (Cmd_If_Word (pos), infobuf, sizeof(infobuf));
+		if (!lhs)
 			return;
-		}
-		// woods #remotecmd -- comparisons are an oracle: a server could probe a
-		// numeric password one guess (or one bisection step) at a time.
-		if ((cvar->flags & CVAR_SECRET) && Cmd_IsUntrusted ())
-		{
-			Con_Printf ("if: %s is not available to server commands\n", cvar->name);
-			return;
-		}
 		pos++;
 
 		op = IF_NONZERO;
@@ -1718,7 +1750,7 @@ void Cmd_If_f (void)
 			}
 		}
 
-		clause = Cmd_If_Compare (cvar->string, op, rhs);
+		clause = Cmd_If_Compare (lhs, op, rhs);
 		group = group && clause;
 
 		if (pos < t.count && Cmd_If_IsAnd (t.words[pos]))
