@@ -62,6 +62,10 @@ query read-back, skip decisions, face queries, slot reuse and face sharing.
 - Maps vised with opaque liquids (jndm6) cannot see out of a teleporter slab,
   which left its refraction black. When the liquid leaf behind a face does not
   see the first open leaf beyond it, add that leaf's and the viewer's visibility.
+- A teleporter face on a solid wall (travelert6) has nothing behind it, so its
+  refraction showed distant rooms beyond the wall. Such planes skip the
+  refraction pass: style 2 shows the classic warped texture and style 3 a
+  rippling mirror of its reflection.
 - Replace per-efrag visible-list searches with a separate subview stamp.
 - Mark which brush models contain teleporters at load time, avoiding surface
   scans for other models. Maps without usable teleporter normal maps skip

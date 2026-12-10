@@ -251,6 +251,7 @@ typedef struct
 	mleaf_t *pvsleaf[2]; /* last merged leaf per pass; reset on collection each view */
 	mleaf_t *pvsfarleaf; /* leaf beyond the liquid when pvsleaf[0] was merged, or NULL */
 	qboolean ready;
+	qboolean opaque; /* every face backs onto solid: nothing to refract */
 	/* Slots persist across views so a plane keeps its images and queries. */
 	unsigned int seenframe; /* view that last collected it; only those are drawn */
 	unsigned int imageframe[2]; /* view that last rendered each image, 0 = never */
@@ -278,7 +279,7 @@ static size_t teleport_maxents;
 static byte *teleport_vis;
 static size_t teleport_visbytes;
 static GLint teleport_time, teleport_eye, teleport_normal, teleport_strength;
-static GLint teleport_reflect, teleport_fogmode, teleport_alpha;
+static GLint teleport_reflect, teleport_fogmode, teleport_alpha, teleport_opaque;
 static int teleport_pvsbytes;
 
 extern float r_fovx, r_fovy;
@@ -383,7 +384,7 @@ static qboolean R_TeleportCreateShader (void)
 		"#version 110\n"
 		"uniform sampler2D Refract, Reflect, NormalMap, Diffuse;\n"
 		"uniform float Time, Alpha; uniform vec3 Normal; uniform vec2 Strength;\n"
-		"uniform bool UseReflect; uniform int FogMode;\n"
+		"uniform bool UseReflect, Opaque; uniform int FogMode;\n"
 		"varying vec2 tc; varying vec4 tf; varying vec3 eye;\n"
 		"void main() {\n"
 		" vec2 stc = (1.0 + tf.xy / tf.w) * 0.5;\n"
@@ -393,11 +394,14 @@ static qboolean R_TeleportCreateShader (void)
 		" n = normalize(n - (1.0 - 4.0 / 256.0));\n"
 		/* FTE passes FRESNEL=4, but altwater actually uses FRESNEL_EXP=5. */
 		" float fres = pow(1.0 - abs(dot(n, normalize(eye))), 5.0);\n"
-		" vec3 refr = texture2D(Refract, stc + n.st * 0.1 * Strength.x).rgb * vec3(0.7, 0.8, 0.7);\n"
-		" vec3 refl;\n"
-		" if (UseReflect) refl = texture2D(Reflect, stc - n.st * 0.1 * Strength.y).rgb;\n"
-		" else refl = texture2D(Diffuse, tc + sin(tc.ts + Time) * 0.125).rgb;\n"
+		" vec3 warped = texture2D(Diffuse, tc + sin(tc.ts + Time) * 0.125).rgb;\n"
+		/* A face on a solid wall has nothing behind it to look through, so style 2
+		 * shows the classic warped texture... */
+		" vec3 refr = Opaque ? warped : texture2D(Refract, stc + n.st * 0.1 * Strength.x).rgb * vec3(0.7, 0.8, 0.7);\n"
+		" vec3 refl = UseReflect ? texture2D(Reflect, stc - n.st * 0.1 * Strength.y).rgb : warped;\n"
 		" vec3 color = mix(refr, refl, fres);\n"
+		/* ...so style 3 makes it a rippling mirror instead. */
+		" if (Opaque && UseReflect) color = refl * vec3(0.7, 0.8, 0.7);\n"
 		" float fog;\n"
 		" if (FogMode == 1) fog = (gl_Fog.end - tf.w) / (gl_Fog.end - gl_Fog.start);\n"
 		" else if (FogMode == 2) fog = exp(-gl_Fog.density * tf.w);\n"
@@ -416,6 +420,7 @@ static qboolean R_TeleportCreateShader (void)
 	teleport_strength = GL_GetUniformLocation(&program, "Strength");
 	teleport_reflect = GL_GetUniformLocation(&program, "UseReflect");
 	teleport_fogmode = GL_GetUniformLocation(&program, "FogMode");
+	teleport_opaque = GL_GetUniformLocation(&program, "Opaque");
 	refract = GL_GetUniformLocation(&program, "Refract");
 	reflect = GL_GetUniformLocation(&program, "Reflect");
 	normalmap = GL_GetUniformLocation(&program, "NormalMap");
@@ -827,14 +832,14 @@ static void R_TeleportSharePlanes (void)
 	{
 		teleport_plane_t *back = &teleport_planes[i];
 		float backdist, bestdist = 0;
-		if (back->seenframe != teleport_frame)
+		if (back->seenframe != teleport_frame || back->opaque)
 			continue;
 		backdist = DotProduct(r_refdef.vieworg, back->normal) - back->dist;
 		for (j = 0; j < teleport_numplanes; j++)
 		{
 			teleport_plane_t *front = &teleport_planes[j];
 			float frontdist;
-			if (j == i || front->seenframe != teleport_frame ||
+			if (j == i || front->seenframe != teleport_frame || front->opaque ||
 				DotProduct(front->normal, back->normal) < 0.99999f)
 				continue;
 			frontdist = DotProduct(r_refdef.vieworg, front->normal) - front->dist;
@@ -888,10 +893,11 @@ static qboolean R_TeleportGroupHidden (int index, int style)
 
 static void R_TeleportCollect (msurface_t *surf, const float *matrix)
 {
-	vec3_t normal, center;
+	vec3_t normal, center, behind;
 	float mins[2], maxs[2];
 	float dist;
-	int index, i;
+	int index, i, contents;
+	qboolean opaque;
 	teleport_plane_t *plane;
 	if (!(surf->flags & SURF_DRAWTELE) || !surf->polys || !surf->texinfo->texture->tele_normal)
 		return;
@@ -900,10 +906,14 @@ static void R_TeleportCollect (msurface_t *surf, const float *matrix)
 		return;
 	if (!R_TeleportScreenBounds(surf, matrix, mins, maxs))
 		return; /* never drawn in this view, so it needs no images */
+	VectorMA(center, -1.0f, normal, behind);
+	contents = Mod_PointInLeaf(behind, cl.worldmodel)->contents;
+	opaque = contents == CONTENTS_SOLID || contents == CONTENTS_SKY;
 	index = R_TeleportFindPlane(normal, dist, false);
 	if (index >= 0 && teleport_planes[index].seenframe == teleport_frame)
 	{
 		plane = &teleport_planes[index];
+		plane->opaque = plane->opaque && opaque;
 		for (i = 0; i < 2; i++)
 		{
 			plane->screenmins[i] = q_min(plane->screenmins[i], mins[i]);
@@ -928,6 +938,7 @@ static void R_TeleportCollect (msurface_t *surf, const float *matrix)
 	memcpy(plane->screenmaxs, maxs, sizeof(maxs));
 	plane->pvsleaf[0] = plane->pvsleaf[1] = plane->pvsfarleaf = NULL;
 	plane->ready = false;
+	plane->opaque = opaque;
 	plane->seenframe = teleport_frame;
 	R_TeleportMergePVS(index, center);
 }
@@ -1270,6 +1281,15 @@ void R_TeleportPrepare (void)
 			qboolean has_images = true, query_hidden;
 			if (plane->seenframe != teleport_frame)
 				continue;
+			if (plane->opaque)
+			{	/* no refraction; only style 3 has a reflection to render */
+				if (style != 3)
+				{
+					plane->ready = true;
+					continue;
+				}
+				firstpass = 1;
+			}
 			if (plane->shareof >= 0)
 			{	/* refraction comes from the plane in front; only a reflection is its own */
 				if (style != 3)
@@ -1292,7 +1312,7 @@ void R_TeleportPrepare (void)
 			}
 			if (query_hidden && has_images)
 			{
-				if ((plane->shareof >= 0 ? R_TeleportPlaneHidden(plane, 1, 1) : R_TeleportGroupHidden(i, style)) ||
+				if ((plane->shareof >= 0 || plane->opaque ? R_TeleportPlaneHidden(plane, 1, 1) : R_TeleportGroupHidden(i, style)) ||
 					hidden_refreshed)
 				{	/* hidden in the views just drawn: show its last images; stagger
 					 * periodic refreshes to at most one hidden plane per view. */
@@ -1506,6 +1526,7 @@ qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 	int index, k, numfaces = 0, capfaces = 64, style = (int)r_telestyle.value;
 	teleport_drawface_t stackfaces[64], *faces = stackfaces;
 	GLuint last_refract = 0, last_reflect = 0;
+	int last_opaque = 0;
 	if (r_teleport_view)
 		return true; /* Match FTE's default one-level portal recursion. */
 	if (skyroom_drawing || !R_TeleportActive() || !teleport_program || !chain->texinfo->texture->tele_normal)
@@ -1592,6 +1613,7 @@ qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 	GL_Uniform2fFunc(teleport_strength, TELEPORT_REFRACT_STRENGTH, TELEPORT_REFLECT_STRENGTH);
 	GL_Uniform1iFunc(teleport_reflect, style == 3);
 	GL_Uniform1iFunc(teleport_fogmode, Fog_GetMode());
+	GL_Uniform1iFunc(teleport_opaque, 0);
 	GL_DisableVertexAttribArrayFunc(0);
 	if (alpha < 1)
 		glEnable(GL_BLEND);
@@ -1611,6 +1633,17 @@ qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 		refraction = teleport_planes[index].shareof >= 0 ? &teleport_planes[teleport_planes[index].shareof] : &teleport_planes[index];
 		refract_tex = refraction->image[0];
 		reflect_tex = style == 3 ? teleport_planes[index].image[1] : refract_tex;
+		if (teleport_planes[index].opaque)
+		{	/* keep a complete texture on the unused samplers */
+			refract_tex = style == 3 ? reflect_tex : chain->texinfo->texture->gltexture->texnum;
+			if (style != 3)
+				reflect_tex = refract_tex;
+		}
+		if (teleport_planes[index].opaque != last_opaque)
+		{
+			GL_Uniform1iFunc(teleport_opaque, teleport_planes[index].opaque);
+			last_opaque = teleport_planes[index].opaque;
+		}
 		if (reflect_tex != last_reflect)
 		{
 			GL_SelectTexture(GL_TEXTURE1);
