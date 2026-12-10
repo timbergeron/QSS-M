@@ -126,6 +126,7 @@ typedef struct entity_s
 	int						visframe;		// last frame this entity was
 											//  found in an active leaf
 	int						alias_outline_order; // visible-list order for deferred outline blending
+	qboolean				alias_outline_instfill; // queued from the instanced fill, so its replay may be instanced too
 
 	int						dlightframe;	// dynamic lighting
 	unsigned int			teleportvisframe; // independent stamp for each teleporter subview

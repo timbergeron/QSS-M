@@ -61,7 +61,7 @@ static GLuint r_alias_outline_ref = 1, r_alias_outline_refmask = 0x01;
 static qboolean r_alias_outline_unique;
 static qboolean r_alias_stencil_bit1_dirty; // true when a normal alias fill wrote bit 0x01
 
-static qboolean R_QueueDeferredAliasOutline(entity_t *e)
+static qboolean R_QueueDeferredAliasOutline(entity_t *e, qboolean instfill)
 {
 	int i;
 
@@ -71,6 +71,7 @@ static qboolean R_QueueDeferredAliasOutline(entity_t *e)
 
 	if (r_num_deferred_alias_outlines < countof(r_deferred_alias_outlines))
 	{
+		e->alias_outline_instfill = instfill;
 		if (r_num_deferred_alias_outlines &&
 			r_deferred_alias_outlines[r_num_deferred_alias_outlines - 1]->alias_outline_order > e->alias_outline_order)
 			r_alias_outline_order_changed = true;
@@ -1926,7 +1927,7 @@ void R_DrawAliasModelOutline(aliasglsl_t* glsl, aliashdr_t* paliashdr, lerpdata_
 		!(e->eflags & EFLAGS_VIEWMODEL) &&
 		!(e->csqc_renderflags & (CSQC_RENDER_DEPTHHACK | CSQC_RENDER_MIRRORED)) &&
 		r_alias_outline_phase == ALIAS_OUTLINE_PHASE_NORMAL && gl_stencilbits &&
-		R_QueueDeferredAliasOutline(e))
+		R_QueueDeferredAliasOutline(e, false))
 	{
 		return;
 	}
@@ -4201,7 +4202,7 @@ static int R_AliasInst_Prepare (entity_t *e, alias_inst_rec_t *rec)
 			!(e->csqc_renderflags & (CSQC_RENDER_DEPTHHACK | CSQC_RENDER_MIRRORED)) &&
 			(size_t)r_num_deferred_alias_outlines + 64u < countof(r_deferred_alias_outlines))
 		{
-			R_QueueDeferredAliasOutline (e);
+			R_QueueDeferredAliasOutline (e, true);
 		}
 		else
 		{
@@ -6431,6 +6432,12 @@ static qboolean R_CanInstanceDeferredAliasOutline (entity_t *e)
 
 	if (!e || !e->model || e->model->type != mod_alias ||
 		!e->model->meshvbo || !e->model->meshindexesvbo)
+		return false;
+	// The mask must land on the fill's exact depth. The instanced program
+	// transforms by a CPU-built instance matrix and the regular one by the
+	// matrix stack; their rounding differs, so a mask over a regular fill
+	// fails GL_LEQUAL in patches and the ring leaks across the body.
+	if (!e->alias_outline_instfill)
 		return false;
 	if (e->model == cl.viewent.model || (e->model->flags & (MF_HOLEY | MOD_NOOUTLINE)))
 		return false;
