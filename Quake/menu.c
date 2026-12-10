@@ -11196,12 +11196,12 @@ static const struct
 	{"r_drawflame",					{"1", "0", "1", "1", "1", "1"}},
 
 	/* sky and liquids */
-	{"r_fastsky",					{"0", "2", "1", "0", "0", "0"}},
-	{"r_fastskycolor",				{"", "", "0x0a0a0a", "", "", ""}},
+	{"r_fastsky",					{"0", "2", "0", "0", "0", "0"}},
+	{"r_fastskycolor",				{"", "", "", "", "", ""}},
 	{"r_globalsky",					{"", "", "", "", "", ""}},
 	{"r_skyspeed",					{"1", "0.1", "1", "1", "1", "1"}},
 	{"r_skywind",					{"0", "0", "0", "0", "0", "1 45 30 0"}},
-	{"r_fastturb",					{"0", "0", "1", "0", "0", "0"}},
+	{"r_fastturb",					{"0", "0", "0", "0", "0", "0"}},
 	{"r_telestyle",					{"1", "0", "0", "0", "0", "3"}},
 	{"r_wateralpha",				{"1", "0.3", "0.5", "1", "0.7", "0.6"}},
 	{"r_slimealpha",				{"0", "0.3", "0.5", "1", "1", "0.7"}},
@@ -11240,6 +11240,7 @@ static const struct
 	/* game */
 	{"cl_bobbing",					{"0", "1", "0", "0", "0", "0"}},
 	{"cl_deadbodyfilter",			{"1", "1", "1", "0", "0", "1"}},
+	{"cl_chatmode",					{"0", "3", "1", "0", "0", "0"}},
 	{"cl_r2g",						{"0", "1", "0", "0", "0", "0"}},
 	{"cl_truelightning",			{"0", "0.1", "1", "0", "0", "0"}},
 	{"cl_beams_polygons",			{"0", "0", "0", "0", "0", "0"}},
@@ -11250,7 +11251,7 @@ static const struct
 
 	/* hud and console */
 	{"viewsize",					{"110", "100", "100", "100", "100", "110"}},
-	{"scr_sbar",					{"1", "1", "2", "1", "1", "1"}},
+	{"scr_sbar",					{"1", "1", "2", "1", "1", "3"}},
 	{"scr_sbaralpha",				{"0.75", "0.999", "0.75", "1", "1", "0.75"}},
 	{"scr_sbaralphaqwammo",			{"1", "0", "0", "1", "1", "1"}},
 	{"scr_sbarfacecolor",			{"1", "1", "1", "0", "0", "1"}},
@@ -11414,9 +11415,9 @@ static const char *M_Presets_Description(int index)
 	case PRESETS_DEFAULT:		return "The standard QSS-M look and feel. Keeps your controls, unlike Reset Config";
 	case PRESETS_COMPETITIVE:	return "Clear view for NetQuake matches. Bright enemies, model outlines, and no bob, kick or flashes";
 	case PRESETS_WINQUAKE:		return "The 1996 software renderer. Chunky pixels, 256 colors, and no smoothing or added effects";
-	case PRESETS_QUAKEWORLD:	return "Inspired by nQuake. Flat textures, item icons, QuakeWorld HUD, and a wide view";
+	case PRESETS_QUAKEWORLD:	return "Inspired by nQuake. Flat textures, item icons, QuakeWorld HUD, console chat, and a wide view";
 	case PRESETS_GLQUAKE:		return "The 1997 3D card version. Smooth textures, round particles, and glowing lights";
-	case PRESETS_MODERN:		return "Everything turned up. Custom textures and models, shadows, grass, and refracting teleporters";
+	case PRESETS_MODERN:		return "Everything turned up. Custom textures and models, shadows, grass, and the rerelease HUD";
 	case PRESETS_UNDO:			return "Brings back the settings you had before choosing a preset. Available until you quit";
 	default:					return NULL;
 	}
