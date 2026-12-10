@@ -6807,9 +6807,14 @@ static qboolean PR_CSQC_SyntheticStat(int stnum, double *out)
 	return true;
 }
 
+//stat index from a qc float; NaN or out of range gives -1 instead of an undefined float to int conversion
+static int PF_cl_StatIndex(float f, size_t count)
+{
+	return (f >= 0 && f < (float)count) ? (int)f : -1;
+}
 static void PF_cl_getstat_int(void)
 {
-	int stnum = G_FLOAT(OFS_PARM0);
+	int stnum = PF_cl_StatIndex(G_FLOAT(OFS_PARM0), countof(cl.stats));
 	double synth;
 	if (stnum < 0 || stnum >= countof(cl.stats))
 		G_INT(OFS_RETURN) = 0;
@@ -6820,7 +6825,7 @@ static void PF_cl_getstat_int(void)
 }
 static void PF_cl_getstat_float(void)
 {
-	int stnum = G_FLOAT(OFS_PARM0);
+	int stnum = PF_cl_StatIndex(G_FLOAT(OFS_PARM0), countof(cl.stats));
 	double synth;
 	qboolean synthetic = (stnum >= 0 && stnum < countof(cl.stats)) && PR_CSQC_SyntheticStat(stnum, &synth);
 	if (stnum < 0 || stnum >= countof(cl.stats))
@@ -6847,7 +6852,7 @@ static void PF_cl_getstat_float(void)
 }
 static void PF_cl_getstat_string(void)
 {
-	int stnum = G_FLOAT(OFS_PARM0);
+	int stnum = PF_cl_StatIndex(G_FLOAT(OFS_PARM0), countof(cl.statss));
 	if (stnum < 0 || stnum >= countof(cl.statss) || !cl.statss[stnum])
 		G_INT(OFS_RETURN) = 0;
 	else
