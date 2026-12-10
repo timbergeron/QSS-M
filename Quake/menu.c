@@ -20726,8 +20726,8 @@ void M_Game_Mousemove(int cx, int cy)
 		switch (game_cursor)
 		{
 		case GAME_FOV:
-			f = 60 + M_MouseToSliderFraction(cx - 187) * 70;  // 70 is range (130-60)
-			Cvar_SetValue("fov", CLAMP(60, (int)f, 130));
+			f = 60 + 5 * floorf(M_MouseToSliderFraction(cx - 187) * 14 + 0.5f);  // snap to 5 over 60-130
+			Cvar_SetValue("fov", CLAMP(60, f, 130));
 			break;
 
 		case GAME_FLASHES:
