@@ -674,6 +674,11 @@ typedef struct map_surface_areas_s
 	int			total_faces;
 } map_surface_areas_t;
 
+// Version of the face-counting rules behind map_surface_areas_t (see
+// Mod_AddMapSurfaceArea). Bump it when they change: mapsize caches stamped with
+// an older value are discarded and recomputed.
+#define MAP_SURFACE_AREA_RULES	2	// 2: liquid surfaces excluded
+
 //============================================================================
 
 void	Mod_Init (void);

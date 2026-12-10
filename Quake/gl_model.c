@@ -3597,6 +3597,23 @@ static qboolean Mod_IsToolTexture (const char *name)
 	return false;
 }
 
+// Map area counting rules, shared by the live-model and the .bsp-file paths:
+// world faces only, no sky, no liquids, no tool textures. Liquid surfaces are
+// double-sided, so counting them would add a pool's top as floor on top of the
+// pool bottom beneath it, and its underside as ceiling. Bump
+// MAP_SURFACE_AREA_RULES in gl_model.h whenever these change so cached mapsize
+// results are recomputed.
+static qboolean Mod_SurfaceAreaCountsTexture (const char *name)
+{
+	if (!name)
+		return false;
+	if (!q_strncasecmp(name, "sky", 3))
+		return false;
+	if (name[0] == '*')
+		return false;
+	return !Mod_IsToolTexture(name);
+}
+
 /*
 =================
 Mod_CalcSurfaceBoundsAndArea -- johnfitz -- calculate bounding box for per-surface frustum culling
@@ -3675,11 +3692,7 @@ static void Mod_AddMapSurfaceArea (msurface_t *surf, float area, double *total_a
 
 	if (area <= 0.0f)
 		return;
-	if (!surf->plane || (surf->flags & SURF_DRAWSKY))
-		return;
-	if (!surf->texinfo || !surf->texinfo->texture)
-		return;
-	if (Mod_IsToolTexture(surf->texinfo->texture->name))
+	if (!surf->plane)
 		return;
 
 	nz = surf->plane->normal[2];
@@ -3892,11 +3905,8 @@ static void Mod_LoadFaces (lump_t *l, qboolean bsp2)
 
 		is_world_surface = world_count > 0 && surfnum >= world_first && surfnum < world_end;
 		calc_surface_area = is_world_surface && out->plane && out->texinfo && out->texinfo->texture;
-		if (calc_surface_area)
-		{
-			if (Mod_IsToolTexture(out->texinfo->texture->name))
-				calc_surface_area = false;
-		}
+		if (calc_surface_area && !Mod_SurfaceAreaCountsTexture(out->texinfo->texture->name))
+			calc_surface_area = false;
 		surface_area = Mod_CalcSurfaceBoundsAndArea (out, calc_surface_area); //johnfitz -- for per-surface frustum culling
 
 	// lighting info
@@ -5061,9 +5071,7 @@ qboolean Mod_CalcBSPFileSurfaceAreas (const char *path, map_surface_areas_t *are
 			continue;
 		if (!Mod_BSPTextureName(buffer, &header.lumps[LUMP_TEXTURES], &texinfo[texinfo_idx], texname))
 			continue;
-		if (!q_strncasecmp(texname, "sky", 3))
-			continue;
-		if (Mod_IsToolTexture(texname))
+		if (!Mod_SurfaceAreaCountsTexture(texname))
 			continue;
 
 		area = Mod_CalcBSPSurfaceArea(vertexes, numvertexes, edges16, edges32, numedges,

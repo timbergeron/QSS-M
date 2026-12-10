@@ -906,6 +906,9 @@ static void FileList_ClearMapSizeCache(filelist_item_t *item)
 	item->ceiling_surface_area = 0.0f;
 	item->counted_faces = 0;
 	item->total_faces = 0;
+	item->mapsize_file_size = 0;
+	item->mapsize_file_source = 0;
+	item->mapsize_file_mtime = 0;
 	item->has_mapsize_cache = false;
 }
 
@@ -926,6 +929,9 @@ static void FileList_CopyMapSizeCache(filelist_item_t *dst, const filelist_item_
 	dst->ceiling_surface_area = src->ceiling_surface_area;
 	dst->counted_faces = src->counted_faces;
 	dst->total_faces = src->total_faces;
+	dst->mapsize_file_size = src->mapsize_file_size;
+	dst->mapsize_file_source = src->mapsize_file_source;
+	dst->mapsize_file_mtime = src->mapsize_file_mtime;
 	dst->has_mapsize_cache = true;
 }
 
@@ -1003,7 +1009,11 @@ void SaveMapDescriptionsToJSON(filelist_item_t* extralevels)
 				fprintf(file, "    \"wall_surface_area\": %.9g,\n", (double)level->wall_surface_area);
 				fprintf(file, "    \"ceiling_surface_area\": %.9g,\n", (double)level->ceiling_surface_area);
 				fprintf(file, "    \"counted_faces\": %d,\n", level->counted_faces);
-				fprintf(file, "    \"total_faces\": %d\n", level->total_faces);
+				fprintf(file, "    \"total_faces\": %d,\n", level->total_faces);
+				fprintf(file, "    \"mapsize_rules\": %d,\n", MAP_SURFACE_AREA_RULES);
+				fprintf(file, "    \"file_size\": %u,\n", level->mapsize_file_size);
+				fprintf(file, "    \"file_source\": %u,\n", level->mapsize_file_source);
+				fprintf(file, "    \"file_mtime\": %lld\n", level->mapsize_file_mtime);
 			}
 			else
 			{
@@ -1107,10 +1117,20 @@ void LoadMapDescriptionsFromJSON(filelist_item_t** extralevels_from_json)
 			const double *ceiling_surface_area = JSON_FindNumber(mapEntry, "ceiling_surface_area");
 			const double *counted_faces = JSON_FindNumber(mapEntry, "counted_faces");
 			const double *total_faces = JSON_FindNumber(mapEntry, "total_faces");
+			const double *mapsize_rules = JSON_FindNumber(mapEntry, "mapsize_rules");
+			const double *file_size = JSON_FindNumber(mapEntry, "file_size");
+			const double *file_source = JSON_FindNumber(mapEntry, "file_source");
+			const double *file_mtime = JSON_FindNumber(mapEntry, "file_mtime");
 
+			// Entries from older counting rules, or without a file stamp, are
+			// dropped so mapsize recomputes them.
 			if (total_surface_area && floor_surface_area && wall_surface_area && ceiling_surface_area
-				&& counted_faces && total_faces)
+				&& counted_faces && total_faces && file_size && file_source && file_mtime
+				&& mapsize_rules && (int)*mapsize_rules == MAP_SURFACE_AREA_RULES)
 			{
+				item->mapsize_file_size = (unsigned int)*file_size;
+				item->mapsize_file_source = (unsigned int)*file_source;
+				item->mapsize_file_mtime = (long long)*file_mtime;
 				item->total_surface_area = (float)*total_surface_area;
 				item->floor_surface_area = (float)*floor_surface_area;
 				item->wall_surface_area = (float)*wall_surface_area;
@@ -4877,6 +4897,13 @@ static void Host_Mapname_f (void)
 #define QU2_PER_SQM			((PLAYER_HEIGHT_QU / HUMAN_HEIGHT_M) * (PLAYER_HEIGHT_QU / HUMAN_HEIGHT_M))
 #define MAX_MAPSIZE_COMPARE	80	// matches cmd.c MAX_ARGS
 
+typedef struct mapsize_stamp_s
+{
+	unsigned int	size;
+	unsigned int	source;
+	long long		mtime;
+} mapsize_stamp_t;
+
 typedef struct mapsize_result_s
 {
 	char		mapname[MAX_QPATH];
@@ -4886,7 +4913,82 @@ typedef struct mapsize_result_s
 	float		ceiling_surface_area;
 	int			counted_faces;
 	int			total_faces;
+	mapsize_stamp_t	stamp;
 } mapsize_result_t;
+
+// Identifies the .bsp a cached result was measured from without reading it
+// (mapsize list checks every installed map, often gigabytes of BSPs): its
+// size, which mount it resolved to, and the mtime of the loose file or of the
+// pak holding it. Any edit or repack moves the mtime.
+static qboolean Host_MapSize_GetFileStamp (const char *mapname, mapsize_stamp_t *stamp)
+{
+	char mappath[MAX_QPATH];
+	char ospath[MAX_OSPATH];
+	const searchpath_t *search;
+	time_t mtime;
+
+	memset(stamp, 0, sizeof(*stamp));
+
+	if ((size_t)q_snprintf(mappath, sizeof(mappath), "maps/%s.bsp", mapname) >= sizeof(mappath))
+		return false;
+
+	search = COM_FileSearchPath(mappath);
+	if (!search)
+		return false;
+
+	if (search->pack)
+	{
+		// The pack branch of the lookup sets com_filesize to the entry's size.
+		if (com_filesize < 0)
+			return false;
+		stamp->size = (unsigned int)com_filesize;
+		mtime = search->pack->mtime;
+	}
+	else
+	{
+		// A loose-file lookup without a handle leaves com_filesize untouched.
+		FILE *f;
+		long length;
+
+		if ((size_t)q_snprintf(ospath, sizeof(ospath), "%s/%s", search->filename, mappath) >= sizeof(ospath)
+			|| !Sys_GetFileTime(ospath, &mtime))
+			return false;
+		f = fopen(ospath, "rb");
+		if (!f)
+			return false;
+		length = (fseek(f, 0, SEEK_END) == 0) ? ftell(f) : -1;
+		fclose(f);
+		if (length < 0)
+			return false;
+		stamp->size = (unsigned int)length;
+	}
+
+	stamp->mtime = (long long)mtime;
+	stamp->source = COM_HashString(search->filename);
+	return true;
+}
+
+static qboolean Host_MapSize_StampsEqual (const mapsize_stamp_t *a, const mapsize_stamp_t *b)
+{
+	return a->size == b->size && a->source == b->source && a->mtime == b->mtime;
+}
+
+static void Host_MapSize_GetLevelStamp (const filelist_item_t *level, mapsize_stamp_t *stamp)
+{
+	stamp->size = level->mapsize_file_size;
+	stamp->source = level->mapsize_file_source;
+	stamp->mtime = level->mapsize_file_mtime;
+}
+
+static qboolean Host_MapSize_CacheIsCurrent (const filelist_item_t *level, const mapsize_stamp_t *stamp)
+{
+	mapsize_stamp_t cached;
+
+	if (!level->has_mapsize_cache)
+		return false;
+	Host_MapSize_GetLevelStamp(level, &cached);
+	return Host_MapSize_StampsEqual(&cached, stamp);
+}
 
 static qboolean Host_MapSize_IsLegacyUnitsArg (const char *arg)
 {
@@ -4928,6 +5030,33 @@ static void Host_MapSize_SetResultFromAreas (mapsize_result_t *result, const cha
 	result->total_faces = areas->total_faces;
 }
 
+// Measure a map file and stamp the result. The stamp is taken on both sides of
+// the read and the result only counts as cacheable if the file did not change
+// underneath it, so the stamp always describes the bytes that were measured.
+static qboolean Host_MapSize_MeasureFile (const char *mapname, mapsize_result_t *result, qboolean *cacheable)
+{
+	char mappath[MAX_QPATH];
+	map_surface_areas_t areas;
+	mapsize_stamp_t before, after;
+	qboolean stamped;
+
+	*cacheable = false;
+
+	if ((size_t)q_snprintf(mappath, sizeof(mappath), "maps/%s.bsp", mapname) >= sizeof(mappath))
+		return false;
+
+	stamped = Host_MapSize_GetFileStamp(mapname, &before);
+	if (!Mod_CalcBSPFileSurfaceAreas(mappath, &areas))
+		return false;
+
+	Host_MapSize_SetResultFromAreas(result, mapname, &areas);
+	result->stamp = before;
+	*cacheable = stamped
+		&& Host_MapSize_GetFileStamp(mapname, &after)
+		&& Host_MapSize_StampsEqual(&before, &after);
+	return true;
+}
+
 static void Host_MapSize_SetResultFromCache (mapsize_result_t *result, const filelist_item_t *level)
 {
 	memset(result, 0, sizeof(*result));
@@ -4938,6 +5067,7 @@ static void Host_MapSize_SetResultFromCache (mapsize_result_t *result, const fil
 	result->ceiling_surface_area = level->ceiling_surface_area;
 	result->counted_faces = level->counted_faces;
 	result->total_faces = level->total_faces;
+	Host_MapSize_GetLevelStamp(level, &result->stamp);
 }
 
 static qboolean Host_MapSize_ResultMatchesCache (const mapsize_result_t *result, const filelist_item_t *level)
@@ -4948,7 +5078,8 @@ static qboolean Host_MapSize_ResultMatchesCache (const mapsize_result_t *result,
 		&& level->wall_surface_area == result->wall_surface_area
 		&& level->ceiling_surface_area == result->ceiling_surface_area
 		&& level->counted_faces == result->counted_faces
-		&& level->total_faces == result->total_faces;
+		&& level->total_faces == result->total_faces
+		&& Host_MapSize_CacheIsCurrent(level, &result->stamp);
 }
 
 static void Host_MapSize_StoreCacheOnLevel (filelist_item_t *level, const mapsize_result_t *result)
@@ -4959,17 +5090,26 @@ static void Host_MapSize_StoreCacheOnLevel (filelist_item_t *level, const mapsiz
 	level->ceiling_surface_area = result->ceiling_surface_area;
 	level->counted_faces = result->counted_faces;
 	level->total_faces = result->total_faces;
+	level->mapsize_file_size = result->stamp.size;
+	level->mapsize_file_source = result->stamp.source;
+	level->mapsize_file_mtime = result->stamp.mtime;
 	level->has_mapsize_cache = true;
 }
 
 static qboolean Host_MapSize_LoadCachedResult (const char *mapname, mapsize_result_t *result)
 {
 	qboolean found = false;
+	mapsize_stamp_t stamp;
+
+	// A cache entry only counts if it was taken from the file that the
+	// search path resolves to now (map updated, or same name in another game).
+	if (!Host_MapSize_GetFileStamp(mapname, &stamp))
+		return false;
 
 	if (descriptionsParsed)
 	{
 		filelist_item_t *level = FindLevelInList(extralevels, mapname);
-		if (level && level->has_mapsize_cache)
+		if (level && Host_MapSize_CacheIsCurrent(level, &stamp))
 		{
 			Host_MapSize_SetResultFromCache(result, level);
 			return true;
@@ -4982,7 +5122,7 @@ static qboolean Host_MapSize_LoadCachedResult (const char *mapname, mapsize_resu
 
 		LoadMapDescriptionsFromJSON(&json_levels);
 		level = FindLevelInList(json_levels, mapname);
-		if (level && level->has_mapsize_cache)
+		if (level && Host_MapSize_CacheIsCurrent(level, &stamp))
 		{
 			Host_MapSize_SetResultFromCache(result, level);
 			found = true;
@@ -5022,34 +5162,49 @@ static void Host_MapSize_RefreshAllMissingCaches (void)
 		ExtraMaps_ParseDescriptions();
 
 	for (level = extralevels; level; level = level->next)
-		if (!level->has_mapsize_cache)
-			missing++;
+	{
+		mapsize_stamp_t stamp;
+
+		if (level->has_mapsize_cache
+			&& Host_MapSize_GetFileStamp(level->name, &stamp)
+			&& Host_MapSize_CacheIsCurrent(level, &stamp))
+			continue;
+
+		// The map file changed or is gone: its cached numbers no longer apply.
+		if (level->has_mapsize_cache)
+		{
+			FileList_ClearMapSizeCache(level);
+			updated = true;
+		}
+		missing++;
+	}
 
 	if (!missing)
+	{
+		if (updated)
+			SaveMapDescriptionsToJSON(extralevels);
 		return;
+	}
 
 	Con_Printf("mapsize: caching size data for %d map%s...\n",
 		missing, (missing == 1) ? "" : "s");
 
 	for (level = extralevels; level; level = level->next)
 	{
-		char mappath[MAX_QPATH];
-		map_surface_areas_t areas;
 		mapsize_result_t result;
+		qboolean cacheable;
 
 		if (level->has_mapsize_cache)
 			continue;
 
-		if ((size_t)q_snprintf(mappath, sizeof(mappath), "maps/%s.bsp", level->name) >= sizeof(mappath))
-			continue;
-
-		if (!Mod_CalcBSPFileSurfaceAreas(mappath, &areas))
+		if (!Host_MapSize_MeasureFile(level->name, &result, &cacheable))
 		{
 			Con_DPrintf("mapsize: can't cache map \"%s\"\n", level->name);
 			continue;
 		}
+		if (!cacheable)
+			continue;
 
-		Host_MapSize_SetResultFromAreas(&result, level->name, &areas);
 		Host_MapSize_StoreCacheOnLevel(level, &result);
 		cached++;
 		updated = true;
@@ -5109,7 +5264,7 @@ static qboolean Host_MapSize_LoadMapByName (const char *arg, mapsize_result_t *r
 	char mapbase[MAX_QPATH];
 	char mapname[MAX_QPATH];
 	char mappath[MAX_QPATH];
-	map_surface_areas_t areas;
+	qboolean cacheable;
 
 	if (strstr(arg, ".."))
 	{
@@ -5143,14 +5298,14 @@ static qboolean Host_MapSize_LoadMapByName (const char *arg, mapsize_result_t *r
 	if (Host_MapSize_LoadCachedResult(mapname, result))
 		return true;
 
-	if (!Mod_CalcBSPFileSurfaceAreas(mappath, &areas))
+	if (!Host_MapSize_MeasureFile(mapname, result, &cacheable))
 	{
 		Con_Printf("can't load map \"%s\"\n", mapname);
 		return false;
 	}
 
-	Host_MapSize_SetResultFromAreas(result, mapname, &areas);
-	Host_MapSize_UpdateCache(result);
+	if (cacheable)
+		Host_MapSize_UpdateCache(result);
 	return true;
 }
 
@@ -5454,8 +5609,10 @@ static void Host_MapSize_f (void)
 			return;
 		}
 
+		// Report the loaded model only. It may have been loaded from a file
+		// that has since been replaced on disk, so it must not feed the disk
+		// cache; the named-map and list paths own that.
 		Host_MapSize_SetResultFromModel(result, mapname, mod);
-		Host_MapSize_UpdateCache(result);
 		result_count = 1;
 	}
 	else

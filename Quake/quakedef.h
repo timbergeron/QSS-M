@@ -400,6 +400,9 @@ typedef struct filelist_item_s
 	float			ceiling_surface_area;
 	int			counted_faces;
 	int			total_faces;
+	unsigned int	mapsize_file_size;	// stamp of the .bsp the cached areas came from:
+	unsigned int	mapsize_file_source;	// size, hash of its search path, and the mtime
+	long long		mapsize_file_mtime;	// of the loose file or of its containing pak
 	qboolean		has_mapsize_cache;
 	const char	*map_gamedir; // extralevels only; borrowed from search paths, rebuilt on game changes
 	struct filelist_item_s	*next;
