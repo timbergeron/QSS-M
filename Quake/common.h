@@ -556,6 +556,7 @@ void COM_MarkLoadCacheStale (void);
 qboolean COM_FileExists (const char *filename, unsigned int *path_id);
 const searchpath_t *COM_FileSearchPath (const char *filename); // valid until the search paths change
 FILE *COM_OpenGameWrite(const char *name, qboolean append);
+FILE *COM_OpenGameWriteNew(const char *name, qboolean *exists);
 
 // QuakeC accepts virtual names only. Read results are 1 (open), 0 (absent),
 // or -1 (rejected). The stream starts at the file's data and size bounds it.

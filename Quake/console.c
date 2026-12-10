@@ -4137,6 +4137,19 @@ static qboolean CompleteFileList (const char* partial, void* param) // woods #iw
 	return true;
 }
 
+static qboolean CompleteCfgConvert (const char *partial, void *unused)
+{
+	(void) unused;
+	if (Cmd_Argc () != 2 && Cmd_Argc () != 3)
+		return false;
+	Con_AddToTabList ("ezquake", partial, NULL, NULL);
+	Con_AddToTabList ("qrack", partial, NULL, NULL);
+	Con_AddToTabList ("fte", partial, NULL, NULL);
+	if (Cmd_Argc () == 2)
+		CompleteFileList (partial, &execlist);
+	return true;
+}
+
 static qboolean CompleteServerHistory(const char *partial, void *unused)
 {
 	filelist_item_t *file;
@@ -7112,6 +7125,7 @@ static const arg_completion_type_t arg_completion_types[] =
 	{ "sky",					CompleteFileList,		&skylist },
 	{ "skywind",				CompleteSkywind,		NULL },
 	{ "exec",					CompleteFileList,		&execlist },
+	{ "cfg_convert",			CompleteCfgConvert,		NULL },
 	{ "connect",				CompleteServerHistory,	NULL },
 	{ "test",					CompleteServerHistory,	NULL },
 	{ "test2",					CompleteServerHistory,	NULL },

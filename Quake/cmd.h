@@ -41,6 +41,10 @@ The game starts with a Cbuf_AddText ("exec quake.rc\n"); Cbuf_Execute ();
 
 */
 
+#define CMD_BUFFER_SIZE (1 << 18)
+#define CMD_EXEC_LINE_SIZE 1024
+#define MAX_ALIAS_NAME 32
+
 void Cbuf_Init (void);
 // allocates an initial text buffer that will grow as needed
 
@@ -127,6 +131,7 @@ void Cmd_RemoveCommand (cmd_function_t *cmd);
 qboolean Cmd_AliasExists (const char *aliasname);
 const char *Cmd_GetAliasValue (const char *aliasname);
 qboolean Cmd_Exists (const char *cmd_name);
+qboolean Cmd_ExistsForConsole (const char *cmd_name);
 // used by the cvar code to check for cvar / command name overlap
 
 qboolean Cmd_IsQuitMistype (const char *input); // woods -- #smartquit -- called from Key_Console

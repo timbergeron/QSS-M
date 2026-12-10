@@ -4406,11 +4406,13 @@ FILE *COM_TempFile(void)
 #endif
 }
 
-FILE *COM_OpenGameWrite(const char *name, qboolean append)
+static FILE *COM_OpenGameWriteInternal(const char *name, qboolean append, qboolean *exists)
 {
 	FILE *file;
 	int fd;
 
+	if (exists)
+		*exists = false;
 	if (!com_gamedir[0] || strlen(name) >= MAX_OSPATH || !COM_GamePathIsCanonical(name))
 		return NULL;
 
@@ -4421,12 +4423,19 @@ FILE *COM_OpenGameWrite(const char *name, qboolean append)
 		HANDLE handle = INVALID_HANDLE_VALUE;
 
 		if (COM_WinGamePath(com_gamedir, name, true, &dirs, path, sizeof(path)))
-			handle = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS,
+		{
+			handle = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, exists ? CREATE_NEW : OPEN_ALWAYS,
 				FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+			if (exists && handle == INVALID_HANDLE_VALUE)
+			{
+				DWORD error = GetLastError();
+				*exists = error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS;
+			}
+		}
 		COM_CloseGameDirs(&dirs);
 		if (handle == INVALID_HANDLE_VALUE)
 			return NULL;
-		if (!COM_WinFileHasType(handle, false) || (!append && !SetEndOfFile(handle)))
+		if (!COM_WinFileHasType(handle, false) || (!exists && !append && !SetEndOfFile(handle)))
 		{
 			CloseHandle(handle);
 			return NULL;
@@ -4453,11 +4462,13 @@ FILE *COM_OpenGameWrite(const char *name, qboolean append)
 		if (dir < 0)
 			return NULL;
 		fd = openat(dir, leaf, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK |
-			(append ? O_APPEND : 0), 0666);
+			(append ? O_APPEND : 0) | (exists ? O_EXCL : 0), 0666);
+		if (exists && fd < 0)
+			*exists = errno == EEXIST;
 		close(dir);
 		if (fd < 0)
 			return NULL;
-		if (fstat(fd, &st) || !S_ISREG(st.st_mode) || (!append && ftruncate(fd, 0)))
+		if (fstat(fd, &st) || !S_ISREG(st.st_mode) || (!exists && !append && ftruncate(fd, 0)))
 		{
 			close(fd);
 			return NULL;
@@ -4473,6 +4484,16 @@ FILE *COM_OpenGameWrite(const char *name, qboolean append)
 		return NULL;
 	}
 	return file;
+}
+
+FILE *COM_OpenGameWrite(const char *name, qboolean append)
+{
+	return COM_OpenGameWriteInternal(name, append, NULL);
+}
+
+FILE *COM_OpenGameWriteNew(const char *name, qboolean *exists)
+{
+	return COM_OpenGameWriteInternal(name, false, exists);
 }
 
 FILE *COM_QCOpenWrite(const char *name, qboolean append)

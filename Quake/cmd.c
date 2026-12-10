@@ -24,14 +24,13 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "q_ctype.h"
+#include "cfgfile.h" // woods #cfgconvert
 
 cvar_t	cl_nopext = {"cl_nopext","0",CVAR_NONE};	//Spike -- prevent autodetection of protocol extensions, so that servers fall back to only their base protocol (without needing to reconfigure the server. Requires reconnect.
 cvar_t	cmd_warncmd = {"cl_warncmd","1",CVAR_NONE};	//Spike -- prevent autodetection of protocol extensions, so that servers fall back to only their base protocol (without needing to reconfigure the server. Requires reconnect.
 cvar_t	cl_aliasoverlap = {"cl_aliasoverlap","1",CVAR_NONE}; //Spike -- Rename new aliases if they would override cvar names.
 
 void Cmd_ForwardToServer (void);
-
-#define	MAX_ALIAS_NAME	32
 
 typedef struct cmdalias_s
 {
@@ -121,7 +120,7 @@ Cbuf_Init
 */
 void Cbuf_Init (void)
 {
-	SZ_Alloc (&cmd_text, 1<<18);		// space for commands and script files. spike -- was 8192, but modern configs can be _HUGE_, at least if they contain lots of comments/docs for things.
+	SZ_Alloc (&cmd_text, CMD_BUFFER_SIZE);
 	cmd_text_untrusted = (byte *) Hunk_AllocName (cmd_text.maxsize, "cmd_origin");
 }
 
@@ -240,7 +239,7 @@ void Cbuf_Execute (void)
 {
 	int		i;
 	char	*text;
-	char	line[1024];
+	char	line[CMD_EXEC_LINE_SIZE];
 	int		quotes, comment;
 	qboolean	untrusted;
 	int		previous;
@@ -1893,6 +1892,7 @@ void Cmd_Init (void)
 
 	Cmd_AddCommand ("stuffcmds",Cmd_StuffCmds_f);
 	Cmd_AddCommand ("exec",Cmd_Exec_f);
+	Cmd_AddCommand ("cfg_convert", CFG_Convert_f); // woods #cfgconvert
 	Cmd_AddCommand ("echo",Cmd_Echo_f);
 	Cmd_AddCommand ("alias",Cmd_Alias_f);
 	Cmd_AddCommand ("aliasedit", Alias_Edit_f); // woods #aliaslist
@@ -2166,6 +2166,16 @@ Cmd_Exists -- woods #iwtabcomplete
 qboolean Cmd_Exists (const char* cmd_name)
 {
 	return Cmd_FindCommand (cmd_name) != NULL;
+}
+
+qboolean Cmd_ExistsForConsole (const char *cmd_name)
+{
+	cmd_function_t *cmd;
+
+	for (cmd = cmd_functions; cmd; cmd = cmd->next)
+		if (cmd->srctype != src_server && !q_strcasecmp (cmd_name, cmd->name))
+			return true;
+	return false;
 }
 
 /*
