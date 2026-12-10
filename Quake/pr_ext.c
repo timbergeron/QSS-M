@@ -6827,10 +6827,20 @@ static void PF_cl_getstat_float(void)
 		G_FLOAT(OFS_RETURN) = 0;
 	else if (qcvm->argc > 1)
 	{
-		int firstbit = G_FLOAT(OFS_PARM1);
-		int bitcount = (qcvm->argc > 2) ? G_FLOAT(OFS_PARM2) : 1;	//like fteqw, bitcount is optional
-		int value = synthetic ? (int)synth : cl.stats[stnum];
-		G_FLOAT(OFS_RETURN) = (value>>firstbit) & ((1<<bitcount)-1);
+		//unsigned and range-checked so every firstbit/bitcount is defined (eg the 23,9 items2 read)
+		float ffirst = G_FLOAT(OFS_PARM1);
+		float fcount = (qcvm->argc > 2) ? G_FLOAT(OFS_PARM2) : 1;	//like fteqw, bitcount is optional
+		if (!(ffirst >= 0 && ffirst < 32) || !(fcount >= 1))
+			G_FLOAT(OFS_RETURN) = 0;
+		else
+		{
+			unsigned int firstbit = (unsigned int)ffirst;
+			unsigned int bitcount = (fcount > 32 - firstbit) ? 32 - firstbit : (unsigned int)fcount;
+			unsigned int bits = (unsigned int)(synthetic ? (int)synth : cl.stats[stnum]) >> firstbit;
+			if (bitcount < 32)
+				bits &= (1u << bitcount) - 1u;
+			G_FLOAT(OFS_RETURN) = bits;
+		}
 	}
 	else
 		G_FLOAT(OFS_RETURN) = synthetic ? (float)synth : cl.statsf[stnum];

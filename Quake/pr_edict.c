@@ -364,6 +364,19 @@ eval_t *GetEdictFieldValue(edict_t *ed, int fldofs)
 
 /*
 ============
+PR_ValidFormatterEdict
+
+True if a QC entity value can be turned into an edict number without
+NUM_FOR_EDICT raising a Host_Error (value formatters only inspect data).
+============
+*/
+static qboolean PR_ValidFormatterEdict (int edict)
+{
+	return edict >= 0 && edict % qcvm->edict_size == 0 && edict / qcvm->edict_size < qcvm->num_edicts;
+}
+
+/*
+============
 PR_ValueString
 (etype_t type, eval_t *val)
 
@@ -384,15 +397,26 @@ static const char *PR_ValueString (int type, eval_t *val)
 		q_snprintf (line, sizeof(line), "%s", PR_GetString(val->string));
 		break;
 	case ev_entity:
-		q_snprintf (line, sizeof(line), "entity %i", NUM_FOR_EDICT(PROG_TO_EDICT(val->edict)) );
+		if (!PR_ValidFormatterEdict (val->edict))
+			q_snprintf (line, sizeof(line), "entity offset %i (invalid!)", val->edict);
+		else
+			q_snprintf (line, sizeof(line), "entity %i", NUM_FOR_EDICT(PROG_TO_EDICT(val->edict)) );
 		break;
 	case ev_function:
+		if (val->function >= (func_t)qcvm->progs->numfunctions)
+		{
+			q_snprintf (line, sizeof(line), "function%u() (invalid!)", (unsigned)val->function);
+			break;
+		}
 		f = qcvm->functions + val->function;
 		q_snprintf (line, sizeof(line), "%s()", PR_GetString(f->s_name));
 		break;
 	case ev_field:
 		def = ED_FieldAtOfs ( val->_int );
-		q_snprintf (line, sizeof(line), ".%s", PR_GetString(def->s_name));
+		if (!def)
+			q_snprintf (line, sizeof(line), "field%i (invalid!)", val->_int);
+		else
+			q_snprintf (line, sizeof(line), ".%s", PR_GetString(def->s_name));
 		break;
 	case ev_void:
 		q_snprintf (line, sizeof(line), "void");
@@ -452,15 +476,26 @@ const char *PR_UglyValueString (int type, eval_t *val)
 		q_snprintf (line, sizeof(line), "%s", PR_GetString(val->string));
 		break;
 	case ev_entity:
-		q_snprintf (line, sizeof(line), "%i", NUM_FOR_EDICT(PROG_TO_EDICT(val->edict)));
+		if (!PR_ValidFormatterEdict (val->edict))
+			q_snprintf (line, sizeof(line), "bad entity offset %i (invalid!)", val->edict);
+		else
+			q_snprintf (line, sizeof(line), "%i", NUM_FOR_EDICT(PROG_TO_EDICT(val->edict)));
 		break;
 	case ev_function:
+		if (val->function >= (func_t)qcvm->progs->numfunctions)
+		{
+			q_snprintf (line, sizeof(line), "bad function %u (invalid!)", (unsigned)val->function);
+			break;
+		}
 		f = qcvm->functions + val->function;
 		q_snprintf (line, sizeof(line), "%s", PR_GetString(f->s_name));
 		break;
 	case ev_field:
 		def = ED_FieldAtOfs ( val->_int );
-		q_snprintf (line, sizeof(line), "%s", PR_GetString(def->s_name));
+		if (!def)
+			q_snprintf (line, sizeof(line), "bad field %i (invalid!)", val->_int);
+		else
+			q_snprintf (line, sizeof(line), "%s", PR_GetString(def->s_name));
 		break;
 	case ev_void:
 		q_snprintf (line, sizeof(line), "void");
@@ -2578,6 +2613,18 @@ qboolean PR_LoadProgs (const char *filename, qboolean fatal, unsigned int needcr
 	if (!qcvm->progs)
 		return false;
 
+	// OP_RETURN always copies 3 words, even for scalars, so returning one of the
+	// last two globals reads past them. Globals are normally the file's last lump,
+	// so give the buffer two zeroed spare words after it (as DarkPlaces 61a89c24).
+	{
+		size_t	padsize = 1 + 2 * sizeof(float);	// the loader's NUL plus the spare words
+		byte	*padded = (byte *) realloc (qcvm->progs, (size_t)com_filesize + padsize);
+		if (!padded)
+			Sys_Error ("PR_LoadProgs: not enough memory for %s", filename);
+		memset (padded + com_filesize, 0, padsize);
+		qcvm->progs = (dprograms_t *)padded;
+	}
+
 	qcvm->progssize = com_filesize;
 	CRC_Init (&qcvm->progscrc);
 	for (i = 0; i < com_filesize; i++)
@@ -2647,6 +2694,9 @@ qboolean PR_LoadProgs (const char *filename, qboolean fatal, unsigned int needcr
 	qcvm->fielddefs = (ddef_t *)((byte *)qcvm->progs + qcvm->progs->ofs_fielddefs);
 	qcvm->statements = (dstatement_t *)((byte *)qcvm->progs + qcvm->progs->ofs_statements);
 
+	if (qcvm->progs->ofs_globals < 0 || qcvm->progs->numglobals < 0 ||
+		(size_t)qcvm->progs->ofs_globals + (size_t)qcvm->progs->numglobals * 4 > (size_t)com_filesize)
+		Host_Error ("%s globals go past end of file\n", filename);
 	qcvm->globals = (float *)((byte *)qcvm->progs + qcvm->progs->ofs_globals);
 	pr_global_struct = (globalvars_t*)qcvm->globals;
 
