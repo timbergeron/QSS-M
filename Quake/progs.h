@@ -142,6 +142,7 @@ void PR_spawnfunc_misc_model(edict_t *self);
 
 //from pr_edict, for pr_ext. reflection is messy.
 qboolean	ED_ParseEpair (void *base, ddef_t *key, const char *s, qboolean zoned);
+qboolean	ED_ParseEpairEx (void *base, ddef_t *key, const char *s, qboolean zoned, qboolean rawstrings);
 const char *PR_UglyValueString (int type, eval_t *val);
 ddef_t *ED_FindField (const char *name);
 enum { ED_LINK_OUT = 1, ED_LINK_IN = 2 };
@@ -168,9 +169,10 @@ void ED_Print (edict_t *ed);
 void ED_Write (FILE *f, edict_t *ed);
 const char *ED_ParseEdict (const char *data, edict_t *ent);
 const char *ED_ParseEdictSafe(const char *data, edict_t *ent);
+const char *ED_ParseSaveEdict (const char *data, edict_t *ent, qboolean escapedstrings);
 qboolean ED_WriteToBuffer(char *buffer, size_t size, edict_t *ent);
 
-const char *ED_ParseGlobals (const char *data, qboolean quiet_unknowns);
+const char *ED_ParseGlobals (const char *data, qboolean quiet_unknowns, qboolean escapedstrings);
 
 void ED_LoadFromFile (const char *data);
 

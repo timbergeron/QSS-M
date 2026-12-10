@@ -1796,7 +1796,7 @@ The mode argument controls how overflow is handled:
 - CPE_ALLOWTRUNC:	truncate com_token (ignore the extra characters in this token)
 ==============
 */
-const char* COM_ParseEx (const char* data, cpe_mode mode)
+static const char *COM_ParseInternal (const char *data, cpe_mode mode, qboolean escapedquotes)
 {
 	int		c;
 	int		len;
@@ -1847,6 +1847,13 @@ skipwhite:
 			{
 				com_token[len] = 0;
 				return data;
+			}
+			if (escapedquotes && c == '\\' && (*data == '\"' || *data == '\\' || *data == 'n'))
+			{	// decode the save writer's escapes here, so the token holds the
+				// final string and every saved string fits com_token decoded
+				c = *data++;
+				if (c == 'n')
+					c = '\n';
 			}
 			if (len < Q_COUNTOF(com_token) - 1)
 				com_token[len++] = c;
@@ -2014,6 +2021,25 @@ Parse a token out of a string
 Return NULL in case of overflow
 ==============
 */
+const char *COM_ParseEx (const char *data, cpe_mode mode)
+{
+	return COM_ParseInternal (data, mode, false);
+}
+
+/*
+==============
+COM_ParseEscapedQuotes
+
+COM_Parse for savegames written with escaped strings: inside a quoted token,
+\", \\ and \n decode to a quote, a backslash and a newline. The result is the
+final string, so it must not go through ED_NewString's decoding again.
+==============
+*/
+const char *COM_ParseEscapedQuotes (const char *data)
+{
+	return COM_ParseInternal (data, CPE_NOTRUNC, true);
+}
+
 const char *COM_Parse (const char *data)
 {
 	return COM_ParseEx (data, CPE_NOTRUNC);

@@ -567,7 +567,7 @@ instead of the current VM state.
 */
 static const char *PR_UglySaveValueString (savedata_t *save, int type, eval_t *val)
 {
-	static char	line[1024];
+	static char	line[2048];	// room for a fully escaped string of com_token's length
 	ddef_t		*def;
 	dfunction_t	*f;
 	int			entnum;
@@ -577,7 +577,22 @@ static const char *PR_UglySaveValueString (savedata_t *save, int type, eval_t *v
 	switch (type)
 	{
 	case ev_string:
-		q_snprintf (line, sizeof(line), "%s", PR_GetSaveString(save, val->string));
+		{	// escape quotes, backslashes and newlines so the string survives the
+			// round trip (see COM_ParseEscapedQuotes); engines without \" support
+			// still decode \\ and \n through their ED_NewString.
+			// the limit counts source characters, as the unescaped writer did, and
+			// matches what com_token can hold once the loader has decoded it
+			const char	*in = PR_GetSaveString(save, val->string);
+			size_t		out = 0, n;
+			for (n = 0; *in && n < sizeof(com_token) - 1; in++, n++)
+			{
+				char esc = (*in == '\"') ? '\"' : (*in == '\\') ? '\\' : (*in == '\n') ? 'n' : 0;
+				if (esc)
+					line[out++] = '\\';
+				line[out++] = esc ? esc : *in;
+			}
+			line[out] = '\0';
+		}
 		break;
 	case ev_entity:
 		if (val->edict < 0 || val->edict % qcvm->edict_size)
@@ -1654,15 +1669,33 @@ void ED_WriteSaveGlobals (savedata_t *save)
 ED_ParseGlobals
 =============
 */
-const char *ED_ParseGlobals (const char *data, qboolean quiet_unknowns)
+/*
+=============
+ED_NextTokenQuoted
+
+True if the next token is a quoted string, so that a value such as "}abc"
+is not mistaken for the closing brace of the block.
+=============
+*/
+static qboolean ED_NextTokenQuoted (const char *data)
 {
+	if (!data)
+		return false;
+	while (*data && (unsigned char)*data <= ' ')
+		data++;
+	return *data == '\"';
+}
+
+const char *ED_ParseGlobals (const char *data, qboolean quiet_unknowns, qboolean escapedstrings)
+{
+	qboolean	quoted;
 	char	keyname[64];
 	ddef_t	*key;
 
 	while (1)
 	{
 	// parse key
-		data = COM_Parse (data);
+		data = escapedstrings ? COM_ParseEscapedQuotes (data) : COM_Parse (data);
 		if (com_token[0] == '}')
 			break;
 		if (!data)
@@ -1671,11 +1704,12 @@ const char *ED_ParseGlobals (const char *data, qboolean quiet_unknowns)
 		q_strlcpy (keyname, com_token, sizeof(keyname));
 
 	// parse value
-		data = COM_Parse (data);
+		quoted = ED_NextTokenQuoted (data);
+		data = escapedstrings ? COM_ParseEscapedQuotes (data) : COM_Parse (data);
 		if (!data)
 			Host_Error ("ED_ParseEntity: EOF without closing brace");
 
-		if (com_token[0] == '}')
+		if (!quoted && com_token[0] == '}')
 			Host_Error ("ED_ParseEntity: closing brace without data");
 
 		key = ED_FindGlobal (keyname);
@@ -1688,7 +1722,7 @@ const char *ED_ParseGlobals (const char *data, qboolean quiet_unknowns)
 			continue;
 		}
 
-		if (!ED_ParseEpair ((void *)qcvm->globals, key, com_token, false))
+		if (!ED_ParseEpairEx ((void *)qcvm->globals, key, com_token, false, escapedstrings))
 			Host_Error ("ED_ParseGlobals: parse error");
 	}
 	return data;
@@ -1727,6 +1761,17 @@ static string_t ED_NewString (const char *string)
 
 	return num;
 }
+// copies the string as is, for values that were already decoded
+static string_t ED_NewStringRaw (const char *string)
+{
+	char		*new_p;
+	int			l = strlen(string) + 1;
+	string_t	num = PR_AllocString (l, &new_p);
+
+	memcpy (new_p, string, l);
+	return num;
+}
+
 static void ED_RezoneString (string_t *ref, const char *str)
 {
 	char *buf;
@@ -1769,6 +1814,13 @@ returns false if error
 */
 qboolean ED_ParseEpair (void *base, ddef_t *key, const char *s, qboolean zoned)
 {
+	return ED_ParseEpairEx (base, key, s, zoned, false);
+}
+
+// rawstrings: s is already the final string (an escaped savegame value that
+// COM_ParseEscapedQuotes decoded), so skip ED_NewString's \n and \\ decoding
+qboolean ED_ParseEpairEx (void *base, ddef_t *key, const char *s, qboolean zoned, qboolean rawstrings)
+{
 	int		i;
 	char	string[128];
 	ddef_t	*def;
@@ -1789,6 +1841,8 @@ qboolean ED_ParseEpair (void *base, ddef_t *key, const char *s, qboolean zoned)
 	case ev_string:
 		if (zoned)	//zoned version allows us to change the strings more freely
 			ED_RezoneString((string_t *)d, s);
+		else if (rawstrings)
+			*(string_t *)d = ED_NewStringRaw(s);
 		else
 			*(string_t *)d = ED_NewString(s);
 		break;
@@ -1880,8 +1934,9 @@ ed should be a properly initialized empty edict.
 Used for initial level load and for savegames.
 ====================
 */
-static const char *ED_ParseEdictInternal(const char *data, edict_t *ent, qboolean strict)
+static const char *ED_ParseEdictInternal(const char *data, edict_t *ent, qboolean strict, qboolean escapedstrings)
 {
+	qboolean	quoted;
 	ddef_t		*key;
 	char		keyname[256];
 	qboolean	anglehack, init;
@@ -1898,7 +1953,7 @@ static const char *ED_ParseEdictInternal(const char *data, edict_t *ent, qboolea
 	while (1)
 	{
 		// parse key
-		data = COM_Parse (data);
+		data = escapedstrings ? COM_ParseEscapedQuotes (data) : COM_Parse (data);
 		if (com_token[0] == '}')
 			break;
 		if (!data)
@@ -1936,7 +1991,11 @@ static const char *ED_ParseEdictInternal(const char *data, edict_t *ent, qboolea
 		// HACK: we allow truncation when reading the wad field,
 		// otherwise maps using lots of wads with absolute paths
 		// could cause a parse error
-		data = COM_ParseEx (data, !strcmp (keyname, "wad") ? CPE_ALLOWTRUNC : CPE_NOTRUNC);
+		quoted = ED_NextTokenQuoted (data);
+		if (escapedstrings)
+			data = COM_ParseEscapedQuotes (data);
+		else
+			data = COM_ParseEx (data, !strcmp (keyname, "wad") ? CPE_ALLOWTRUNC : CPE_NOTRUNC);
 		if (!data)
 		{
 			if (strict)
@@ -1944,7 +2003,7 @@ static const char *ED_ParseEdictInternal(const char *data, edict_t *ent, qboolea
 			return NULL;
 		}
 
-		if (com_token[0] == '}')
+		if (!quoted && com_token[0] == '}')
 		{
 			if (strict)
 				Host_Error ("ED_ParseEntity: closing brace without data");
@@ -2033,7 +2092,7 @@ static const char *ED_ParseEdictInternal(const char *data, edict_t *ent, qboolea
 			if (end == value || *end || num < 0 || num >= qcvm->num_edicts)
 				return NULL;
 		}
-		if (!ED_ParseEpair ((void *)&ent->v, key, com_token, qcvm != &sv.qcvm))
+		if (!ED_ParseEpairEx ((void *)&ent->v, key, com_token, qcvm != &sv.qcvm, escapedstrings))
 		{
 			if (strict)
 				Host_Error ("ED_ParseEdict: parse error");
@@ -2050,12 +2109,18 @@ static const char *ED_ParseEdictInternal(const char *data, edict_t *ent, qboolea
 
 const char *ED_ParseEdict (const char *data, edict_t *ent)
 {
-	return ED_ParseEdictInternal(data, ent, true);
+	return ED_ParseEdictInternal(data, ent, true, false);
+}
+
+// savegame edicts; escapedstrings when the save says its strings are escaped
+const char *ED_ParseSaveEdict (const char *data, edict_t *ent, qboolean escapedstrings)
+{
+	return ED_ParseEdictInternal(data, ent, true, escapedstrings);
 }
 
 const char *ED_ParseEdictSafe(const char *data, edict_t *ent)
 {
-	return ED_ParseEdictInternal(data, ent, false);
+	return ED_ParseEdictInternal(data, ent, false, false);
 }
 
 /*

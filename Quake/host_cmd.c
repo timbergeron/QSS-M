@@ -9839,6 +9839,8 @@ static void Host_WriteSavegameExtendedData (savedata_t *save)
 	int	i;
 
 	fputs("/*\n" SAVEGAME_EXTENDED_HEADER "\n", save->file);
+	// string values above were written with \", \\ and \n escapes
+	fprintf(save->file, "sv.escapedstrings 1\n");
 	fprintf(save->file, "sv.coop %g\n", save->coop);
 	fprintf(save->file, "sv.deathmatch %g\n", save->deathmatch);
 	for (i = MAX_LIGHTSTYLES_VANILLA; i < MAX_LIGHTSTYLES; i++)
@@ -9979,7 +9981,9 @@ static qboolean Host_ParseSavegameModeValue (const char *line, const char *key, 
 	return true;
 }
 
-static void Host_LoadgameModeCvars (const char *data)
+// also reports whether the save marks its strings as escaped, which has to be
+// known before the globals and edicts ahead of the extended block are parsed
+static void Host_LoadgameModeCvars (const char *data, qboolean *escapedstrings)
 {
 	const char	*ext = NULL;
 	const char	*next = data;
@@ -9988,6 +9992,9 @@ static void Host_LoadgameModeCvars (const char *data)
 	float		saved_deathmatch;
 	qboolean	have_saved_coop = false;
 	qboolean	have_saved_deathmatch = false;
+	float		saved_escaped;
+
+	*escapedstrings = false;
 
 	while ((next = strstr(next, SAVEGAME_EXTENDED_HEADER)) != NULL)
 	{
@@ -10012,6 +10019,8 @@ static void Host_LoadgameModeCvars (const char *data)
 			have_saved_coop = true;
 		else if (Host_ParseSavegameModeValue(ext, "sv.deathmatch", &saved_deathmatch))
 			have_saved_deathmatch = true;
+		else if (Host_ParseSavegameModeValue(ext, "sv.escapedstrings", &saved_escaped))
+			*escapedstrings = (saved_escaped != 0);
 
 		ext = strchr(ext, '\n');
 		if (ext)
@@ -10162,6 +10171,7 @@ static void Host_Loadgame_f (void)
 	int	entnum;
 	int	version;
 	float	spawn_parms[NUM_TOTAL_SPAWN_PARMS];
+	qboolean	escapedstrings;
 
 	if (cmd_source != src_command)
 		return;
@@ -10273,7 +10283,9 @@ static void Host_Loadgame_f (void)
 		Host_ShutdownServer (false);
 
 	// These cvars affect entity spawning, so restore them before rebuilding the map.
-	Host_LoadgameModeCvars(data);
+	Host_LoadgameModeCvars(data, &escapedstrings);
+	if (version == SAVEGAME_VERSION_KEX)
+		escapedstrings = false;
 
 	PR_SwitchQCVM(&sv.qcvm);
 	SV_SpawnServer (mapname);
@@ -10393,7 +10405,7 @@ static void Host_Loadgame_f (void)
 
 		if (entnum == -1)
 		{	// parse the global vars
-			data = ED_ParseGlobals (data, version == SAVEGAME_VERSION_KEX);
+			data = ED_ParseGlobals (data, version == SAVEGAME_VERSION_KEX, escapedstrings);
 		}
 		else
 		{	// parse an edict
@@ -10407,7 +10419,7 @@ static void Host_Loadgame_f (void)
 				memset (ent, 0, qcvm->edict_size);
 				ent->baseline = nullentitystate;
 			}
-			data = ED_ParseEdict (data, ent);
+			data = ED_ParseSaveEdict (data, ent, escapedstrings);
 
 		// link it into the bsp tree
 			if (!ent->free)

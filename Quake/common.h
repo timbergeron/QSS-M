@@ -292,6 +292,7 @@ typedef enum // woods (ironwail) #mapdescriptions
 
 const char *COM_Parse (const char *data);
 const char *COM_ParseEx (const char* data, cpe_mode mode); // woods (ironwail) #mapdescriptions
+const char *COM_ParseEscapedQuotes (const char *data);
 int COM_WordLength (const char *text);
 int COM_AdvanceLineWrapped (const char **text, int maxchars);
 void COM_WordWrap (char *dst, const char *src, size_t dstsize, int maxcols);
