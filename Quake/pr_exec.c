@@ -264,6 +264,23 @@ static void PR_StackTrace (void)
 
 /*
 ============
+PR_ProfileAdd
+
+Long games push hot functions past 2^31 statements (about 14 minutes on
+alk_alloy). The field is part of the progs function layout, so it stays
+32-bit; saturate rather than wrap so a hot function cannot drop down the
+report. Ported from QRustyQuake 44bc06b by cyanbun96.
+============
+*/
+static inline void PR_ProfileAdd (dfunction_t *f, int count)
+{
+	unsigned int add = (unsigned int) count;
+
+	f->profile = (f->profile > UINT_MAX - add) ? UINT_MAX : f->profile + add;
+}
+
+/*
+============
 PR_Profile_f
 
 ============
@@ -271,7 +288,7 @@ PR_Profile_f
 void PR_Profile_f (void)
 {
 	int		i, num;
-	int		pmax;
+	unsigned int	pmax;
 	dfunction_t	*f, *best;
 
 	if (!sv.active)
@@ -296,7 +313,7 @@ void PR_Profile_f (void)
 		if (best)
 		{
 			if (num < 10)
-				Con_Printf("%7i %s\n", best->profile, PR_GetString(best->s_name));
+				Con_Printf("%7u %s\n", best->profile, PR_GetString(best->s_name));
 			num++;
 			best->profile = 0;
 		}
@@ -706,7 +723,7 @@ void PR_ExecuteProgram (func_t fnum)
 	case OP_CALL6:
 	case OP_CALL7:
 	case OP_CALL8:
-		qcvm->xfunction->profile += profile - startprofile;
+		PR_ProfileAdd (qcvm->xfunction, profile - startprofile);
 		startprofile = profile;
 		qcvm->xstatement = st - qcvm->statements;
 		qcvm->argc = st->op - OP_CALL0;
@@ -727,7 +744,7 @@ void PR_ExecuteProgram (func_t fnum)
 
 	case OP_DONE:
 	case OP_RETURN:
-		qcvm->xfunction->profile += profile - startprofile;
+		PR_ProfileAdd (qcvm->xfunction, profile - startprofile);
 		startprofile = profile;
 		qcvm->xstatement = st - qcvm->statements;
 		qcvm->globals[OFS_RETURN] = qcvm->globals[(unsigned short)st->a];
