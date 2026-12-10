@@ -1136,14 +1136,16 @@ void MSG_WriteUInt64 (sizebuf_t *sb, unsigned long long c)
 {	//0* 10*,*, 110*,*,* etc, up to 0xff followed by 8 continuation bytes
 	byte *buf;
 	int b = 0;
-	unsigned long long l = 128;
-	while (c > l-1u)
+	unsigned long long high = c;
+	// each extra byte gains 8 bits but costs one header bit; stop at 8 so
+	// the full-width 0xff form never shifts by 64 or emits a ninth byte
+	while (b < 8 && high >= (0x80u >> b))
 	{	//count the extra bytes we need
 		b++;
-		l <<= 7;	//each byte we add gains 8 bits, but we spend one on length.
+		high >>= 8;
 	}
 	buf = (byte*)SZ_GetSpace (sb, 1+b);
-	*buf++ = 0xffu<<(8-b) | (c >> (b*8));
+	*buf++ = (byte)((0xffu<<(8-b)) | high);
 	while(b --> 0)
 		*buf++ = (c >> (b*8))&0xff;
 }
@@ -1152,7 +1154,7 @@ void MSG_WriteInt64 (sizebuf_t *sb, long long c)
 	if (c < 0)
 		MSG_WriteUInt64(sb, ((unsigned long long)(-1-c)<<1)|1);
 	else
-		MSG_WriteUInt64(sb, c<<1);
+		MSG_WriteUInt64(sb, (unsigned long long)c<<1);
 }
 
 void MSG_WriteFloat (sizebuf_t *sb, float f)
@@ -1349,9 +1351,9 @@ unsigned long long MSG_ReadUInt64 (void)
 		v-=l;
 		b++;
 	}
-	r = v<<(b*8);
+	r = v;
 	while(b --> 0)
-		r |= MSG_ReadByte()<<(b*8);
+		r = (r<<8) | (byte)MSG_ReadByte();
 	return r;
 }
 long long MSG_ReadInt64 (void)
@@ -1391,7 +1393,7 @@ float MSG_ReadFloat (void)
 
 	return dat.f;
 }
-float MSG_ReadDouble (void)
+double MSG_ReadDouble (void)
 {
 	union
 	{

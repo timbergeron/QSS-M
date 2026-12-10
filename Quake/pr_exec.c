@@ -21,6 +21,22 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 
+/*
+====================
+PR_FloatToBits
+
+Float to int for QC bit ops. A plain (int) cast is undefined for NaN, inf
+and values outside int32 range, and ARM saturates where x86 returns
+INT32_MIN; pin those to INT32_MIN so every platform matches x86/FTE.
+====================
+*/
+static inline int PR_FloatToBits (float f)
+{
+	if (f >= -2147483648.0f && f < 2147483648.0f)
+		return (int)f;
+	return INT32_MIN;
+}
+
 static const char *pr_opnames[] =
 {
 	"DONE",
@@ -532,11 +548,11 @@ void PR_ExecuteProgram (func_t fnum)
 		break;
 
 	case OP_BITAND:
-		OPC->_float = (int)OPA->_float & (int)OPB->_float;
+		OPC->_float = PR_FloatToBits (OPA->_float) & PR_FloatToBits (OPB->_float);
 		break;
 
 	case OP_BITOR:
-		OPC->_float = (int)OPA->_float | (int)OPB->_float;
+		OPC->_float = PR_FloatToBits (OPA->_float) | PR_FloatToBits (OPB->_float);
 		break;
 
 	case OP_GE:
