@@ -3,7 +3,8 @@
 `r_telestyle 0` and `1` use the classic surface. Style `2` uses FTE's
 refraction shader; style `3` adds its reflection pass. Distortion strengths
 remain fixed at `1.0`, and targets remain half the viewport's width and height.
-`r_telestyle_detail` controls what the extra views draw (see below).
+`r_telestyle_detail` controls what the extra views draw (see below). Ripples
+move at 0.6 of FTE's speed.
 
 ## Cheaper extra views (September 2026)
 

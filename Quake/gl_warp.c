@@ -222,6 +222,7 @@ unsigned int r_teleport_visframe;
 #define TELEPORT_REFLECT_STRENGTH 1.0f
 #define TELEPORT_REFRACT_STRENGTH 1.0f
 #define TELEPORT_TARGET_SCALE 0.5f
+#define TELEPORT_RIPPLE_SPEED 0.6f /* calmer than FTE's 1 */
 /* Hidden teleporters: the main view wraps each teleporter face it draws in an
  * occlusion query. A plane whose newest finished query saw no pixels skips its
  * subviews and shows its last image, but is still re-rendered every
@@ -1607,7 +1608,7 @@ qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 	}
 	GL_DisableMultitexture();
 	GL_UseProgramFunc(teleport_program);
-	GL_Uniform1fFunc(teleport_time, cl.time);
+	GL_Uniform1fFunc(teleport_time, cl.time * TELEPORT_RIPPLE_SPEED);
 	GL_Uniform3fFunc(teleport_eye, eye[0], eye[1], eye[2]);
 	GL_Uniform1fFunc(teleport_alpha, alpha);
 	GL_Uniform2fFunc(teleport_strength, TELEPORT_REFRACT_STRENGTH, TELEPORT_REFLECT_STRENGTH);
