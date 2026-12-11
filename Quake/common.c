@@ -2232,13 +2232,6 @@ static void COM_CheckRegistered (void)
 		!QuakeDataImport_ValidatePopData(check, sizeof(check)))
 		Sys_Error ("Corrupted data file.");
 
-	for (i = 0; com_cmdline[i]; i++)
-	{
-		if (com_cmdline[i]!= ' ')
-			break;
-	}
-
-	Cvar_SetROM ("cmdline", &com_cmdline[i]);
 	Cvar_SetROM ("registered", "1");
 	Con_Printf ("Playing registered version.\n");
 }
@@ -8768,6 +8761,11 @@ void COM_InitFilesystem (void) //johnfitz -- modified based on topaz's tutorial
 	Cvar_RegisterVariable (&allow_download);
 	Cvar_RegisterVariable (&registered);
 	Cvar_RegisterVariable (&cmdline);
+	// set here, not in COM_CheckRegistered: stuffcmds reads it, so +commands
+	// must not depend on registered data (shareware returns early there)
+	for (p = com_cmdline; *p == ' '; p++)
+		;
+	Cvar_SetROM ("cmdline", p);
 	Cmd_AddCommand ("path", COM_Path_f);
 	Cmd_AddCommand ("dir", COM_Dir_f);
 	Cmd_AddCommand ("ls", COM_Dir_f);
