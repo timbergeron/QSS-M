@@ -1729,8 +1729,8 @@ static char *CFGConv_Load (const char *path, char *found, size_t foundsize, cons
 	fshandle_t file = {0};
 	FILE *disk = NULL;
 	int length = -1;
-	size_t len;
-	qboolean read_ok;
+	size_t len = 0;
+	qboolean read_ok = false;
 	qboolean absolute = path[0] == '/' || path[0] == '\\' || (path[0] && path[1] == ':');
 
 	*why = "couldn't read";

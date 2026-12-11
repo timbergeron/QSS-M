@@ -1135,7 +1135,7 @@ static void PF_Remove (void)
 
 static FUNC_ALWAYSINLINE qboolean PF_IsTempStringPtr (const char *s)
 {
-	return s >= &pr_string_temp[0][0] && s < &pr_string_temp[STRINGTEMP_BUFFERS][0];
+	return s >= &pr_string_temp[0][0] && s < &pr_string_temp[0][0] + sizeof(pr_string_temp);
 }
 
 static FUNC_ALWAYSINLINE unsigned int PF_FindHashString (const char *s)
