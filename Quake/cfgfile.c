@@ -287,7 +287,9 @@ Reads an ezQuake, Qrack or FTE config and writes configs/<name>_<client>.cfg
 with the settings QSS-M shares: cvars that exist under the same name,
 renamed cvars (with value conversion where the scales differ), binds and
 aliases whose commands exist here. Lines that do not carry over are listed
-in a commented block at the end of the file.
+in two commented blocks at the end of the file: ones to review (a lost
+binding, a value that did not convert) and the other client's own settings.
+Passwords are left out of both.
 
 =============================================================================
 */
@@ -491,6 +493,9 @@ static const char *const cfgconv_skip_cvars[] =
 static const char *const cfgconv_skip_prefixes[] =
 {
 	"sv_", "pm_", "net_master", "net_ice_",
+	// how each client saves its own config: FTE's and ezQuake's
+	// cfg_save_aliases 0 would stop QSS-M saving aliases
+	"cfg_",
 };
 
 /* commands kept at the top level of a converted file (anything a bind or an
@@ -514,6 +519,26 @@ static const char *const cfgconv_keymap[][2] =
 	{ "LSHIFT", "SHIFT" },	{ "RSHIFT", "SHIFT" },
 };
 
+/* FTE gamepad names (engine/client/keys.c) for the buttons QSS-M can bind.
+ * its PlayStation names are the same buttons. Start, Back and Guide stay
+ * fixed here, and its thumbstick directions have no key */
+static const char *const cfgconv_padmap[][2] =
+{
+	{ "GP_A", "ABUTTON" },				{ "GP_B", "BBUTTON" },
+	{ "GP_X", "XBUTTON" },				{ "GP_Y", "YBUTTON" },
+	{ "GP_CROSS", "ABUTTON" },			{ "GP_CIRCLE", "BBUTTON" },
+	{ "GP_SQUARE", "XBUTTON" },			{ "GP_TRIANGLE", "YBUTTON" },
+	{ "GP_LSHOULDER", "LSHOULDER" },	{ "GP_RSHOULDER", "RSHOULDER" },
+	{ "GP_LTRIGGER", "LTRIGGER" },		{ "GP_RTRIGGER", "RTRIGGER" },
+	{ "GP_LTHUMB", "LTHUMB" },			{ "GP_RTHUMB", "RTHUMB" },
+	{ "GP_DPAD_UP", "DPAD_UP" },		{ "GP_DPAD_DOWN", "DPAD_DOWN" },
+	{ "GP_DPAD_LEFT", "DPAD_LEFT" },	{ "GP_DPAD_RIGHT", "DPAD_RIGHT" },
+	{ "GP_SHARE", "MISC1" },			{ "GP_MIC", "MISC1" },
+	{ "GP_PADDLE1", "PADDLE1" },		{ "GP_PADDLE2", "PADDLE2" },
+	{ "GP_PADDLE3", "PADDLE3" },		{ "GP_PADDLE4", "PADDLE4" },
+	{ "GP_TOUCHPAD", "TOUCHPAD" },
+};
+
 typedef struct
 {
 	int			source;
@@ -522,11 +547,18 @@ typedef struct
 	qboolean	probing_aliases;
 	signed char	key_owner[MAX_KEYS];	// 0 free, -1 bound by name, else 1 + cfgconv_keymap index
 
+	char		defined[CFGCONV_MAX_ALIASES][MAX_ALIAS_NAME];	// every alias the file defines
+	int			numdefined;
+	char		blocked[CFGCONV_MAX_ALIASES][MAX_ALIAS_NAME];	// +/- halves whose other half fails
+	int			numblocked;
+
 	char		converted[CMD_BUFFER_SIZE / 2];
-	char		skipped[CMD_BUFFER_SIZE / 4];
-	size_t		converted_len, skipped_len;
+	char		review_log[CMD_BUFFER_SIZE / 8];	// what the player may miss
+	char		unused_log[CMD_BUFFER_SIZE / 8];	// what QSS-M has no use for
+	size_t		converted_len, review_len, unused_len;
 	qboolean	output_full;
-	int			kept, renamed, dropped, partial, omitted;
+	int			kept, renamed, partial;
+	int			review, unused, redacted, omitted[2];
 	int			ez_hits, qr_hits, fte_hits;
 
 	// final values of settings that change how others convert
@@ -575,18 +607,79 @@ static qboolean CFGConv_IsAlias (const cfgconv_t *ctx, const char *name)
 	return Cmd_AliasExists (name);
 }
 
-static void CFGConv_Report (cfgconv_t *ctx, const char *line, const char *why)
+static qboolean CFGConv_NameIn (const char (*list)[MAX_ALIAS_NAME], int count, const char *name)
 {
-	size_t remaining = sizeof(ctx->skipped) - ctx->skipped_len;
-	int len = q_snprintf (ctx->skipped + ctx->skipped_len, remaining, "// %.200s (%s)\n", line, why);
+	int i;
 
+	for (i = 0; i < count; i++)
+		if (!q_strcasecmp (list[i], name))
+			return true;
+	return false;
+}
+
+/* a setting that holds a password. QuakeWorld clients keep join, spectator
+ * and QTV passwords in cvars QSS-M lacks, so go by name as well as by flag */
+static qboolean CFGConv_Credential (const char *name, const cvar_t *var)
+{
+	return (var && (var->flags & CVAR_SECRET)) || q_strcasestr (name, "password") ||
+		(!var && (!q_strcasecmp (name, "spectator") || q_strcasestr (name, "passwd")));
+}
+
+/* any word of a line, a bind or alias body included, that names a password:
+ * setinfo password, a password command in a bind, an if that tests one */
+static qboolean CFGConv_Sensitive (const char *text)
+{
+	char word[CFGCONV_MAX_TOKEN], previous[16] = "";
+	size_t len;
+
+	while (*text)
+	{
+		len = strspn (text, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_");
+		if (!len)
+		{
+			// a word after ; or a quote starts a command again
+			if (strchr (";\"\n", *text))
+				previous[0] = 0;
+			text++;
+			continue;
+		}
+		q_strlcpy (word, text, q_min (len + 1, sizeof(word)));
+		text += len;
+		if (q_strcasestr (word, "password") || q_strcasestr (word, "passwd"))
+			return true;
+		// spectator is also an everyday word, so only as the name of a setting
+		if (!q_strcasecmp (word, "spectator") && (!previous[0] || !q_strcasecmp (previous, "setinfo") ||
+			!q_strcasecmp (previous, "set") || !q_strcasecmp (previous, "seta") || !q_strcasecmp (previous, "setu")))
+			return true;
+		{
+			const cvar_t *var = Cvar_FindVar (word);
+			if (var && (var->flags & CVAR_SECRET))
+				return true;
+		}
+		q_strlcpy (previous, word, sizeof(previous));
+	}
+	return false;
+}
+
+/* review: the player may miss it (a lost binding or a value that did not
+ * convert); otherwise QSS-M has no use for it */
+static void CFGConv_Report (cfgconv_t *ctx, const char *line, const char *why, qboolean review)
+{
+	char *log = review ? ctx->review_log : ctx->unused_log;
+	size_t *used = review ? &ctx->review_len : &ctx->unused_len;
+	size_t remaining = (review ? sizeof(ctx->review_log) : sizeof(ctx->unused_log)) - *used;
+	int len;
+
+	if (CFGConv_Sensitive (line))
+		line = "[redacted]";
+	len = q_snprintf (log + *used, remaining, "// %.200s (%s)\n", line, why);
 	if (len < 0 || (size_t) len >= remaining)
 	{
-		ctx->skipped[ctx->skipped_len] = 0;
-		ctx->omitted++;
+		log[*used] = 0;
+		ctx->omitted[review]++;
 		return;
 	}
-	ctx->skipped_len += len;
+	*used += len;
 }
 
 /* the text after the first n tokens, as written: COM_Parse splits on
@@ -682,12 +775,19 @@ static qboolean CFGConv_TextureMode (const char *value, char *out, size_t outsiz
 
 	if (!q_strncasecmp (value, "GL_", 3))
 	{
-		if (strspn (value, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_") != len)
-			return false;
-		q_strlcpy (out, value, outsize);
-		for (i = 0; out[i]; i++)
-			out[i] = q_toupper (out[i]);
-		return true;
+		// the names gl_texturemode accepts; every n/l letter code below is one
+		static const char *const names[] =
+		{
+			"GL_NEAREST", "GL_NEAREST_MIPMAP_NEAREST", "GL_NEAREST_MIPMAP_LINEAR",
+			"GL_LINEAR", "GL_LINEAR_MIPMAP_NEAREST", "GL_LINEAR_MIPMAP_LINEAR",
+		};
+		for (i = 0; i < Q_COUNTOF(names); i++)
+			if (!q_strcasecmp (value, names[i]))
+			{
+				q_strlcpy (out, names[i], outsize);
+				return true;
+			}
+		return false;
 	}
 	if (len < 1 || len > 3)
 		return false;
@@ -722,12 +822,33 @@ static qboolean CFGConv_Script (cfgconv_t *ctx, const char *script, char *out, s
 		qboolean quoted = false;
 		const char *reason;
 
-		for (len = 0; p[len] && (p[len] != ';' || quoted); len++)
-			if (p[len] == '"')
+		// a comment hides the ';' inside it, as it does where the
+		// line came from, so those commands must stay hidden
+		for (len = 0; *p && (*p != ';' || quoted); p++)
+		{
+			if (!quoted && *p == '/' && (p[1] == '/' || p[1] == '*') &&
+				(!len || (unsigned char) segment[len - 1] <= ' '))
+			{
+				const char *end = p[1] == '*' ? strstr (p + 2, "*/") : NULL;
+
+				if (!end)
+				{
+					p += strlen (p) - 1;	// the rest of the body
+					continue;
+				}
+				p = end + 1;
+				if (len < sizeof(segment) - 1)
+					segment[len++] = ' ';
+				continue;
+			}
+			if (*p == '"')
 				quoted = !quoted;
-		memcpy (segment, p, len);
+			if (len < sizeof(segment) - 1)
+				segment[len++] = *p;
+		}
+		while (len && (unsigned char) segment[len - 1] <= ' ' && !quoted)
+			len--;	// the space before a comment
 		segment[len] = 0;
-		p += len;
 		if (*p == ';')
 			p++;
 
@@ -750,7 +871,10 @@ static qboolean CFGConv_Script (cfgconv_t *ctx, const char *script, char *out, s
 		else if (strcmp (reason, "empty"))
 		{
 			if (!ctx->probing_aliases)
-				CFGConv_Report (ctx, !strcmp (reason, "credential") ? "[redacted]" : segment, reason);
+			{
+				CFGConv_Report (ctx, segment, reason, true);
+				ctx->redacted += !strcmp (reason, "credential");
+			}
 			*partial = true;
 		}
 	}
@@ -1037,15 +1161,31 @@ static qboolean CFGConv_Rename (const cfgconv_t *ctx, const cfgconv_rename_t *r,
 /* owner is 1 + the cfgconv_keymap index of a left/right key, else -1 */
 static int CFGConv_Key (const char **name, int *owner)
 {
+	static char letter[2];
 	int i;
 
 	*owner = -1;
+	// a key is its lowercase character here: bind W would never fire
+	if ((*name)[0] >= 'A' && (*name)[0] <= 'Z' && !(*name)[1])
+	{
+		letter[0] = (*name)[0] - 'A' + 'a';
+		*name = letter;
+	}
 	for (i = 0; i < (int) Q_COUNTOF(cfgconv_keymap); i++)
 	{
 		if (!q_strcasecmp (*name, cfgconv_keymap[i][0]))
 		{
 			*name = cfgconv_keymap[i][1];
 			*owner = i + 1;
+			return Key_StringToKeynum (*name);
+		}
+	}
+	// one name per button, so no left/right sharing to track
+	for (i = 0; i < (int) Q_COUNTOF(cfgconv_padmap); i++)
+	{
+		if (!q_strcasecmp (*name, cfgconv_padmap[i][0]))
+		{
+			*name = cfgconv_padmap[i][1];
 			break;
 		}
 	}
@@ -1070,7 +1210,7 @@ static qboolean CFGConv_Bind (cfgconv_t *ctx, const cfgconv_args_t *args, qboole
 	keynum = CFGConv_Key (&key, &owner);
 	if (keynum < 0 || keynum >= MAX_KEYS || strchr (key, '"'))
 	{
-		*why = "unknown key";
+		*why = unbind ? "key not in QSS-M" : "unknown key";
 		return false;
 	}
 	// LCTRL and RCTRL share CTRL: the first side bound keeps it, and the
@@ -1127,6 +1267,11 @@ static qboolean CFGConv_Alias (cfgconv_t *ctx, const cfgconv_args_t *args, char 
 		*why = "alias would shadow a command or setting";
 		return false;
 	}
+	if (CFGConv_NameIn (ctx->blocked, ctx->numblocked, args->argv[1]))
+	{
+		*why = "its other +/- half does not convert";
+		return false;
+	}
 	if (!CFGConv_Script (ctx, args->rest2, body, sizeof(body), &partial, why))
 		return false;
 	len = q_snprintf (out, outsize, "alias \"%s\" \"%s\"", args->argv[1], body);
@@ -1145,10 +1290,7 @@ static qboolean CFGConv_Excluded (const char *name, const cvar_t *var, const cha
 {
 	int i;
 
-	// QuakeWorld clients keep join, spectator and QTV passwords in cvars
-	// QSS-M lacks, so redact by name as well as by flag
-	if ((var && (var->flags & CVAR_SECRET)) || q_strcasestr (name, "password") ||
-		(!var && (!q_strcasecmp (name, "spectator") || q_strcasestr (name, "passwd"))))
+	if (CFGConv_Credential (name, var))
 	{
 		*why = "credential";
 		return true;
@@ -1390,6 +1532,13 @@ static qboolean CFGConv_Command (cfgconv_t *ctx, const char *text, qboolean nest
 		*why = "empty";
 		return false;
 	}
+	// a top-level bind or alias drops only its body's password commands
+	if ((nested || (q_strcasecmp (args.argv[0], "bind") && q_strcasecmp (args.argv[0], "alias"))) &&
+		CFGConv_Sensitive (text))
+	{
+		*why = "credential";
+		return false;
+	}
 
 	name = args.argv[0];
 	if (!q_strcasecmp (name, "set") || !q_strcasecmp (name, "seta") || !q_strcasecmp (name, "setu"))
@@ -1521,8 +1670,8 @@ static int CFGConv_ForEachCommand (const char *data, void (*fn) (cfgconv_t *, co
 				{
 					if (report_invalid)
 					{
-						CFGConv_Report (ctx, "[comment]", "unterminated block comment");
-						ctx->dropped++;
+						CFGConv_Report (ctx, "[comment]", "unterminated block comment", true);
+						ctx->review++;
 					}
 					return count + 1;
 				}
@@ -1550,8 +1699,8 @@ static int CFGConv_ForEachCommand (const char *data, void (*fn) (cfgconv_t *, co
 			{
 				if (report_invalid)
 				{
-					CFGConv_Report (ctx, "[entry]", "source command too long");
-					ctx->dropped++;
+					CFGConv_Report (ctx, "[entry]", "source command too long", true);
+					ctx->review++;
 				}
 				count++;
 			}
@@ -1587,11 +1736,38 @@ static void CFGConv_CollectAlias (cfgconv_t *ctx, const char *text)
 	if (args.argc < 3 || q_strcasecmp (args.argv[0], "alias") || ctx->numaliases >= CFGCONV_MAX_ALIASES)
 		return;
 	name = args.argv[1];
-	if (CFGConv_IsAlias (ctx, name))
+	if (strlen (name) < MAX_ALIAS_NAME && ctx->numdefined < CFGCONV_MAX_ALIASES &&
+		!CFGConv_NameIn (ctx->defined, ctx->numdefined, name))
+		q_strlcpy (ctx->defined[ctx->numdefined++], name, sizeof(ctx->defined[0]));
+	// one already defined here still counts, for its +/- other half
+	if (CFGConv_NameIn (ctx->aliases, ctx->numaliases, name))
 		return;
 	CFGConv_RawArgs (text, 2, args.rest2, sizeof(args.rest2));
 	if (CFGConv_Alias (ctx, &args, out, sizeof(out), &why))
 		q_strlcpy (ctx->aliases[ctx->numaliases++], name, sizeof(ctx->aliases[0]));
+}
+
+/* a key bound to +zoom runs -zoom on release: when the file's -zoom does
+ * not convert, a converted +zoom would leave the player zoomed in, so both
+ * halves go. true when it blocked a half, which other aliases may use. */
+static qboolean CFGConv_BlockHalves (cfgconv_t *ctx)
+{
+	char other[MAX_ALIAS_NAME];
+	int i, before = ctx->numblocked;
+
+	for (i = 0; i < ctx->numaliases && ctx->numblocked < CFGCONV_MAX_ALIASES; i++)
+	{
+		const char *name = ctx->aliases[i];
+
+		if ((name[0] != '+' && name[0] != '-') || !name[1])
+			continue;
+		q_strlcpy (other, name, sizeof(other));
+		other[0] = name[0] == '+' ? '-' : '+';
+		if (CFGConv_NameIn (ctx->defined, ctx->numdefined, other) &&
+			!CFGConv_NameIn (ctx->aliases, ctx->numaliases, other))
+			q_strlcpy (ctx->blocked[ctx->numblocked++], name, sizeof(ctx->blocked[0]));
+	}
+	return ctx->numblocked > before;
 }
 
 static void CFGConv_Prescan (cfgconv_t *ctx, const char *text)
@@ -1610,6 +1786,8 @@ static void CFGConv_Prescan (cfgconv_t *ctx, const char *text)
 	}
 	else if (args.argc < 2)
 		return;
+	else if (args.argc == 3 && !strcmp (args.argv[1], "="))
+		value = args.argv[2];	// FTE's "name = value", as CFGConv_Command reads it
 	if (!CFGConv_InList (name, cfgconv_prescan_names, Q_COUNTOF(cfgconv_prescan_names)))
 		return;
 	if (!q_strcasecmp (name, "cl_forwardspeed"))
@@ -1682,6 +1860,16 @@ static void CFGConv_ScoreHeader (cfgconv_t *ctx, const char *data)
 	}
 }
 
+/* skips that lose the player nothing: another client's own settings and
+ * commands, and values that mean "automatic" there */
+static const char *const cfgconv_unused_reasons[] =
+{
+	"no matching setting", "server or engine setting", "command not carried over", "query",
+	"partial imports preserve existing bindings and aliases", "automatic in that client",
+	"follows the forward speed", "no skybox forced", "means something else in that client",
+	"key not in QSS-M",
+};
+
 static void CFGConv_Line (cfgconv_t *ctx, const char *text)
 {
 	char out[CMD_EXEC_LINE_SIZE];
@@ -1702,24 +1890,29 @@ static void CFGConv_Line (cfgconv_t *ctx, const char *text)
 		if (ctx->renamed == renamed)
 			ctx->kept++;
 	}
+	else if (!strcmp (why, "credential"))
+	{
+		CFGConv_Report (ctx, "[redacted]", why, false);
+		ctx->redacted++;
+	}
 	else if (strcmp (why, "empty"))
 	{
-		if (!strcmp (why, "credential"))
-			CFGConv_Report (ctx, "[redacted]", why);
-		else
+		qboolean review = !CFGConv_InList (why, cfgconv_unused_reasons, Q_COUNTOF(cfgconv_unused_reasons));
+		const char *arg = COM_Parse (text);
+
+		// Body details are reported separately, with credentials removed.
+		if (arg && (!q_strcasecmp (com_token, "bind") || !q_strcasecmp (com_token, "alias")))
 		{
-			const char *arg = COM_Parse (text);
-			// Body details are reported separately, with credentials removed.
-			if (arg && (!q_strcasecmp (com_token, "bind") || !q_strcasecmp (com_token, "alias")))
-			{
-				const char *kind = !q_strcasecmp (com_token, "bind") ? "bind" : "alias";
-				COM_Parse (arg);
-				q_snprintf (out, sizeof(out), "%s %.64s", kind, com_token);
-				text = out;
-			}
-			CFGConv_Report (ctx, text, why);
+			const char *kind = !q_strcasecmp (com_token, "bind") ? "bind" : "alias";
+			COM_Parse (arg);
+			q_snprintf (out, sizeof(out), "%s %.64s", kind, com_token);
+			text = out;
 		}
-		ctx->dropped++;
+		CFGConv_Report (ctx, text, why, review);
+		if (review)
+			ctx->review++;
+		else
+			ctx->unused++;
 	}
 }
 
@@ -1949,9 +2142,14 @@ void CFG_Convert_f (void)
 	ctx->probing_aliases = true;
 	do
 	{
-		i = ctx->numaliases;
-		CFGConv_ForEachCommand (script, CFGConv_CollectAlias, ctx, false);
-	} while (ctx->numaliases > i && ctx->numaliases < CFGCONV_MAX_ALIASES);
+		// start over: an alias may have needed a half that is now blocked
+		ctx->numaliases = 0;
+		do
+		{
+			i = ctx->numaliases;
+			CFGConv_ForEachCommand (script, CFGConv_CollectAlias, ctx, false);
+		} while (ctx->numaliases > i && ctx->numaliases < CFGCONV_MAX_ALIASES);
+	} while (CFGConv_BlockHalves (ctx));
 	ctx->probing_aliases = false;
 	lines = CFGConv_ForEachCommand (script, CFGConv_Line, ctx, true);
 	free (data);
@@ -1973,12 +2171,19 @@ void CFG_Convert_f (void)
 	fprintf (out, "// converted by cfg_convert (%s)\n", ctx->source == CFGCONV_SRC_ANY ? "client not detected" : clientname);
 	fprintf (out, "// review it, then apply with: exec \"%s\"\n\n", outname);
 	fwrite (ctx->converted, 1, ctx->converted_len, out);
-	if (ctx->skipped_len)
+	if (ctx->review_len || ctx->omitted[1])
 	{
-		fprintf (out, "\n// --- skipped entries and script commands ---\n");
-		fputs (ctx->skipped, out);
-		if (ctx->omitted)
-			fprintf (out, "// %d additional messages omitted\n", ctx->omitted);
+		fprintf (out, "\n// --- review: skipped, or commands dropped from a binding or alias ---\n");
+		fputs (ctx->review_log, out);
+		if (ctx->omitted[1])
+			fprintf (out, "// %d more not listed\n", ctx->omitted[1]);
+	}
+	if (ctx->unused_len || ctx->omitted[0])
+	{
+		fprintf (out, "\n// --- not used by QSS-M: the other client's own settings and commands ---\n");
+		fputs (ctx->unused_log, out);
+		if (ctx->omitted[0])
+			fprintf (out, "// %d more not listed\n", ctx->omitted[0]);
 	}
 	written = !ferror (out);
 	if (fclose (out))
@@ -1992,9 +2197,15 @@ void CFG_Convert_f (void)
 	COM_MarkLoadCacheStale ();
 	ExecList_Rebuild ();
 
-	Con_Printf ("cfg_convert: %s config, %d entries: %d kept, %d renamed, %d skipped, %d partially converted\n",
-				ctx->source == CFGCONV_SRC_ANY ? "unknown" : clientname, lines,
-				ctx->kept, ctx->renamed, ctx->dropped, ctx->partial);
+	Con_Printf ("cfg_convert: %s config, %d entries\n", ctx->source == CFGCONV_SRC_ANY ? "unknown" : clientname, lines);
+	Con_Printf ("%5d converted (%d as is, %d translated)\n", ctx->kept + ctx->renamed, ctx->kept, ctx->renamed);
+	if (ctx->review || ctx->partial)
+		Con_Printf ("%5d to review: %d skipped, %d partly converted\n",
+					ctx->review + ctx->partial, ctx->review, ctx->partial);
+	if (ctx->redacted)
+		Con_Printf ("%5d password%s left out\n", ctx->redacted, ctx->redacted == 1 ? "" : "s");
+	if (ctx->unused)
+		Con_Printf ("%5d not used by QSS-M\n", ctx->unused);
 	q_snprintf (outpath, sizeof(outpath), "%s/%s", com_gamedir, outname);
 	Con_SafePrintf ("Wrote ");
 	Con_LinkPrintf (outpath, "%s", outname);

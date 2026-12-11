@@ -122,6 +122,16 @@ def run(engine, paks):
             'bind y "if volume > 0 && crosshairalpha < 1 then echo z"\nbind g "if volume =~ x then echo r"\n'
             'spectator "fixture-spectator"\n'
             'qtv_password "fixture-qtv"\n'
+            'setinfo password fixture-setinfo\n'
+            'bind q "say hi; setinfo password fixture-nested"\n'
+            'bind r "if (1) then password fixture-if"\n'
+            'seta cfg_save_aliases "0"\n'
+            'r_texturemode "GL_BOGUS"\n'
+            'bind W "echo CFG_UPPER_W"\n'
+            'bind GP_LSHOULDER "echo CFG_PAD_LB"\nbind GP_RTRIGGER "echo CFG_PAD_RT"\nbind GP_START "echo no"\n'
+            'alias +cfgzoom "fov 30"\nalias -cfgzoom "foreign_command"\nbind z "+cfgzoom"\n'
+            'alias +cfgok "echo CFG_OK_DOWN"\nalias -cfgok "echo CFG_OK_UP"\n'
+            'alias cfg_commented "echo CFG_LIVE // ; echo CFG_COMMENTED_RAN"\n'
             'cl_maxfps "200"\n'
             'seta gamma "2"\nseta contrast "1.5"\ncl_backspeed ""\ncl_forwardspeed "400"\n'
             'r_renderscale "0.5"\nvid_width "0"\nr_nolerp "1"\ngl_maxdist "0"\n'
@@ -135,6 +145,9 @@ def run(engine, paks):
         (game / "fte2.cfg").write_text(
             'seta cfg_save_name "fte"\nseta r_particlesystem "script"\nseta gl_texturemode2d "l"\n'
             'gl_texturemode "ln"\ngamma "1.3"\nseta v_gammainverted "1"\n', encoding="ascii")
+        (game / "fte3.cfg").write_text(
+            'seta cfg_save_name "fte"\nseta r_particlesystem "script"\nseta gl_texturemode2d "l"\n'
+            'gamma = 2\ncontrast = 1.5\ncl_backspeed ""\ncl_forwardspeed = 400\n', encoding="ascii")
         output = run_engine(engine, base,
             'cfg_convert "configs/qrack notes.cfg" qrack\n'
             'cfg_convert "configs/qrack notes.cfg" qrack\n'
@@ -156,6 +169,7 @@ def run(engine, paks):
             'bind ,\nbind ALT\nbind j\ngl_texturemode\nscr_crosshairscale\nr_fastskycolor\n'
             'snd_mixspeed\ncl_alwaysrun\nhost_maxfps\n'
             'cfg_convert mixed.cfg\ncfg_convert short.cfg\ncfg_convert fte2.cfg\nexec configs/fte2.cfg\ngl_texturemode\n'
+            'cfg_convert fte3.cfg\nbind w\nbind LSHOULDER\ncfg_save_aliases\n'
             'cfg_if_test\necho CFG_CONVERT_DONE\nquit\n')
 
         failures = []
@@ -242,6 +256,29 @@ def run(engine, paks):
             check(not any(line.startswith('bind "g"') for line in commands), "a regex if was kept")
             check(not any(line.startswith(("vid_width ", "gl_farclip ")) for line in commands),
                   "an FTE automatic size or infinite far clip was copied")
+            check("fixture-setinfo" not in text and "fixture-nested" not in text and "fixture-if" not in text,
+                  "a password in setinfo, a bind body or an if was copied or reported")
+            check('bind "q" "say hi"' in commands, "a bind lost its other commands with the password one")
+            check(not any(line.startswith("cfg_save_") for line in commands), "a client's cfg_save_ setting was imported")
+            check(not any("GL_BOGUS" in line for line in commands), "an unknown texture mode name was imported")
+            check('bind "w" "echo CFG_UPPER_W"' in commands, "an uppercase letter key was not lowercased")
+            check('bind "LSHOULDER" "echo CFG_PAD_LB"' in commands and 'bind "RTRIGGER" "echo CFG_PAD_RT"' in commands,
+                  "FTE gamepad shoulder or trigger names did not map")
+            check(not any("GP_START" in line for line in commands), "FTE GP_START was bound though Start is fixed here")
+            check(not any("cfgzoom" in line for line in commands),
+                  "a +alias was kept while its -alias did not convert")
+            check('alias "+cfgok" "echo CFG_OK_DOWN"' in commands and 'alias "-cfgok" "echo CFG_OK_UP"' in commands,
+                  "a +/- alias pair that converts was dropped")
+            check('alias "cfg_commented" "echo CFG_LIVE"' in commands,
+                  "a command after a comment in an alias body was kept")
+            review = text.find("// --- review:")
+            unused = text.find("// --- not used by QSS-M")
+            check(0 < review < unused, "skipped entries were not split into review and unused blocks")
+            if 0 < review < unused:
+                check("unknown key" not in text[unused:] and "bind r " in text[review:unused],
+                      "a lost binding was filed under unused")
+                check("cfg_save_name" in text[unused:] and "cfg_save_name" not in text[review:unused],
+                      "another client's own setting was filed under review")
         fte_default = configs / "fte_2.cfg"
         check(fte_default.is_file() and fte_default.read_text(encoding="utf-8").startswith(
               "// converted by cfg_convert (fte)"), "cfg_convert fte did not find id1/fte.cfg")
@@ -271,6 +308,18 @@ def run(engine, paks):
               "FTE v_gammainverted (set later with seta) did not keep the gamma as is")
         check('"snd_mixspeed" is "44100"' in output, "FTE s_khz in hertz")
         check('"cl_alwaysrun" is "1"' in output, "FTE cl_run")
+        check('"w" = "echo CFG_UPPER_W"' in output, "an uppercase letter bind did not reach the key")
+        check('"LSHOULDER" = "echo CFG_PAD_LB"' in output, "a mapped FTE gamepad bind did not reach the button")
+        check('"cfg_save_aliases" is "1"' in output, "an imported cfg_save_aliases 0 stopped saving aliases")
+        check("to review:" in output and "not used by QSS-M" in output and "passwords left out" in output,
+              "the summary does not separate review, unused and password counts")
+        fte3 = configs / "fte3.cfg"
+        if fte3.is_file():
+            commands = fte3.read_text(encoding="utf-8").splitlines()
+            for expected in ('gamma "0.5"', 'contrast "2.25"', 'cl_backspeed "400"'):
+                check(expected in commands, "FTE name = value did not reach dependent settings: " + expected)
+        else:
+            check(False, "fte3.cfg was not written")
         check('"host_maxfps" is "200"' in output, "FTE cl_maxfps")
         if failures:
             raise AssertionError("\n".join(failures) + "\n" + output[-3200:])
