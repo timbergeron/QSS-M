@@ -449,6 +449,7 @@ typedef struct
 	{
 		qboolean pending, probing;
 		double expires;
+		char system[256], display[256]; // held so every line goes out in one packet
 		char keyboard[256], mouse[256], audio[81];
 	} sysinfo_reply;
 	float printconfig; // woods #f_config

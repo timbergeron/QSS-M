@@ -4407,9 +4407,11 @@ void CL_SysinfoFrame(void)
 	}
 
 	char keyboard[49], mouse[49], dpi[24] = "";
-	// Leave room for both chat commands, including their separators and opcodes.
+	// Leave room for every chat command, including their separators and opcodes.
 	const int needed = sizeof("say Input:  + ") + sizeof(keyboard) + sizeof(mouse)
-		+ sizeof(dpi) + sizeof("say ") + sizeof(cl.sysinfo_reply.audio) + 2;
+		+ sizeof(dpi) + sizeof("say ") + sizeof(cl.sysinfo_reply.audio) + 2
+		+ 2 * (int)(sizeof("say ") + 1) + (int)strlen(cl.sysinfo_reply.system)
+		+ (int)strlen(cl.sysinfo_reply.display);
 	if (cls.message.maxsize - cls.message.cursize < needed)
 		return;
 
@@ -4418,6 +4420,13 @@ void CL_SysinfoFrame(void)
 		sizeof(cl.sysinfo_reply.mouse), &dpi_x, &dpi_y))
 		return;
 	cl.sysinfo_reply.pending = false;
+
+	// The probe can take up to half a second; sending the earlier lines then
+	// would let other players' replies land between them.
+	MSG_WriteByte(&cls.message, clc_stringcmd);
+	MSG_WriteString(&cls.message, va("say %s", cl.sysinfo_reply.system));
+	MSG_WriteByte(&cls.message, clc_stringcmd);
+	MSG_WriteString(&cls.message, va("say %s", cl.sysinfo_reply.display));
 
 	UTF8_ToQuake(keyboard, sizeof(keyboard), cl.sysinfo_reply.keyboard);
 	UTF8_ToQuake(mouse, sizeof(mouse), cl.sysinfo_reply.mouse);
@@ -4782,9 +4791,8 @@ if (!strcmp(printtext, "Client ping times:\n") && (cl.expectingpingtimes > realt
 			else if (machine[0] || processor_name[0])
 				q_strlcpy(cpu, machine[0] ? machine : processor_name, sizeof(cpu));
 
-			MSG_WriteByte(&cls.message, clc_stringcmd);
-			MSG_WriteString(&cls.message, va("say %.64s | %s%s%d threads, %d GB RAM",
-				platform, cpu, cpu[0] ? ", " : "", num_cpus, sdlRam / 1000));
+			q_snprintf(cl.sysinfo_reply.system, sizeof(cl.sysinfo_reply.system), "%.64s | %s%s%d threads, %d GB RAM",
+				platform, cpu, cpu[0] ? ", " : "", num_cpus, sdlRam / 1000);
 
 			char gpu[80];
 			CL_SysinfoGPUName(gpu, sizeof(gpu), VID_GetRendererName());
@@ -4794,9 +4802,8 @@ if (!strcmp(printtext, "Client ping times:\n") && (cl.expectingpingtimes > realt
 			if (ppi > 0)
 				q_snprintf(monitor_ppi, sizeof(monitor_ppi), ", %d ppi", ppi);
 
-			MSG_WriteByte(&cls.message, clc_stringcmd);
-			MSG_WriteString(&cls.message, va("say %s | %dx%d @ %d Hz%s, %gx scale", gpu,
-				VID_GetCurrentWidth(), VID_GetCurrentHeight(), VID_GetCurrentRefreshRate(), monitor_ppi, display_scale));
+			q_snprintf(cl.sysinfo_reply.display, sizeof(cl.sysinfo_reply.display), "%s | %dx%d @ %d Hz%s, %gx scale", gpu,
+				VID_GetCurrentWidth(), VID_GetCurrentHeight(), VID_GetCurrentRefreshRate(), monitor_ppi, display_scale);
 
 			CL_SysinfoAudioName(sound, cl.sysinfo_reply.audio, sizeof(cl.sysinfo_reply.audio));
 			cl.sysinfo_reply.pending = true;
