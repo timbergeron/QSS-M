@@ -3646,8 +3646,11 @@ static qboolean CL_LoadCSProgs(void)
 		const char *candidates[4];
 		const char *loadedname = NULL, *rejectedname = NULL;
 		int c;
-		candidates[0] = versionedname;
-		candidates[1] = val;
+		// local game: the server hashed our own csprogs.dat, so never let a
+		// csprogsvers/ file (which any remote server can plant) or a renamed
+		// module stand in for it and win full csqc on a 32-bit checksum match.
+		candidates[0] = sv.active ? "" : versionedname;
+		candidates[1] = sv.active ? "" : val;
 		candidates[2] = "csprogs.dat";
 		candidates[3] = "progs.dat";	// merged progs: no DrawScores-only modules here
 		for (c = 0; c < 4 && !loadedname; c++)
