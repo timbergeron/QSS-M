@@ -41,6 +41,9 @@ qboolean SCR_CopyImageToClipboard (byte *pixels, int width, int height,
 qboolean SCR_ImageQueueHasRoom (size_t pixel_bytes);
 
 void SCR_UpdateZoom(void); // woods #zoom (ironwail)
+void SCR_AddDamageNumber (int slot, int damage); // woods #damagenumbers
+void SCR_ClearDamageNumbers (void); // woods #damagenumbers
+void SCR_DrawDamageNumbers (void); // woods #damagenumbers
 
 void SCR_SizeUp (void);
 void SCR_SizeDown (void);

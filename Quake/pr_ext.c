@@ -11437,6 +11437,7 @@ static void PF_cl_renderscene(void)
 		SCR_DrawAutoID();
 		SCR_DrawGrenadeModelTimers(); // woods #nadecount
 		SCR_DrawStatusIndicators();
+		SCR_DrawDamageNumbers(); // woods #damagenumbers
 	}
 	if (r_refdef.drawworld)
 		V_PolyBlend ();

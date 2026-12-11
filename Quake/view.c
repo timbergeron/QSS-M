@@ -1709,6 +1709,8 @@ void V_RenderView (void)
 
 	SCR_DrawStatusIndicators(); // woods #autoid
 
+	SCR_DrawDamageNumbers(); // woods #damagenumbers
+
 	V_PolyBlend (); //johnfitz -- moved here from R_Renderview ();
 }
 

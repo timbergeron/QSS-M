@@ -396,6 +396,7 @@ void CL_ClearState (void)
 	cl_last_render_time = 0.0;
 	memset (&cl_phase, 0, sizeof (cl_phase));
 	SCR_CenterPrintClear ();	// covers disconnect -> playdemo; a plain disconnect keeps a kick reason readable
+	SCR_ClearDamageNumbers (); // woods #damagenumbers
 	memset (&cl_csqcstatus, 0, sizeof (cl_csqcstatus));	// cl_status mustn't show the last server's csqc during signon
 	cl_ctfpug_any_swapped = false;
 	CL_Translate_MapChanged();
@@ -8417,6 +8418,34 @@ static void CL_ServerExtension_ItemTimer_f (void) // woods #obstimers (FTE)
 	timer->timername = Z_Strdup(timername);  // Allocate and copy the string
 }
 
+static void CL_ServerExtension_Damage_f (void) // woods #damagenumbers
+{
+	// dmg <slot> <damage> -- crmod, sent to the attacker for each hit
+	const char *slotarg, *dmgarg;
+	char *end;
+	long slot, damage;
+
+	if (Cmd_Argc() < 3)
+	{
+		Con_DPrintf2("Ignoring stufftext: %s\n", Cmd_Argv(0));
+		return;
+	}
+
+	// any server can send this: accept only plain integers in range
+	slotarg = Cmd_Argv(1);
+	dmgarg = Cmd_Argv(2);
+	slot = strtol(slotarg, &end, 10);
+	if (end == slotarg || *end)
+		return;
+	damage = strtol(dmgarg, &end, 10);
+	if (end == dmgarg || *end)
+		return;
+	if (slot < 0 || slot >= cl.maxclients || damage <= 0)
+		return;
+
+	SCR_AddDamageNumber ((int)slot, (int)q_min(damage, 9999L));
+}
+
 static void CL_ServerExtension_TeamInfo_f(void) // woods #teaminfo
 {
 	int pidx = atoi(Cmd_Argv(1));
@@ -9356,6 +9385,7 @@ void CL_Init (void)
 	Cmd_AddCommand_ServerCommand ("wps", CL_ServerExtension_Ignore_f); //ktx/cspree weapon stats
 	Cmd_AddCommand_ServerCommand ("it", CL_ServerExtension_ItemTimer_f); //cspree item timers -- woods #obstimers
 	Cmd_AddCommand_ServerCommand ("tinfo", CL_ServerExtension_TeamInfo_f); //ktx team info -- woods #teaminfo
+	Cmd_AddCommand_ServerCommand ("dmg", CL_ServerExtension_Damage_f); //crmod damage numbers -- woods #damagenumbers
 	Cmd_AddCommand_ServerCommand ("pingplreport", CL_PingPLReport_f);
 	Cmd_AddCommand_ServerCommand ("pingplreport2", CL_PingPLReport2_f);
 	Cmd_AddCommand_ServerCommand ("exectrigger", CL_ServerExtension_Ignore_f); //spike

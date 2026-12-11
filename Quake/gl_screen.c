@@ -176,6 +176,8 @@ cvar_t		scr_showturtle = {"showturtle","0",CVAR_NONE};
 cvar_t		scr_showpause = {"showpause","1",CVAR_NONE};
 cvar_t		scr_printspeed = {"scr_printspeed","8",CVAR_NONE};
 cvar_t		scr_autoid = {"scr_autoid","1",CVAR_ARCHIVE}; // woods #autoid
+cvar_t		scr_damagenumbers = {"scr_damagenumbers","2",CVAR_ARCHIVE | CVAR_USERINFO}; // woods #damagenumbers -- userinfo tells crmod to send //dmg instead of centerprints
+cvar_t		scr_damagenumbers_scale = {"scr_damagenumbers_scale","1.5",CVAR_ARCHIVE}; // woods #damagenumbers
 cvar_t		scr_scoreboard_teamsort = {"scr_scoreboard_teamsort","0",CVAR_ARCHIVE}; // woods #teamscoreboard
 cvar_t		gl_triplebuffer = {"gl_triplebuffer", "1", CVAR_ARCHIVE};
 extern cvar_t	r_clearcolor; // woods #fxaa
@@ -1143,6 +1145,20 @@ static void AutoID_Completion_f(cvar_t* cvar, const char* partial)
 
 /*
 ===============
+DamageNumbers_Completion_f
+===============
+*/
+static void DamageNumbers_Completion_f(cvar_t* cvar, const char* partial)
+{
+	(void)cvar;
+
+	Con_AddToTabList("0", partial, "crmod centerprint", NULL);
+	Con_AddToTabList("1", partial, "floating damage numbers", NULL);
+	Con_AddToTabList("2", partial, "floating, rapid hits combined", NULL);
+}
+
+/*
+===============
 ScoreboardTeamSort_Completion_f
 ===============
 */
@@ -1301,6 +1317,9 @@ void SCR_Init (void)
 	Cvar_RegisterVariable (&scr_printspeed);
 	Cvar_RegisterVariable (&scr_autoid); // woods #autoid
 	Cvar_SetCompletion (&scr_autoid, &AutoID_Completion_f);
+	Cvar_RegisterVariable (&scr_damagenumbers); // woods #damagenumbers
+	Cvar_SetCompletion (&scr_damagenumbers, &DamageNumbers_Completion_f);
+	Cvar_RegisterVariable (&scr_damagenumbers_scale); // woods #damagenumbers
 	Cvar_RegisterVariable (&scr_scoreboard_teamsort); // woods #teamscoreboard
 	Cvar_SetCompletion (&scr_scoreboard_teamsort, &ScoreboardTeamSort_Completion_f);
 	Cvar_RegisterVariable (&gl_triplebuffer);
@@ -6480,6 +6499,262 @@ void SCR_DrawStatusIndicators (void)
 			Draw_StringAnimatedDots(xi - 12, yi, "...");
 		}
 
+		glPopMatrix();
+	}
+}
+
+/*
+==============================================================================
+
+DAMAGE NUMBERS -- woods #damagenumbers
+
+CRMod sends "//dmg <slot> <damage>" to the attacker in practice and prewar when
+the client's scr_damagenumbers userinfo is nonzero. Each number is anchored to
+where the opponent stood when hit, so it never follows them around a corner,
+and it is drawn only while part of their body at that spot is in line of sight.
+
+==============================================================================
+*/
+
+#define DMGNUM_MAX			32
+#define DMGNUM_MAX_DAMAGE	9999
+#define DMGNUM_LIFE			1.0		// seconds after the last merged hit
+#define DMGNUM_FADE			0.35	// fade-out portion of that life
+#define DMGNUM_MERGE		0.25	// scr_damagenumbers 2 combines hits this close together...
+#define DMGNUM_MERGE_MAX	0.75	// ...for at most this long, then starts a fresh number
+#define DMGNUM_MERGE_DIST	64.0f	// ...or once the opponent has moved this far from the anchor
+#define DMGNUM_STACK_TIME	0.5		// separate numbers on one opponent this close together stack up
+#define DMGNUM_STACK		36.0f	// extra sideways spread per pair of stacked numbers (rise would cancel a vertical one)
+#define DMGNUM_RISE			24.0f	// world units the number drifts upward
+#define DMGNUM_HEIGHT		32.0f	// above the player origin (roughly head height)
+#define DMGNUM_POP			0.1		// seconds to settle after appearing or growing...
+#define DMGNUM_POP_SCALE	1.2f	// ...from this much larger
+#define DMGNUM_TIME_SLACK	0.25	// cl.time can step back a little when the client resyncs to the server
+
+typedef struct damagenumber_s
+{
+	qboolean	active;
+	int			slot;
+	int			damage;
+	double		start;		// first hit, drives the rise
+	double		last;		// latest merged hit, drives the fade
+	double		pop;		// latest change, drives the scale pop
+	vec3_t		origin;		// opponent origin when first hit
+	float		xoff;		// virtual pixels beside the anchor
+} damagenumber_t;
+
+static damagenumber_t damagenumbers[DMGNUM_MAX];
+static int damagenumber_side;
+static entity_t *damagenumber_brushes[MAX_EDICTS];
+
+/*
+ * Strict line of sight to the player's body at base, from the last rendered
+ * view: one of a few points inside the player hull must be reached exactly.
+ * Unlike the autoid test there is no near-miss tolerance, so a number never
+ * shows past a wall corner.
+ */
+static qboolean SCR_DamageNumberVisible (const vec3_t base, entity_t *const *brushes, int numbrushes)
+{
+	static const float probes[][3] = {	// x = along view right, z = height above origin
+		{ 0, 0, 4 }, { 0, 0, 26 }, { 0, 0, -18 }, { -12, 0, 4 }, { 12, 0, 4 }
+	};
+	vec3_t point, impact;
+	int i;
+
+	if (!r_view_matrices_valid)
+		return false;
+
+	for (i = 0; i < (int)countof(probes); i++)
+	{
+		VectorMA(base, probes[i][0], vright, point);
+		point[2] += probes[i][2];
+
+		TraceLine(r_origin, point, 0, impact);
+		if (VecLength2(impact, point) > 1.0f)
+			continue;	// world geometry in the way
+		if (SCR_TraceBSPSubmodels(r_origin, impact, true, brushes, numbrushes))
+			continue;	// closed door or other blocking brush entity
+		return true;
+	}
+	return false;
+}
+
+static qboolean SCR_DamageNumberVisibleNow (const vec3_t base)
+{
+	int numbrushes = SCR_CollectAutoIDBrushes(damagenumber_brushes, countof(damagenumber_brushes));
+
+	return SCR_DamageNumberVisible(base, numbrushes >= 0 ? damagenumber_brushes : NULL, numbrushes);
+}
+
+void SCR_AddDamageNumber (int slot, int damage)
+{
+	damagenumber_t *dn, *slotfree = NULL, *oldest = NULL;
+	entity_t *ent;
+	vec3_t origin;
+	int i, stack = 0;
+
+	if (scr_damagenumbers.value <= 0 || damage <= 0 || cls.state != ca_connected)
+		return;
+	if (slot < 0 || slot >= cl.maxclients || slot + 1 == cl.viewentity)
+		return;
+	damage = q_min(damage, DMGNUM_MAX_DAMAGE);
+
+	// only hits on an opponent this client currently knows the position of
+	ent = &cl.entities[slot + 1];
+	if (!ent->model || ent->msgtime + 0.2 < cl.mtime[0])
+		return;
+	SCR_GetAutoIDOrigin(ent, origin);
+
+	if (scr_damagenumbers.value >= 2)
+	{
+		for (i = 0, dn = damagenumbers; i < DMGNUM_MAX; i++, dn++)
+		{
+			if (!dn->active || dn->slot != slot)
+				continue;
+			if (cl.time - dn->last > DMGNUM_MERGE || cl.time - dn->last < -DMGNUM_TIME_SLACK)
+				continue;
+			if (cl.time - dn->start > DMGNUM_MERGE_MAX)
+				continue;	// a long stream of hits starts a fresh number
+			if (VecLength2(origin, dn->origin) > DMGNUM_MERGE_DIST)
+				continue;	// opponent moved away from the anchor
+			if (!SCR_DamageNumberVisibleNow(origin))
+				continue;	// a hidden hit must never grow a number that is on screen
+
+			dn->damage = q_min(dn->damage + damage, DMGNUM_MAX_DAMAGE);
+			dn->last = dn->pop = cl.time;
+			return;
+		}
+	}
+
+	for (i = 0, dn = damagenumbers; i < DMGNUM_MAX; i++, dn++)
+	{
+		if (dn->active && dn->slot == slot && fabs(cl.time - dn->start) < DMGNUM_STACK_TIME)
+			stack++;
+	}
+
+	for (i = 0, dn = damagenumbers; i < DMGNUM_MAX; i++, dn++)
+	{
+		if (!dn->active || cl.time - dn->last > DMGNUM_LIFE)
+		{
+			slotfree = dn;
+			break;
+		}
+		if (!oldest || dn->last < oldest->last)
+			oldest = dn;
+	}
+	dn = slotfree ? slotfree : oldest;
+
+	dn->active = true;
+	dn->slot = slot;
+	dn->damage = damage;
+	dn->start = dn->last = dn->pop = cl.time;
+	VectorCopy(origin, dn->origin);
+	// alternate sides, and fan further out while earlier numbers are still near the anchor
+	damagenumber_side = !damagenumber_side;
+	dn->xoff = (damagenumber_side ? 1.0f : -1.0f) * (10.0f + (float)(rand() % 5) + (float)((stack % 6) / 2) * DMGNUM_STACK);
+}
+
+void SCR_ClearDamageNumbers (void)
+{
+	memset(damagenumbers, 0, sizeof(damagenumbers));
+}
+
+// Quake font: white below 40, red (high bit) below 100, gold digits (conchars 18-27) for 100+
+static void SCR_FormatDamageNumber (int damage, char *out, size_t outsize)
+{
+	char *p;
+
+	q_snprintf(out, outsize, "%d", damage);
+	for (p = out; *p; p++)
+	{
+		if (*p < '0' || *p > '9')
+			continue;
+		if (damage >= 100)
+			*p = (char)(18 + (*p - '0'));
+		else if (damage >= 40)
+			*p = (char)(*p | 128);
+	}
+}
+
+void SCR_DrawDamageNumbers (void)
+{
+	static plcolour_t white, black;
+	static qboolean colours_ready;
+	int numbrushes = 0;
+	qboolean collected_brushes = false, canvas_set = false;
+	float basescale;
+	damagenumber_t *dn;
+	int i;
+
+	if (scr_damagenumbers.value <= 0 || cls.state != ca_connected || !cl.worldmodel ||
+		cl.intermission || qeintermission || crxintermission || !r_view_matrices_valid)
+		return;
+
+	if (!colours_ready)
+	{
+		white = CL_PLColours_Parse("0xffffff");
+		black = CL_PLColours_Parse("0x000000");
+		colours_ready = true;
+	}
+	basescale = CLAMP(0.5f, scr_damagenumbers_scale.value, 4.0f);
+
+	for (i = 0, dn = damagenumbers; i < DMGNUM_MAX; i++, dn++)
+	{
+		vec3_t origin;
+		float age, idle, t, alpha, scale, pop, winx, winy, winz;
+		int halfwidth;
+		char text[16];
+
+		if (!dn->active)
+			continue;
+		if (cl.time - dn->last > DMGNUM_LIFE || cl.time < dn->start - DMGNUM_TIME_SLACK)
+		{
+			dn->active = false;	// expired, or cl.time went well back (demo rewind)
+			continue;
+		}
+
+		// a small backward step of cl.time just holds the animation at its start
+		age = (float)q_max(0.0, cl.time - dn->start);
+		idle = (float)q_max(0.0, cl.time - dn->last);
+		t = CLAMP(0.0f, age / (float)DMGNUM_LIFE, 1.0f);
+		alpha = (idle <= DMGNUM_LIFE - DMGNUM_FADE) ? 1.0f :
+			CLAMP(0.0f, (float)((DMGNUM_LIFE - idle) / DMGNUM_FADE), 1.0f);
+		pop = CLAMP(0.0f, (float)(q_max(0.0, cl.time - dn->pop) / DMGNUM_POP), 1.0f);
+		scale = basescale * (DMGNUM_POP_SCALE + (1.0f - DMGNUM_POP_SCALE) * pop);
+
+		VectorCopy(dn->origin, origin);
+		origin[2] += DMGNUM_HEIGHT + DMGNUM_RISE * (1.0f - (1.0f - t) * (1.0f - t));	// ease out
+
+		if (R_CullSphere(origin, 0))
+			continue;
+
+		// never reveal where an opponent was through a wall or closed door
+		if (!collected_brushes)
+		{
+			numbrushes = SCR_CollectAutoIDBrushes(damagenumber_brushes, countof(damagenumber_brushes));
+			collected_brushes = true;
+		}
+		if (!SCR_DamageNumberVisible(dn->origin, numbrushes >= 0 ? damagenumber_brushes : NULL, numbrushes))
+			continue;
+
+		if (!qglProject(origin[0], origin[1], origin[2], r_world_matrix, r_projection_matrix, r_viewport, &winx, &winy, &winz))
+			continue;
+
+		if (!canvas_set)
+		{
+			GL_SetCanvas(CANVAS_AUTOID);
+			canvas_set = true;
+		}
+
+		SCR_FormatDamageNumber(dn->damage, text, sizeof(text));
+		halfwidth = (int)strlen(text) * 4;
+
+		// scale about the bottom centre of the text so it grows upward from the anchor
+		glPushMatrix();
+		glTranslatef(winx / canvas_scaling + dn->xoff, (glheight - winy) / canvas_scaling, 0.0f);
+		glScalef(scale, scale, 1.0f);
+		Draw_StringRGBA(-halfwidth + 1, -8 + 1, text, black, alpha);
+		Draw_StringRGBA(-halfwidth, -8, text, white, alpha);
 		glPopMatrix();
 	}
 }
