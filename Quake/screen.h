@@ -30,6 +30,7 @@ void SCR_ResetTitle (void);
 void SCR_Shutdown (void);
 void SCR_ScreenshotShutdownGL (void); // drain readbacks before changing the GL context
 void SCR_LoadPics (void);
+void SCR_CrosshairImage_Reset (void); // #crosshairimage
 
 void SCR_UpdateScreen (void);
 qboolean SCR_GetLaserPoint (vec3_t point);
@@ -178,6 +179,7 @@ extern	cvar_t		scr_consize; // woods #consize (joequake)
 extern	cvar_t		scr_scale;
 extern	cvar_t		scr_crosshairscale;
 extern	cvar_t		scr_crosshaircolor; // woods #crosshair
+extern	cvar_t		crosshairimage; // #crosshairimage
 extern	cvar_t		scr_matchclockscale; // woods #varmatchclock
 extern	cvar_t		scr_centerprintbg; // woods #centerprintbg (iw)
 extern	cvar_t		scr_demobar_timeout; // woods #democontrols

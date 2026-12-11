@@ -131,6 +131,10 @@ cvar_t		scr_crosshaircshift = { "scr_crosshaircshift", "0xfc7303", CVAR_ARCHIVE}
 cvar_t		scr_crosshairoutline = { "scr_crosshairoutline", "1", CVAR_ARCHIVE }; // woods #crosshair
 cvar_t		scr_crosshair_x = {"scr_crosshair_x", "0", CVAR_ARCHIVE}; // woods #crosshair
 cvar_t		scr_crosshair_y = {"scr_crosshair_y", "0", CVAR_ARCHIVE}; // woods #crosshair
+cvar_t		crosshairimage = {"crosshairimage", "", CVAR_ARCHIVE}; // #crosshairimage (ezQuake/FTE name)
+static qpic_t	*scr_crosshairimg_pic; // #crosshairimage
+static qboolean	scr_crosshairimg_tried;	// looked up since the last reset
+static char		scr_crosshairimg_warned[MAX_QPATH];	// last name reported missing
 cvar_t		scr_showfps = {"scr_showfps", "0", CVAR_ARCHIVE};
 static cvar_t scr_showtitle = {"scr_showtitle", "0"};
 static qboolean scr_title_pending = true;
@@ -1019,6 +1023,40 @@ void SCR_LoadPics (void)
 	scr_net = NULL;
 	scr_turtle = NULL;
 	scr_obsitems_pics_loaded = false;
+	SCR_CrosshairImage_Reset (); // #crosshairimage -- the pic cache was just emptied
+}
+
+/*
+===============
+Crosshair_Image_Completion_f -- #crosshairimage
+
+Offers the images in crosshairs/, without their extensions.
+===============
+*/
+static qboolean Crosshair_Image_AddListed (void *ctx, const char *fname, time_t mtime, size_t fsize, searchpath_t *spath)
+{
+	const char *partial = (const char *)ctx;
+	const char *ext = COM_FileGetExtension (fname);
+	char name[MAX_QPATH];
+
+	if (q_strcasecmp (ext, "png") && q_strcasecmp (ext, "tga") && q_strcasecmp (ext, "jpg") &&
+		q_strcasecmp (ext, "jpeg") && q_strcasecmp (ext, "dds") && q_strcasecmp (ext, "pcx"))
+		return true;
+	COM_StripExtension (COM_SkipPath (fname), name, sizeof(name));
+	if (name[0])
+		Con_AddToTabList (name, partial, NULL, NULL);
+	return true;
+}
+
+static void Crosshair_Image_Completion_f (cvar_t *cvar, const char *partial)
+{
+	COM_ListAllFiles ((void *)partial, "crosshairs/*", Crosshair_Image_AddListed, COM_LIST_NODIRS, NULL);
+}
+
+static void Crosshair_Image_f (cvar_t *var)
+{
+	SCR_CrosshairImage_Reset ();
+	scr_crosshairimg_warned[0] = 0;
 }
 
 /*
@@ -1261,6 +1299,9 @@ void SCR_Init (void)
 	Cvar_RegisterVariable (&scr_crosshairoutline); // woods #crosshair
 	Cvar_RegisterVariable (&scr_crosshair_x); // woods #crosshair
 	Cvar_RegisterVariable (&scr_crosshair_y); // woods #crosshair
+	Cvar_RegisterVariable (&crosshairimage); // #crosshairimage
+	Cvar_SetCallback (&crosshairimage, Crosshair_Image_f);
+	Cvar_SetCompletion (&crosshairimage, &Crosshair_Image_Completion_f);
 	Cvar_RegisterVariable (&scr_showfps);
 	Cvar_RegisterVariable (&scr_showtitle);
 	Cvar_SetCompletion (&scr_clock, &Clock_Completion_f); // woods #iwtabcomplete
@@ -5169,6 +5210,66 @@ void renderSmoothDot (float cx, float cy, float size) // woods #crosshair
 
 /*
 ==============
+Crosshair images -- #crosshairimage
+
+crosshairimage names a file in crosshairs/ (png, tga, jpg, dds or pcx), the
+same cvar and folder ezQuake and FTEQW use. The image is drawn as a mask tinted
+by scr_crosshaircolor, so white artwork takes the chosen colour and black
+stays black. One image pixel is one crosshair-canvas unit, so
+scr_crosshairscale sizes it like the built-in styles. It replaces whatever
+style crosshair picks; crosshair 0 still hides it. A file that won't load is
+reported once and the built-in style is drawn instead.
+==============
+*/
+void SCR_CrosshairImage_Reset (void)
+{
+	scr_crosshairimg_pic = NULL;
+	scr_crosshairimg_tried = false;
+}
+
+qpic_t *SCR_CrosshairImage (void)
+{
+	const char	*name = crosshairimage.string;
+	char		base[MAX_QPATH], path[MAX_QPATH];
+	int			len;
+
+	if (scr_crosshairimg_tried)
+		return scr_crosshairimg_pic;
+	scr_crosshairimg_tried = true;
+	scr_crosshairimg_pic = NULL;
+
+	if (!name[0])
+		return NULL;
+
+	// a plain name inside crosshairs/, never a path out of it
+	if (strstr (name, "..") || strchr (name, ':') || strchr (name, '\\') || name[0] == '/')
+		len = -1;
+	else
+	{
+		COM_StripExtension (name, base, sizeof(base));
+		len = q_snprintf (path, sizeof(path), "crosshairs/%s", base);
+	}
+
+	if (len > 0 && len < (int)sizeof(path))
+		scr_crosshairimg_pic = Draw_TryCachePic (path, TEXPREF_ALPHA | TEXPREF_PAD | TEXPREF_NOPICMIP | TEXPREF_LINEAR | TEXPREF_CLAMP);
+
+	if (!scr_crosshairimg_pic && strcmp (scr_crosshairimg_warned, name))
+	{
+		Con_Printf ("Couldn't load crosshairs/%s, using the built-in crosshair\n", name);
+		q_strlcpy (scr_crosshairimg_warned, name, sizeof(scr_crosshairimg_warned));
+	}
+
+	return scr_crosshairimg_pic;
+}
+
+/* centres the image on x,y in the current canvas */
+void SCR_DrawCrosshairImage (float x, float y, qpic_t *pic, plcolour_t color, float alpha)
+{
+	Draw_PicRGBA ((int)x - pic->width / 2, (int)y - pic->height / 2, pic, color, alpha);
+}
+
+/*
+==============
 SCR_DrawCrosshair -- johnfitz -- woods major change #crosshair
 ==============
 */
@@ -5210,6 +5311,16 @@ void SCR_DrawCrosshair (void)
 
 	float cross_x = scr_crosshair_x.value;
 	float cross_y = scr_crosshair_y.value;
+
+	if (crosshair.value)
+	{
+		qpic_t *image = SCR_CrosshairImage (); // #crosshairimage
+		if (image)
+		{
+			SCR_DrawCrosshairImage (cross_x, cross_y, image, color, alpha);
+			return;
+		}
+	}
 
 	if (crosshair.value < 0) // Negative values select a character index from conchars (custom crosshair glyphs) -- iw, used in QBJ3
 	{

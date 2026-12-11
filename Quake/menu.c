@@ -22026,6 +22026,8 @@ static struct
 
 void renderCircle(float cx, float cy, float r, int num_segments, float line_width);
 void renderSmoothDot(float cx, float cy, float size);
+qpic_t *SCR_CrosshairImage (void); // #crosshairimage
+void SCR_DrawCrosshairImage (float x, float y, qpic_t *pic, plcolour_t color, float alpha);
 
 /* maxscale caps the size in menu units so a preview can stay inside its frame */
 static void M_DrawMenuCrosshairColor(int x, int y, plcolour_t color, float maxscale)
@@ -22039,6 +22041,11 @@ static void M_DrawMenuCrosshairColor(int x, int y, plcolour_t color, float maxsc
 
 	plcolour_t outline = CL_PLColours_Parse("0x000000");
 	float alpha = scr_crosshairalpha.value;
+	qpic_t *image = crosshair.value ? SCR_CrosshairImage () : NULL; // #crosshairimage
+
+	// an image keeps inside the box the largest built-in style needs (34 units)
+	if (image && q_max (image->width, image->height) > 0)
+		s = q_min (s, maxscale * 34.0f / q_max (image->width, image->height));
 
 	// Save current GL state
 	glPushAttrib(GL_ALL_ATTRIB_BITS);
@@ -22047,6 +22054,14 @@ static void M_DrawMenuCrosshairColor(int x, int y, plcolour_t color, float maxsc
 	glPushMatrix();
 	glTranslatef(x, y, 0);
 	glScalef(s, s, 1.0);
+
+	if (image)
+	{
+		SCR_DrawCrosshairImage (0, 0, image, color, alpha);
+		glPopMatrix();
+		glPopAttrib();
+		return;
+	}
 
 	// Regular crosshairs 1-5
 
@@ -22406,6 +22421,8 @@ void M_Crosshair_Draw(void)
 			text = "       Crosshair";
 			if (crosshair.value == 0)
 				value = "Off";
+			else if (SCR_CrosshairImage ()) // #crosshairimage
+				value = "Image";
 			else
 				value = va("Style %d", (int)crosshair.value);
 			break;
