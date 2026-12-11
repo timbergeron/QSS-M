@@ -11,11 +11,11 @@
   {
     "name": "libcurl",
     "source": "curl",
-    "vendored": "8.23.0",
+    "vendored": "8.24.0",
     "dlls": ["Windows/curl/lib/x86/libcurl.dll", "Windows/curl/lib/x64/libcurl.dll"],
     "packages": [
-      { "repository": "mingw32", "name": "mingw-w64-i686-curl", "baseline": "8.23.0-3" },
-      { "repository": "mingw64", "name": "mingw-w64-x86_64-curl", "baseline": "8.23.0-3" }
+      { "repository": "mingw32", "name": "mingw-w64-i686-curl", "baseline": "8.24.0-1" },
+      { "repository": "mingw64", "name": "mingw-w64-x86_64-curl", "baseline": "8.24.0-1" }
     ]
   },
   {
@@ -24,8 +24,8 @@
     "vendored": "1.4",
     "dlls": ["Windows/zlib/x86/zlib1.dll", "Windows/zlib/x64/zlib1.dll"],
     "packages": [
-      { "repository": "mingw32", "name": "mingw-w64-i686-zlib", "baseline": "1.4-2" },
-      { "repository": "mingw64", "name": "mingw-w64-x86_64-zlib", "baseline": "1.4-2" }
+      { "repository": "mingw32", "name": "mingw-w64-i686-zlib", "baseline": "1.4-3" },
+      { "repository": "mingw64", "name": "mingw-w64-x86_64-zlib", "baseline": "1.4-3" }
     ]
   },
   {
@@ -138,7 +138,7 @@
     "vendored": "6.3.0",
     "dlls": [],
     "packages": [
-      {"repository": "mingw64", "name": "mingw-w64-x86_64-gmp", "baseline": "6.3.0-2"}
+      {"repository": "mingw64", "name": "mingw-w64-x86_64-gmp", "baseline": "6.3.0-3"}
     ]
   },
   {
