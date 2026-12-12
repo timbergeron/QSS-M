@@ -74,6 +74,9 @@ void Con_Hide (void);
 const char *Con_Quakebar (int len);
 void Con_TabComplete (tabcomplete_t mode); // woods #iwtabcomplete
 void Con_DedicatedTabComplete(char* text, size_t buf_size, int* textlen, int* cursor_pos);
+qboolean Con_TabCompleteBuffer(char *text, size_t buf_size, int *cursor_pos,
+	char *partial_state, size_t partial_size, qboolean reverse, qboolean quiet);
+void Con_TabHintBuffer(const char *text, char *hint, size_t hint_size);
 void Con_DedicatedResetTabState(void);
 void Con_AddToTabList (const char* name, const char* partial, const char* type, const char* param); // woods #iwtabcomplete -- add arg #demolistsort
 void Con_AddToTabListMatched (const char* name, const char* partial, const char* type, const char* param, const char* match_name); // woods -- match against alt name, insert original

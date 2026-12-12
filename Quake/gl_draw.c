@@ -922,6 +922,15 @@ static qpic_t	*Draw_TryCacheConbackPackage (const char *pakname)
 		pakname, TEXPREF_ALPHA | TEXPREF_PAD | TEXPREF_NOPICMIP);
 }
 
+/* True when a loaded package of this name carries its own console background. */
+qboolean Draw_PackageHasConback (const char *pakname)
+{
+	draw_packfile_ref_t pak_ref;
+
+	return Draw_FindPackFileByPakName(pakname,
+		char_hexen2 ? "gfx/menu/conback.lmp" : "gfx/conback.lmp", &pak_ref);
+}
+
 static qboolean Draw_IsConbackPackageName (const char *name)
 {
 	const char *ext = COM_FileGetExtension(name);

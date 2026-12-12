@@ -157,7 +157,7 @@ static void Console_Background_Completion_f(cvar_t* cvar, const char* partial)
 
 	for (search = com_searchpaths; search; search = search->next)
 	{
-		if (search->pack)
+		if (search->pack && Draw_PackageHasConback(search->purename))
 			Con_AddToTabList(COM_SkipPath(search->purename), partial, "package conback.lmp", NULL); // #demolistsort add arg
 	}
 

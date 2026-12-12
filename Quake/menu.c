@@ -13382,6 +13382,396 @@ static qboolean M_Menu_TabCompleteNameHistory(menu_textfield_t *field,
 	return true;
 }
 
+/*
+=================
+Menu tab completion candidates
+
+A candidate is the text Tab inserts plus an optional friendlier label (a map
+title, server name or bookmark alias) that the typed text may also match.
+Text that starts a candidate ranks ahead of text found anywhere inside it.
+The cycle restarts by itself as soon as the field holds anything other than
+the last completion, so callers need no reset bookkeeping.
+=================
+*/
+typedef struct
+{
+	char	*value;
+	char	*label;
+} menu_tabcand_t;
+
+typedef struct
+{
+	menu_tabcand_t	*items;
+	int				count;
+	int				capacity;
+	qboolean		prefix_only;	// paths: match the start only, like a shell
+} menu_tabcands_t;
+
+typedef struct
+{
+	qboolean	active;
+	char		partial[MAXCMDLINE];
+	char		last[MAXCMDLINE];
+} menu_tabstate_t;
+
+static void M_TabCands_Plain(const char *in, char *out, size_t out_size)
+{
+	extern char unfun[129];
+	size_t i;
+
+	if (!out_size)
+		return;
+	for (i = 0; in && in[i] && i < out_size - 1; i++)
+		out[i] = unfun[(unsigned char)in[i] & 127];
+	out[i] = '\0';
+}
+
+static char *M_TabCands_Dup(const char *s)
+{
+	size_t len = strlen(s) + 1;
+	char *copy = (char *)malloc(len);
+
+	if (copy)
+		memcpy(copy, s, len);
+	return copy;
+}
+
+static void M_TabCands_Add(menu_tabcands_t *cands, const char *value, const char *label)
+{
+	char plain_label[MAXCMDLINE];
+	menu_tabcand_t *cand;
+	int i;
+
+	if (!value || !value[0])
+		return;
+
+	M_TabCands_Plain(label, plain_label, sizeof(plain_label));
+	if (!q_strcasecmp(plain_label, value))
+		plain_label[0] = '\0';
+
+	for (i = 0; i < cands->count; i++)
+	{
+		cand = &cands->items[i];
+		if (q_strcasecmp(cand->value, value))
+			continue;
+		// a later source may know a name for an address an earlier one did not
+		if (plain_label[0] && !cand->label[0])
+		{
+			char *copy = M_TabCands_Dup(plain_label);
+			if (copy)
+			{
+				free(cand->label);
+				cand->label = copy;
+			}
+		}
+		return;
+	}
+
+	if (cands->count == cands->capacity)
+	{
+		int capacity = cands->capacity ? cands->capacity * 2 : 32;
+		menu_tabcand_t *items = (menu_tabcand_t *)realloc(cands->items, capacity * sizeof(*items));
+		if (!items)
+			return;
+		cands->items = items;
+		cands->capacity = capacity;
+	}
+
+	cand = &cands->items[cands->count];
+	cand->value = M_TabCands_Dup(value);
+	cand->label = M_TabCands_Dup(plain_label);
+	if (!cand->value || !cand->label)
+	{
+		free(cand->value);
+		free(cand->label);
+		return;
+	}
+	cands->count++;
+}
+
+static void M_TabCands_Free(menu_tabcands_t *cands)
+{
+	int i;
+
+	for (i = 0; i < cands->count; i++)
+	{
+		free(cands->items[i].value);
+		free(cands->items[i].label);
+	}
+	free(cands->items);
+	memset(cands, 0, sizeof(*cands));
+}
+
+// 2: the value starts with the partial, 1: it appears in the value or label
+static int M_TabCands_MatchRank(const menu_tabcand_t *cand, const char *plain_partial)
+{
+	char plain[MAXCMDLINE];
+
+	if (!plain_partial[0])
+		return 2;
+
+	M_TabCands_Plain(cand->value, plain, sizeof(plain));
+	if (!q_strncasecmp(plain, plain_partial, strlen(plain_partial)))
+		return 2;
+	if (q_strcasestr(plain, plain_partial))
+		return 1;
+	if (cand->label[0] && q_strcasestr(cand->label, plain_partial))
+		return 1;
+	return 0;
+}
+
+/*
+=================
+M_Menu_TabCompleteCandidates
+
+Completes the text left of the cursor from cands, keeping the text after it.
+The first Tab extends to the longest start shared by every match when
+extend_common is set and every match starts with the typed text; otherwise,
+and on each later Tab, it steps through the matches (backwards when reverse).
+out_unique reports whether exactly one candidate matched.
+=================
+*/
+static qboolean M_Menu_TabCompleteCandidates(menu_textfield_t *field,
+	char *buffer, size_t buffer_size, const menu_tabcands_t *cands,
+	menu_tabstate_t *state, qboolean reverse, qboolean extend_common,
+	qboolean *out_unique)
+{
+	char prefix[MAXCMDLINE];
+	char plain_partial[MAXCMDLINE];
+	char common[MAXCMDLINE];
+	char completed[MAXCMDLINE];
+	const char *replacement = NULL;
+	int *order;
+	int count = 0, prefix_count = 0, current = -1;
+	int i, rank;
+	size_t prefix_len;
+	qboolean changed;
+
+	if (out_unique)
+		*out_unique = false;
+	if (!buffer_size || !cands->count)
+		return false;
+
+	if (!state->active || strcmp(state->last, buffer))
+	{
+		prefix_len = (size_t)CLAMP(0, field->cursor, (int)strlen(buffer));
+		if (prefix_len >= sizeof(state->partial))
+			prefix_len = sizeof(state->partial) - 1;
+		memcpy(state->partial, buffer, prefix_len);
+		state->partial[prefix_len] = '\0';
+		state->active = false;
+	}
+
+	prefix_len = (size_t)CLAMP(0, field->cursor, (int)strlen(buffer));
+	if (prefix_len >= sizeof(prefix))
+		prefix_len = sizeof(prefix) - 1;
+	memcpy(prefix, buffer, prefix_len);
+	prefix[prefix_len] = '\0';
+
+	M_TabCands_Plain(state->partial, plain_partial, sizeof(plain_partial));
+
+	order = (int *)malloc(cands->count * sizeof(*order));
+	if (!order)
+		return false;
+
+	for (rank = 2; rank >= (cands->prefix_only ? 2 : 1); rank--)
+	{
+		for (i = 0; i < cands->count; i++)
+		{
+			if (strlen(cands->items[i].value) >= buffer_size)
+				continue; // would not fit the field
+			if (M_TabCands_MatchRank(&cands->items[i], plain_partial) != rank)
+				continue;
+			order[count++] = i;
+			if (rank == 2)
+				prefix_count++;
+		}
+	}
+
+	if (!count)
+	{
+		free(order);
+		return false;
+	}
+
+	for (i = 0; i < count; i++)
+	{
+		if (!q_strcasecmp(cands->items[order[i]].value, prefix))
+		{
+			current = i;
+			break;
+		}
+	}
+
+	if (!state->active && current < 0 && extend_common && count > 1 && prefix_count == count)
+	{
+		const char *first = cands->items[order[0]].value;
+		size_t common_len = strlen(first);
+
+		for (i = 1; i < count; i++)
+			common_len = q_min(common_len, M_Menu_CommonPrefixLength(first, cands->items[order[i]].value));
+		if (common_len > strlen(state->partial) && common_len < sizeof(common))
+		{
+			memcpy(common, first, common_len);
+			common[common_len] = '\0';
+			replacement = common;
+		}
+	}
+
+	if (!replacement)
+	{
+		int pick;
+
+		if (count == 1)
+			pick = 0;
+		else if (current >= 0)
+			pick = reverse ? (current + count - 1) % count : (current + 1) % count;
+		else
+			pick = reverse ? count - 1 : 0;
+		replacement = cands->items[order[pick]].value;
+	}
+
+	if (out_unique)
+		*out_unique = (count == 1);
+	free(order);
+
+	q_strlcpy(completed, replacement, sizeof(completed));
+	q_strlcat(completed, buffer + prefix_len, sizeof(completed));
+	changed = strcmp(buffer, completed) || field->cursor != (int)strlen(replacement);
+
+	q_strlcpy(buffer, completed, buffer_size);
+	field->cursor = (int)strlen(replacement);
+	field->sel_start = -1;
+	M_TextField_ClampCursor(field);
+
+	state->active = true;
+	q_strlcpy(state->last, buffer, sizeof(state->last));
+	return changed;
+}
+
+/*
+=================
+Menu tab hints
+
+The grey text after the cursor, as the console shows it: the rest of the
+first candidate Tab would reach that starts with the typed text. Matches
+found inside a name or label are left to Tab, like the console's mid-name
+matches. The hint is rebuilt only when the field text changes.
+=================
+*/
+typedef void (*menu_tabgather_t)(menu_tabcands_t *cands);
+
+typedef struct
+{
+	qboolean	valid;
+	char		text[MAXCMDLINE];
+	char		hint[MAXCMDLINE];
+} menu_tabhint_t;
+
+static const char *M_Menu_TabHint(menu_tabhint_t *cache, const menu_textfield_t *field,
+	size_t buffer_size, menu_tabgather_t gather)
+{
+	size_t len = strlen(field->text);
+	menu_tabcands_t cands = {0};
+	char plain_text[MAXCMDLINE];
+	int i;
+
+	if (!len || field->cursor != (int)len)
+		return "";
+	if (cache->valid && !strcmp(cache->text, field->text))
+		return cache->hint;
+
+	cache->valid = true;
+	q_strlcpy(cache->text, field->text, sizeof(cache->text));
+	cache->hint[0] = '\0';
+
+	gather(&cands);
+	M_TabCands_Plain(field->text, plain_text, sizeof(plain_text));
+	for (i = 0; i < cands.count; i++)
+	{
+		const char *value = cands.items[i].value;
+		size_t value_len = strlen(value);
+		char plain_value[MAXCMDLINE];
+
+		if (value_len <= len || value_len >= buffer_size)
+			continue;
+		M_TabCands_Plain(value, plain_value, sizeof(plain_value));
+		if (q_strncasecmp(plain_value, plain_text, len))
+			continue;
+		q_strlcpy(cache->hint, value + len, sizeof(cache->hint));
+		break;
+	}
+	M_TabCands_Free(&cands);
+	return cache->hint;
+}
+
+// Draws a hint after the visible text, clipped to what is left of the box.
+static void M_TextField_DrawHint(int text_x, int y, int visible_len, int box_chars, const char *hint)
+{
+	char clipped[MAXCMDLINE];
+	int room = box_chars - visible_len;
+
+	if (!hint || !hint[0] || room <= 0)
+		return;
+	q_strlcpy(clipped, hint, (size_t)q_min((int)sizeof(clipped), room + 1));
+	M_PrintRGBA(text_x + visible_len * 8, y, clipped, CL_PLColours_Parse("0xffffff"), 0.5f, true);
+}
+
+static void M_ServerBrowser_AddTabCandidates(menu_tabcands_t *cands, const char *address_filter);
+
+/*
+=================
+M_Menu_AddServerTabCandidates
+
+Every server address the player has a record of: bookmarks (matched by alias),
+connection history (matched by its learned hostname) and the servers the last
+browser search found (matched by server name).
+=================
+*/
+// Adds an address without a default ":port", which the join field may be too short for.
+static void M_Menu_AddServerAddressCandidate(menu_tabcands_t *cands, const char *address, const char *label)
+{
+	char trimmed[MAX_SERVER_ADDRESS_LEN];
+	char port[16];
+	size_t len, port_len;
+
+	q_strlcpy(trimmed, address, sizeof(trimmed));
+	q_snprintf(port, sizeof(port), ":%d", net_hostport);
+	len = strlen(trimmed);
+	port_len = strlen(port);
+	if (len > port_len && !strcmp(trimmed + len - port_len, port) &&
+		!strchr(trimmed, ']') && strchr(trimmed, ':') == trimmed + len - port_len)
+		trimmed[len - port_len] = '\0';
+	M_TabCands_Add(cands, trimmed, label);
+}
+
+static void M_Menu_AddServerTabCandidates(menu_tabcands_t *cands)
+{
+	filelist_item_t *item;
+
+	BookmarksList_Init();
+	for (item = bookmarkslist; item; item = item->next)
+	{
+		char alias[BOOKMARK_DATA_LENGTH];
+		qboolean pinned;
+
+		BookmarkData_Parse(item->data, alias, sizeof(alias), &pinned);
+		M_Menu_AddServerAddressCandidate(cands, item->name, alias);
+	}
+
+	ServerList_Init();
+	for (item = serverlist; item; item = item->next)
+	{
+		char display[MAX_SERVER_ADDRESS_LEN];
+
+		if (!NET_HostnameCache_FormatDisplay(item->name, net_hostport, display, sizeof(display)))
+			display[0] = '\0';
+		M_Menu_AddServerAddressCandidate(cands, item->name, display);
+	}
+
+	M_ServerBrowser_AddTabCandidates(cands, NULL);
+}
+
 extern cvar_t cl_minpitch, cl_maxpitch;
 extern cvar_t scr_customcursor;
 
@@ -22779,6 +23169,7 @@ static struct
 static qboolean console_field_editing;
 static menu_textfield_t console_conback_field;
 static char console_conback_buffer[MAX_QPATH];
+static char console_conback_original[MAX_QPATH]; // restored if an edit is cancelled
 static qboolean console_rgb_active;
 static const char* M_Console_GetItemText(int index);
 static void M_Console_UpdateSearchResults(void);
@@ -22865,12 +23256,69 @@ static void M_Console_BeginFieldEdit(void)
 	M_Console_ClearSearch();
 
 	q_strlcpy(console_conback_buffer, scr_conback.string, sizeof(console_conback_buffer));
+	q_strlcpy(console_conback_original, scr_conback.string, sizeof(console_conback_original));
 	M_TextField_Init(&console_conback_field, console_conback_buffer, sizeof(console_conback_buffer) - 1, false);
 	field = &console_conback_field;
 
 	field->cursor = (int)strlen(field->text);
 	field->sel_start = -1;
 	console_field_editing = true;
+}
+
+/*
+=================
+M_Console_TabCompleteConback
+
+Steps through the loaded packages that carry their own conback.lmp, applying
+each one at once so the live preview shows it; Esc puts the old one back.
+=================
+*/
+static void M_Console_GatherConbacks(menu_tabcands_t *cands)
+{
+	searchpath_t *search;
+
+	for (search = com_searchpaths; search; search = search->next)
+	{
+		if (search->pack && Draw_PackageHasConback(search->purename))
+			M_TabCands_Add(cands, COM_SkipPath(search->purename), NULL);
+	}
+}
+
+static qboolean M_Console_TabCompleteConback(void)
+{
+	static menu_tabstate_t state;
+	menu_tabcands_t cands = {0};
+	qboolean changed;
+
+	M_Console_GatherConbacks(&cands);
+
+	// A field already naming a package steps on to the next one rather than
+	// matching only itself.
+	if (!state.active || strcmp(state.last, console_conback_buffer))
+	{
+		int i;
+		for (i = 0; i < cands.count; i++)
+		{
+			if (!q_strcasecmp(cands.items[i].value, console_conback_buffer))
+			{
+				state.active = true;
+				state.partial[0] = '\0';
+				q_strlcpy(state.last, console_conback_buffer, sizeof(state.last));
+				break;
+			}
+		}
+	}
+
+	changed = M_Menu_TabCompleteCandidates(&console_conback_field, console_conback_buffer,
+		sizeof(console_conback_buffer), &cands, &state, keydown[K_SHIFT], false, NULL);
+	M_TabCands_Free(&cands);
+
+	if (changed)
+	{
+		Cvar_Set("scr_conback", console_conback_buffer);
+		M_LivePreview_WantAndKick(M_Console_LivePreviewId(), M_Console_GetItemY(console_cursor));
+	}
+	return changed;
 }
 
 static void M_Console_EndFieldEdit(qboolean apply_changes)
@@ -22890,6 +23338,9 @@ static void M_Console_EndFieldEdit(qboolean apply_changes)
 	}
 	else
 	{
+		// Tab may have applied packages for preview while editing
+		if (console_field_editing && strcmp(scr_conback.string, console_conback_original))
+			Cvar_Set("scr_conback", console_conback_original);
 		q_strlcpy(console_conback_buffer, scr_conback.string, sizeof(console_conback_buffer));
 	}
 
@@ -22947,7 +23398,12 @@ static void M_Console_DrawField(int y, menu_textfield_t* field, const char* plac
 
 	if (console_field_editing && field == M_Console_GetFieldForCursor())
 	{
+		static menu_tabhint_t conback_hint;
 		menu_textfield_t visible_field = *field;
+
+		M_TextField_DrawHint(CONSOLE_CONBACK_TEXT_X, y, (int)strlen(field->text) - view_start,
+			CONSOLE_CONBACK_BOX_WIDTH, M_Menu_TabHint(&conback_hint, field,
+				sizeof(console_conback_buffer), M_Console_GatherConbacks));
 
 		visible_field.cursor = CLAMP(0, field->cursor - view_start, CONSOLE_CONBACK_BOX_WIDTH);
 		M_TextField_DrawCursor(&visible_field, CONSOLE_CONBACK_TEXT_X, y);
@@ -23500,8 +23956,15 @@ void M_Console_Key(int k)
 				console_cursor = CONSOLE_ITEMS - 1;
 			return;
 
-		case K_DOWNARROW:
 		case K_TAB:
+			if (console_cursor == CONSOLE_CONBACK)
+			{
+				if (M_Console_TabCompleteConback())
+					S_LocalSound("misc/menu2.wav");
+				return;
+			}
+			// fallthrough
+		case K_DOWNARROW:
 			M_Console_EndFieldEdit(true);
 			S_LocalSound("misc/menu1.wav");
 			console_cursor++;
@@ -23592,6 +24055,23 @@ void M_Console_Key(int k)
 			return;
 		}
 		M_Menu_Options_f();
+		break;
+
+	case K_TAB:
+		// Tab on Background starts editing and goes straight to the first package
+		if (console_cursor == CONSOLE_CONBACK && consolemenu.search.len == 0)
+		{
+			M_Console_BeginFieldEdit();
+			console_conback_buffer[0] = '\0';
+			console_conback_field.cursor = 0;
+			if (M_Console_TabCompleteConback())
+				S_LocalSound("misc/menu2.wav");
+			else
+			{
+				q_strlcpy(console_conback_buffer, console_conback_original, sizeof(console_conback_buffer));
+				console_conback_field.cursor = (int)strlen(console_conback_buffer);
+			}
+		}
 		break;
 
 	case K_ENTER:
@@ -32434,7 +32914,7 @@ static menu_textfield_t lanConfig_room_field;
 static menu_textfield_t lanConfig_join_field;
 static char lanConfig_porthint[6];
 static char lanConfig_joinhint[22];
-static char lanConfig_join_tabpartial[22];
+static menu_tabstate_t lanConfig_join_tabstate;
 
 extern int sv_protocol;
 extern unsigned int	sv_protocol_pext2;
@@ -32513,22 +32993,11 @@ static void M_LanConfig_UpdatePortHint(void)
 
 static void M_LanConfig_UpdateJoinHint(void)
 {
-	filelist_item_t *item;
-	int len = (int)strlen(lanConfig_joinname);
+	static menu_tabhint_t cache;
 
-	lanConfig_joinhint[0] = '\0';
-
-	if (len <= 0)
-		return;
-
-	for (item = serverlist; item; item = item->next)
-	{
-		if (!q_strncasecmp(item->name, lanConfig_joinname, len))
-		{
-			q_strlcpy(lanConfig_joinhint, item->name + len, sizeof(lanConfig_joinhint));
-			return;
-		}
-	}
+	// the same servers, order and length limit Tab uses
+	q_strlcpy(lanConfig_joinhint, M_Menu_TabHint(&cache, &lanConfig_join_field,
+		sizeof(lanConfig_joinname), M_Menu_AddServerTabCandidates), sizeof(lanConfig_joinhint));
 }
 
 static qboolean M_LanConfig_AcceptPortHint(void)
@@ -32694,7 +33163,7 @@ void M_Menu_LanConfig_f (void)
 	M_TextField_Init(&lanConfig_port_field, lanConfig_portname, 5, true);
 	M_TextField_Init(&lanConfig_room_field, lanConfig_roomname, sizeof(lanConfig_roomname) - 1, false);
 	M_TextField_Init(&lanConfig_join_field, lanConfig_joinname, 21, false);
-	lanConfig_join_tabpartial[0] = '\0';
+	lanConfig_join_tabstate.active = false;
 	M_LanConfig_NormalizeRoomField();
 	M_LanConfig_SyncRoomField();
 	M_LanConfig_UpdateHints();
@@ -32984,7 +33453,7 @@ void M_LanConfig_Key (int key)
 	if (active_field && M_TextField_Key(active_field, key))
 	{
 		if (active_field == &lanConfig_join_field)
-			lanConfig_join_tabpartial[0] = '\0';
+			lanConfig_join_tabstate.active = false;
 		goto finish;
 	}
 
@@ -33066,10 +33535,14 @@ void M_LanConfig_Key (int key)
 		}
 		if (JoiningGame && lanConfig_cursor == LANCONFIG_CURSOR_JOINGAME_JOIN)
 		{
-			if (M_Menu_TabCompleteFileList(&lanConfig_join_field, lanConfig_joinname,
-				sizeof(lanConfig_joinname), serverlist,
-				lanConfig_join_tabpartial, sizeof(lanConfig_join_tabpartial)))
+			menu_tabcands_t cands = {0};
+
+			M_Menu_AddServerTabCandidates(&cands);
+			if (M_Menu_TabCompleteCandidates(&lanConfig_join_field, lanConfig_joinname,
+				sizeof(lanConfig_joinname), &cands, &lanConfig_join_tabstate,
+				keydown[K_SHIFT], true, NULL))
 				S_LocalSound("misc/menu2.wav");
+			M_TabCands_Free(&cands);
 			goto finish;
 		}
 		break;
@@ -33090,7 +33563,7 @@ void M_LanConfig_Key (int key)
 		}
 		if (key == K_MOUSE1 && JoiningGame && lanConfig_cursor == LANCONFIG_CURSOR_JOINGAME_JOIN)
 		{
-			lanConfig_join_tabpartial[0] = '\0';
+			lanConfig_join_tabstate.active = false;
 			M_TextField_MouseClick(&lanConfig_join_field, m_mousex, 96);
 			goto finish;
 		}
@@ -33148,7 +33621,7 @@ finish:
 	M_LanConfig_SyncRoomField();
 
 	if (!(JoiningGame && lanConfig_cursor == LANCONFIG_CURSOR_JOINGAME_JOIN))
-		lanConfig_join_tabpartial[0] = '\0';
+		lanConfig_join_tabstate.active = false;
 
 	if (StartingGame && lanConfig_cursor >= NUM_LANCONFIG_CMDS)
 	{
@@ -33189,7 +33662,7 @@ void M_LanConfig_Char (int key)
 			}
 			else if (active_field == &lanConfig_join_field)
 			{
-				lanConfig_join_tabpartial[0] = '\0';
+				lanConfig_join_tabstate.active = false;
 				M_LanConfig_UpdateJoinHint();
 			}
 		}
@@ -33953,6 +34426,34 @@ void M_Shortcut_Bookmarks_Edit_f(void)
 }
 
 
+static void M_Bookmarks_Edit_GatherAddresses(menu_tabcands_t *cands);
+static void M_Bookmarks_Edit_GatherNames(menu_tabcands_t *cands);
+
+static void M_Bookmarks_Edit_DrawHints(void)
+{
+	static menu_tabhint_t name_hint, alias_hint;
+	static char alias_hint_address[sizeof(temp_name)];
+
+	if (bookmarks_edit_cursor == 0)
+	{
+		M_TextField_DrawHint(14, 54, (int)strlen(temp_name), 38,
+			M_Menu_TabHint(&name_hint, &bookmarks_edit_name_field,
+				bookmarks_edit_name_field.max_len + 1, M_Bookmarks_Edit_GatherAddresses));
+	}
+	else if (bookmarks_edit_cursor == 1)
+	{
+		// the names offered depend on the address above
+		if (strcmp(alias_hint_address, temp_name))
+		{
+			q_strlcpy(alias_hint_address, temp_name, sizeof(alias_hint_address));
+			alias_hint.valid = false;
+		}
+		M_TextField_DrawHint(14, 86, (int)strlen(temp_alias), 38,
+			M_Menu_TabHint(&alias_hint, &bookmarks_edit_alias_field,
+				bookmarks_edit_alias_field.max_len + 1, M_Bookmarks_Edit_GatherNames));
+	}
+}
+
 void M_Bookmarks_Edit_Draw(void)
 {
 	M_TextField_CheckMouseRelease();
@@ -33974,6 +34475,7 @@ void M_Bookmarks_Edit_Draw(void)
 	M_Print(15, 138, "Accept Changes");
 
 	M_DrawCharacter(0, bookmarks_edit_cursor_table[bookmarks_edit_cursor], 12 + ((int)(realtime * 4) & 1));
+	M_Bookmarks_Edit_DrawHints();
 
 	if (bookmarks_edit_cursor == 0)
 		M_TextField_DrawCursor(&bookmarks_edit_name_field, 13, bookmarks_edit_cursor_table[bookmarks_edit_cursor]);
@@ -33989,6 +34491,73 @@ void M_Bookmarks_Edit_Draw(void)
 		M_DrawTextBox(6, 160, box_width, 1);
 		M_PrintWhite(14, 168, bookmarks_edit_status);
 	}
+}
+
+/*
+=================
+M_Bookmarks_Edit_TabComplete
+
+The address row completes from every known server. The name row offers
+names already known for the address above it: what the server browser
+called it, the hostname learned when connecting, or an existing alias.
+=================
+*/
+static void M_Bookmarks_Edit_GatherAddresses(menu_tabcands_t *cands)
+{
+	if (cls.state == ca_connected && lastmphost[0])
+		M_TabCands_Add(cands, lastmphost, NULL);
+	M_Menu_AddServerTabCandidates(cands);
+}
+
+static void M_Bookmarks_Edit_GatherNames(menu_tabcands_t *cands)
+{
+	filelist_item_t *item;
+	char display[MAX_SERVER_ADDRESS_LEN];
+
+	if (!temp_name[0])
+		return;
+
+	M_ServerBrowser_AddTabCandidates(cands, temp_name);
+
+	BookmarksList_Init();
+	for (item = bookmarkslist; item; item = item->next)
+	{
+		char alias[BOOKMARK_DATA_LENGTH];
+		qboolean pinned;
+
+		if (!NET_HostnameCache_AddressesMatch(item->name, temp_name, net_hostport))
+			continue;
+		BookmarkData_Parse(item->data, alias, sizeof(alias), &pinned);
+		M_TabCands_Add(cands, alias, NULL);
+	}
+
+	if (NET_HostnameCache_FormatDisplay(temp_name, net_hostport, display, sizeof(display)))
+		M_TabCands_Add(cands, display, NULL);
+}
+
+static qboolean M_Bookmarks_Edit_TabComplete(menu_textfield_t *field)
+{
+	static menu_tabstate_t name_state, alias_state;
+	menu_tabcands_t cands = {0};
+	qboolean changed;
+
+	if (field == &bookmarks_edit_name_field)
+	{
+		M_Bookmarks_Edit_GatherAddresses(&cands);
+		changed = M_Menu_TabCompleteCandidates(field, temp_name, field->max_len + 1,
+			&cands, &name_state, keydown[K_SHIFT], true, NULL);
+	}
+	else
+	{
+		M_Bookmarks_Edit_GatherNames(&cands);
+		changed = M_Menu_TabCompleteCandidates(field, temp_alias, field->max_len + 1,
+			&cands, &alias_state, keydown[K_SHIFT], false, NULL);
+	}
+
+	M_TabCands_Free(&cands);
+	if (changed)
+		S_LocalSound("misc/menu2.wav");
+	return changed;
 }
 
 void M_Bookmarks_Edit_Key(int k)
@@ -34025,8 +34594,12 @@ void M_Bookmarks_Edit_Key(int k)
 			bookmarks_edit_cursor = NUM_BOOKMARKS_EDIT_CMDS - 1;
 		break;
 
-	case K_DOWNARROW:
 	case K_TAB:
+		if (active_field && M_Bookmarks_Edit_TabComplete(active_field))
+			return;
+		// nothing to complete: Tab still moves to the next row
+		// fallthrough
+	case K_DOWNARROW:
 		S_LocalSound("misc/menu1.wav");
 		M_Bookmarks_Edit_ClearTextSelections();
 		bookmarks_edit_cursor++;
@@ -34182,7 +34755,7 @@ void M_LanConfig_Mousemove(int cx, int cy)
 	if (lanConfig_cursor != old_cursor)
 	{
 		if (!(JoiningGame && lanConfig_cursor == LANCONFIG_CURSOR_JOINGAME_JOIN))
-			lanConfig_join_tabpartial[0] = '\0';
+			lanConfig_join_tabstate.active = false;
 		M_LanConfig_ClearTextSelections();
 	}
 }
@@ -34750,6 +35323,37 @@ static void M_GameOptions_AcceptLevelHint(void)
 	goptions_level_field.sel_start = -1;
 	M_TextField_ClampCursor(&goptions_level_field);
 	M_GameOptions_UpdateLevelHint();
+}
+
+/*
+============
+M_GameOptions_TabCompleteLevel
+
+Tab and Shift+Tab step through the maps whose name starts with, or whose
+name or title contains, what was typed.
+============
+*/
+static qboolean M_GameOptions_TabCompleteLevel(void)
+{
+	static menu_tabstate_t state;
+	menu_tabcands_t cands = {0};
+	filelist_item_t *level;
+	qboolean changed;
+
+	ContentList_EnsureInit(&extralevels);
+	if (!descriptionsParsed)
+		ExtraMaps_ParseDescriptions();
+
+	for (level = extralevels; level; level = level->next)
+		M_TabCands_Add(&cands, level->name, level->data);
+
+	changed = M_Menu_TabCompleteCandidates(&goptions_level_field, goptions_levelname,
+		sizeof(goptions_levelname), &cands, &state, keydown[K_SHIFT], false, NULL);
+	M_TabCands_Free(&cands);
+
+	if (changed)
+		M_GameOptions_UpdateLevelHint();
+	return changed;
 }
 
 /*
@@ -35377,9 +35981,8 @@ void M_GameOptions_Key (int key)
 		break;
 
 	case K_TAB:
-		if (gameoptions_cursor == GAMEOPTIONS_ENTER_LEVEL && goptions_levelhint[0])
+		if (gameoptions_cursor == GAMEOPTIONS_ENTER_LEVEL && M_GameOptions_TabCompleteLevel())
 		{
-			M_GameOptions_AcceptLevelHint();
 			m_skill_mapname[0] = '\0';
 			S_LocalSound("misc/menu2.wav");
 		}
@@ -35698,6 +36301,50 @@ static struct {
 	double copy_message_until;
 	unsigned int hostname_cache_generation;
 } serversmenu;
+
+/*
+=================
+M_ServerBrowser_AddTabCandidates
+
+Without a filter, adds each server the last browser search found as its
+address, matched by server name. With one, adds the plain names of the
+servers at that address instead, as suggestions for a bookmark name.
+=================
+*/
+static void M_ServerBrowser_AddTabCandidates(menu_tabcands_t *cands, const char *address_filter)
+{
+	int i;
+
+	for (i = 0; i < serversmenu.servercount; i++)
+	{
+		const servertitem_t *server = &serversmenu.items[i];
+
+		if (!server->ip || !server->ip[0])
+			continue;
+
+		if (!address_filter)
+		{
+			M_Menu_AddServerAddressCandidate(cands, server->ip, server->name);
+			continue;
+		}
+
+		if (server->name && server->name[0] &&
+			NET_HostnameCache_AddressesMatch(server->ip, address_filter, net_hostport))
+		{
+			char plain[MAXCMDLINE];
+			char *start = plain;
+			size_t len;
+
+			M_TabCands_Plain(server->name, plain, sizeof(plain));
+			while (*start && q_isspace((unsigned char)*start))
+				start++;
+			len = strlen(start);
+			while (len > 0 && q_isspace((unsigned char)start[len - 1]))
+				start[--len] = '\0';
+			M_TabCands_Add(cands, start, NULL);
+		}
+	}
+}
 
 enum {
 	SORT_PING,
@@ -46261,6 +46908,12 @@ static void M_Demos_UpdatePathHint(void)
 			continue;
 
 		q_strlcpy(demosmenu.path_hint, folder->name + len, sizeof(demosmenu.path_hint));
+		// hint one folder level at a time, the way Tab completes
+		{
+			char *slash = strchr(demosmenu.path_hint + 1, '/');
+			if (slash)
+				*slash = '\0';
+		}
 		return;
 	}
 }
@@ -47734,6 +48387,78 @@ static void M_Demos_DeleteSelected(void)
 	Con_Printf("demo ^m%s^m deleted\n", demo_name);
 }
 
+/*
+==================
+M_Demos_TabCompletePath
+
+Completes one folder level at a time, the way a shell does: only the folders
+directly inside what is typed before the last slash are offered, written as
+they are on disk. A folder that is the only match and has folders of its own
+gets a trailing slash, so the next Tab moves into it.
+==================
+*/
+static qboolean M_Demos_TabCompletePath(void)
+{
+	static menu_tabstate_t state;
+	menu_tabcands_t cands = {0};
+	filelist_item_t *folder;
+	char typed[MAX_QPATH];
+	char *p;
+	const char *slash;
+	size_t parent_len, len;
+	qboolean changed, unique;
+
+	q_strlcpy(typed, demosmenu.path_suffix, sizeof(typed));
+	len = (size_t)CLAMP(0, demosmenu.path_field.cursor, (int)strlen(typed));
+	typed[len] = '\0';
+	for (p = typed; *p; ++p)
+	{
+		if (*p == '\\')
+			*p = '/';
+	}
+	slash = strrchr(typed, '/');
+	parent_len = slash ? (size_t)(slash - typed) + 1 : 0;
+	cands.prefix_only = true;
+
+	for (folder = demosmenu.path_folders; folder; folder = folder->next)
+	{
+		const char *name = folder->name;
+
+		if (parent_len && (strlen(name) < parent_len ||
+			q_strncasecmp(name, typed, parent_len - 1) || name[parent_len - 1] != '/'))
+			continue;
+		if (strchr(name + parent_len, '/'))
+			continue; // deeper than the level being typed
+		M_TabCands_Add(&cands, name, NULL);
+	}
+
+	// keep the folder dropdown filtered by what was typed while cycling
+	changed = M_Menu_TabCompleteCandidates(&demosmenu.path_field, demosmenu.path_suffix,
+		sizeof(demosmenu.path_suffix), &cands, &state, keydown[K_SHIFT], true, &unique);
+	M_TabCands_Free(&cands);
+	q_strlcpy(demosmenu.path_tabpartial, state.partial, sizeof(demosmenu.path_tabpartial));
+
+	len = strlen(demosmenu.path_suffix);
+	if (unique && demosmenu.path_field.cursor == (int)len && len + 1 < sizeof(demosmenu.path_suffix))
+	{
+		for (folder = demosmenu.path_folders; folder; folder = folder->next)
+		{
+			if (strlen(folder->name) > len && folder->name[len] == '/' &&
+				!q_strncasecmp(folder->name, demosmenu.path_suffix, len))
+			{
+				demosmenu.path_suffix[len] = '/';
+				demosmenu.path_suffix[len + 1] = '\0';
+				demosmenu.path_field.cursor = (int)len + 1;
+				demosmenu.path_tabpartial[0] = '\0';
+				changed = true;
+				break;
+			}
+		}
+	}
+
+	return changed;
+}
+
 void M_Demos_Key(int key)
 {
 	if (key == K_MOUSE1 && !demosmenu.scrollbar_grab)
@@ -47781,9 +48506,7 @@ void M_Demos_Key(int key)
 		switch (key)
 		{
 		case K_TAB:
-			if (M_Menu_TabCompleteFileList(&demosmenu.path_field, demosmenu.path_suffix,
-				sizeof(demosmenu.path_suffix), demosmenu.path_folders,
-				demosmenu.path_tabpartial, sizeof(demosmenu.path_tabpartial)))
+			if (M_Demos_TabCompletePath())
 			{
 				M_Demos_CleanPathSuffix();
 				M_Demos_RebuildForCurrentPath();
@@ -51143,8 +51866,8 @@ enum startup_e
 COMPILE_TIME_ASSERT(menusearch_startup_count, Q_COUNTOF(menusearch_startup_labels) == STARTUP_ITEMS);
 
 #define STARTUP_CUSTOM_COMMAND_MAX 127
-#define STARTUP_CUSTOM_BOX_X 128
-#define STARTUP_CUSTOM_BOX_WIDTH 22
+#define STARTUP_CUSTOM_BOX_X 175	// text lands on the value column at 183
+#define STARTUP_CUSTOM_BOX_WIDTH 16
 #define STARTUP_CUSTOM_TEXT_X (STARTUP_CUSTOM_BOX_X + 8)
 
 static struct
@@ -51160,6 +51883,8 @@ static struct
 	menu_textfield_t custom_field;
 	qboolean custom_editing;
 	qboolean custom_mode;
+	char custom_tabpartial[MAXCMDLINE];	// console completion cycle
+	char custom_tablast[STARTUP_CUSTOM_COMMAND_MAX + 1];	// field text it left
 } startupmenu;
 
 int numberOfStartupItems = STARTUP_ITEMS;
@@ -51757,7 +52482,25 @@ static void M_Startup_DrawCustomField(int y)
 
 	if (startupmenu.custom_editing)
 	{
+		// the console's own auto-hint, rebuilt only when the text changes
+		static char hint_text[STARTUP_CUSTOM_COMMAND_MAX + 1];
+		static char hint[MAXCMDLINE];
+		static qboolean hint_valid;
 		menu_textfield_t visible_field = *field;
+		int len = (int)strlen(field->text);
+
+		if (field->cursor == len)
+		{
+			if (!hint_valid || strcmp(hint_text, field->text))
+			{
+				q_strlcpy(hint_text, field->text, sizeof(hint_text));
+				Con_TabHintBuffer(field->text, hint, sizeof(hint));
+				hint_valid = true;
+			}
+			if (len + (int)strlen(hint) <= field->max_len)
+				M_TextField_DrawHint(STARTUP_CUSTOM_TEXT_X, y, len - view_start,
+					STARTUP_CUSTOM_BOX_WIDTH, hint);
+		}
 
 		visible_field.cursor = CLAMP(0, field->cursor - view_start,
 			STARTUP_CUSTOM_BOX_WIDTH);
@@ -51848,7 +52591,9 @@ void M_Startup_Draw(void)
 			M_Print(183, y, value);
 	}
 
-	M_DrawCharacter(172, M_Startup_ItemY(startup_cursor), 12 + ((int)(realtime * 4) & 1));
+	// clear of the custom command box's left border
+	M_DrawCharacter(startup_cursor == STARTUP_CUSTOM_COMMAND ? 166 : 172,
+		M_Startup_ItemY(startup_cursor), 12 + ((int)(realtime * 4) & 1));
 
 	if (startupmenu.search.len > 0)
 	{
@@ -51880,6 +52625,39 @@ void M_Startup_Draw(void)
 	}
 }
 
+/*
+==================
+M_Startup_TabCompleteCustom
+
+The custom command is a console command line, so it completes exactly like
+the console: commands, cvars, aliases and each command's own arguments (maps,
+configs, demos and so on), cycling with Tab and Shift+Tab.
+==================
+*/
+static qboolean M_Startup_TabCompleteCustom(void)
+{
+	menu_textfield_t *field = &startupmenu.custom_field;
+	int cursor = field->cursor;
+	qboolean changed;
+
+	if (strcmp(startupmenu.custom_tablast, startupmenu.custom_command))
+		startupmenu.custom_tabpartial[0] = '\0';
+
+	// The first Tab may only confirm the start the matches share, which leaves
+	// the text alone; the cycle state must survive that so the next Tab steps.
+	changed = Con_TabCompleteBuffer(startupmenu.custom_command, sizeof(startupmenu.custom_command),
+		&cursor, startupmenu.custom_tabpartial, sizeof(startupmenu.custom_tabpartial),
+		keydown[K_SHIFT], true);
+	q_strlcpy(startupmenu.custom_tablast, startupmenu.custom_command, sizeof(startupmenu.custom_tablast));
+	if (!changed)
+		return false;
+
+	field->cursor = cursor;
+	field->sel_start = -1;
+	M_TextField_ClampCursor(field);
+	return true;
+}
+
 void M_Startup_Key(int k)
 {
 	if (startupmenu.custom_editing)
@@ -51889,6 +52667,11 @@ void M_Startup_Key(int k)
 
 		switch (k)
 		{
+		case K_TAB:
+			if (M_Startup_TabCompleteCustom())
+				S_LocalSound("misc/menu2.wav");
+			return;
+
 		case K_ESCAPE:
 		case K_BBUTTON:
 		case K_MOUSE4:

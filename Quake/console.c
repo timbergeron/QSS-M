@@ -3506,7 +3506,106 @@ void Con_DedicatedResetTabState(void)
 	dedicated_tab_partial[0] = '\0';
 }
 
-void Con_DedicatedTabComplete(char* text, size_t buf_size, int* textlen, int* cursor_pos)
+static qboolean con_tabcomplete_quiet; // set while completing a buffer outside the console
+
+/*
+============
+Con_TabCompleteBuffer
+
+Runs the console's own Tab completion over any command buffer, leaving the
+console input line alone. partial_state carries the cycle between calls and
+must be cleared whenever the text changes for another reason. Returns true
+when the text or cursor changed.
+============
+*/
+qboolean Con_TabCompleteBuffer(char *text, size_t buf_size, int *cursor_pos,
+	char *partial_state, size_t partial_size, qboolean reverse, qboolean quiet)
+{
+	extern char key_lines[CMDLINES][MAXCMDLINE];
+	extern size_t key_linepos;
+	extern int edit_line;
+	extern char key_tabhint[MAXCMDLINE];
+	char saved_line[MAXCMDLINE];
+	char saved_tabpartial[MAXCMDLINE];
+	char saved_tabhint[MAXCMDLINE];
+	char before[MAXCMDLINE];
+	qboolean saved_tabhint_midname = key_tabhint_midname;
+	qboolean saved_quiet = con_tabcomplete_quiet;
+	size_t saved_pos = key_linepos;
+	qboolean saved_shift = keydown[K_SHIFT];
+	size_t desired_pos = 1;
+	size_t new_len;
+	int old_cursor = cursor_pos ? *cursor_pos : -1;
+	qboolean changed;
+
+	if (!buf_size)
+		return false;
+
+	q_strlcpy(before, text, sizeof(before));
+	memcpy(saved_line, key_lines[edit_line], sizeof(saved_line));
+	memcpy(saved_tabpartial, key_tabpartial, sizeof(saved_tabpartial));
+	memcpy(saved_tabhint, key_tabhint, sizeof(saved_tabhint));
+
+	key_lines[edit_line][0] = ' ';
+	key_lines[edit_line][1] = '\0';
+	q_strlcpy(key_lines[edit_line] + 1, text, MAXCMDLINE - 1);
+
+	if (cursor_pos)
+	{
+		desired_pos = (size_t)(*cursor_pos + 1);
+		if (desired_pos >= MAXCMDLINE)
+			desired_pos = MAXCMDLINE - 1;
+		if (desired_pos < 1)
+			desired_pos = 1;
+	}
+	else
+		desired_pos = strlen(key_lines[edit_line]);
+	key_linepos = desired_pos;
+
+	q_strlcpy(key_tabpartial, partial_state ? partial_state : "", sizeof(key_tabpartial));
+	key_tabhint[0] = '\0';
+	keydown[K_SHIFT] = reverse;
+	con_tabcomplete_quiet = quiet;
+
+	Con_TabComplete(TABCOMPLETE_USER);
+
+	q_strlcpy(text, key_lines[edit_line] + 1, buf_size);
+	new_len = strlen(text);
+
+	if (cursor_pos)
+	{
+		int new_cursor = 0;
+		if (key_linepos > 0)
+			new_cursor = (int)key_linepos - 1;
+		if ((size_t)new_cursor > new_len)
+			new_cursor = (int)new_len;
+		*cursor_pos = new_cursor;
+	}
+
+	if (partial_state && partial_size)
+		q_strlcpy(partial_state, key_tabpartial, partial_size);
+
+	memcpy(key_lines[edit_line], saved_line, sizeof(saved_line));
+	key_linepos = saved_pos;
+	memcpy(key_tabpartial, saved_tabpartial, sizeof(saved_tabpartial));
+	memcpy(key_tabhint, saved_tabhint, sizeof(saved_tabhint));
+	key_tabhint_midname = saved_tabhint_midname;
+	keydown[K_SHIFT] = saved_shift;
+	con_tabcomplete_quiet = saved_quiet;
+
+	changed = strcmp(before, text) != 0 || (cursor_pos && *cursor_pos != old_cursor);
+	return changed;
+}
+
+/*
+============
+Con_TabHintBuffer
+
+The console's grey auto-hint for any command buffer, with the cursor at its
+end: the text Tab would add, or empty. Honours con_autohint like the console.
+============
+*/
+void Con_TabHintBuffer(const char *text, char *hint, size_t hint_size)
 {
 	extern char key_lines[CMDLINES][MAXCMDLINE];
 	extern size_t key_linepos;
@@ -3517,35 +3616,36 @@ void Con_DedicatedTabComplete(char* text, size_t buf_size, int* textlen, int* cu
 	char saved_tabhint[MAXCMDLINE];
 	qboolean saved_tabhint_midname = key_tabhint_midname;
 	size_t saved_pos = key_linepos;
-	qboolean saved_shift = keydown[K_SHIFT];
+
+	if (!hint_size)
+		return;
+	hint[0] = '\0';
+	if (!text || !text[0])
+		return;
 
 	memcpy(saved_line, key_lines[edit_line], sizeof(saved_line));
 	memcpy(saved_tabpartial, key_tabpartial, sizeof(saved_tabpartial));
 	memcpy(saved_tabhint, key_tabhint, sizeof(saved_tabhint));
 
-	key_lines[edit_line][0] = ' ';
-	key_lines[edit_line][1] = '\0';
+	key_lines[edit_line][0] = ']';
 	q_strlcpy(key_lines[edit_line] + 1, text, MAXCMDLINE - 1);
+	key_linepos = strlen(key_lines[edit_line]);
 
-	size_t desired_pos = 1;
-	if (cursor_pos)
-	{
-		desired_pos = (size_t)(*cursor_pos + 1);
-		if (desired_pos >= MAXCMDLINE)
-			desired_pos = MAXCMDLINE - 1;
-		if (desired_pos < 1)
-			desired_pos = 1;
-	}
-	key_linepos = desired_pos;
+	Con_TabComplete(TABCOMPLETE_AUTOHINT);
+	q_strlcpy(hint, key_tabhint, hint_size);
 
-	memcpy(key_tabpartial, dedicated_tab_partial, sizeof(key_tabpartial));
-	key_tabhint[0] = '\0';
-	keydown[K_SHIFT] = false;
+	memcpy(key_lines[edit_line], saved_line, sizeof(saved_line));
+	key_linepos = saved_pos;
+	memcpy(key_tabpartial, saved_tabpartial, sizeof(saved_tabpartial));
+	memcpy(key_tabhint, saved_tabhint, sizeof(saved_tabhint));
+	key_tabhint_midname = saved_tabhint_midname;
+}
 
-	Con_TabComplete(TABCOMPLETE_USER);
+void Con_DedicatedTabComplete(char* text, size_t buf_size, int* textlen, int* cursor_pos)
+{
+	Con_TabCompleteBuffer(text, buf_size, cursor_pos, dedicated_tab_partial,
+		sizeof(dedicated_tab_partial), false, false);
 
-	q_strlcpy(text, key_lines[edit_line] + 1, buf_size);
-	
 	// Sanitize output to prevent display artifacts (brackets/control chars)
 	for (char* p = text; *p; p++)
 	{
@@ -3553,34 +3653,15 @@ void Con_DedicatedTabComplete(char* text, size_t buf_size, int* textlen, int* cu
 			*p = ' ';
 	}
 
-	size_t new_len = strlen(text);
 	if (textlen)
 	{
+		size_t new_len = strlen(text);
 		if (new_len > (size_t)INT_MAX)
 			new_len = INT_MAX;
 		*textlen = (int)new_len;
 	}
-
-	if (cursor_pos)
-	{
-		int new_cursor = 0;
-		if (key_linepos > 0)
-			new_cursor = (int)key_linepos - 1;
-		if (new_cursor < 0)
-			new_cursor = 0;
-		if ((size_t)new_cursor > new_len)
-			new_cursor = (int)new_len;
-		*cursor_pos = new_cursor;
-	}
-
-	memcpy(dedicated_tab_partial, key_tabpartial, sizeof(dedicated_tab_partial));
-
-	memcpy(key_lines[edit_line], saved_line, sizeof(saved_line));
-	key_linepos = saved_pos;
-	memcpy(key_tabpartial, saved_tabpartial, sizeof(saved_tabpartial));
-	memcpy(key_tabhint, saved_tabhint, sizeof(saved_tabhint));
-	key_tabhint_midname = saved_tabhint_midname;
-	keydown[K_SHIFT] = saved_shift;
+	if (cursor_pos && *cursor_pos > (int)strlen(text))
+		*cursor_pos = (int)strlen(text);
 }
 
 //defs from elsewhere
@@ -7622,7 +7703,7 @@ void Con_TabComplete (tabcomplete_t mode)
 		}
 
 		// print list if length > 1 and action is user-initiated
-		if (tablist->next != tablist && mode == TABCOMPLETE_USER)
+		if (tablist->next != tablist && mode == TABCOMPLETE_USER && !con_tabcomplete_quiet)
 			Con_PrintTabList (); // woods #consolecols
 
 		if (bash_singlematch)
