@@ -2723,6 +2723,14 @@ void Key_SetBinding (int keynum, const char *binding, int bindmap)
 		keybindings[bindmap][keynum] = Z_Strdup(binding);
 }
 
+/* The player's own binding: what config.cfg saves, not a server's temporary one. */
+const char *Key_GetUserBinding (int keynum, int bindmap)
+{
+	if (keynum < 0 || keynum >= MAX_KEYS || bindmap < 0 || bindmap >= MAX_BINDMAPS)
+		return NULL;
+	return keybinding_untrusted[bindmap][keynum] ? keybinding_saved[bindmap][keynum] : keybindings[bindmap][keynum];
+}
+
 /*
 ===================
 Key_Unbind_f

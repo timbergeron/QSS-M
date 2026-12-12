@@ -4410,6 +4410,7 @@ void _Host_Frame (double time)
 		Host_UpdateDockBadge(); // woods -- show download progress in the platform shell UI
 		Mapshot_Frame();		// completes lookups before presence reads the result
 		Discord_Frame();		// dispatch alerts and update presence after mapshot results
+		M_SettingsUndo_Frame();	// after this frame's key events, so the snapshot predates any menu change
 	}
 
 	if (host_speeds.value)

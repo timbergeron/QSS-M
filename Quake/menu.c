@@ -10321,6 +10321,173 @@ void M_NameMaker_Mousemove(int cx, int cy) // woods #mousemenu
 
 /*
 ==================
+Settings Undo
+
+A menu session runs from opening the menu to closing it. Its start snapshots
+every archived cvar and key binding, and Settings Undo puts back whatever
+changed since.
+==================
+*/
+
+typedef struct
+{
+	cvar_t			*var;
+	char			*value;
+	unsigned int	saveflags;	/* CVAR_ARCHIVE|CVAR_SETA, which presets can add */
+} settingsundo_cvar_t;
+
+static struct
+{
+	qboolean			active;
+	settingsundo_cvar_t	*cvars;		/* VEC */
+	char				*binds[MAX_BINDMAPS][MAX_KEYS];
+	int					count;
+	int					count_frame;
+} settingsundo;
+
+/* the player's own value, not one a map is holding */
+static const char *M_SettingsUndo_CvarValue(cvar_t *var)
+{
+	const char *value;
+	unsigned int flags;
+
+	if (Cvar_MapLock_GetSavedState(var, &value, &flags) && value)
+		return value;
+	return var->string ? var->string : "";
+}
+
+static qboolean M_Presets_ListsCvar(const char *name);
+static void M_Presets_SaveSession(void);
+static void M_Presets_RestoreSession(void);
+
+static qboolean M_SettingsUndo_SameBind(const char *a, const char *b)
+{
+	return !strcmp(a ? a : "", b ? b : "");
+}
+
+static void M_SettingsUndo_End(void)
+{
+	size_t i;
+	int m, k;
+
+	for (i = 0; i < VEC_SIZE(settingsundo.cvars); i++)
+		Z_Free(settingsundo.cvars[i].value);
+	VEC_FREE(settingsundo.cvars);
+	for (m = 0; m < MAX_BINDMAPS; m++)
+		for (k = 0; k < MAX_KEYS; k++)
+			if (settingsundo.binds[m][k])
+			{
+				Z_Free(settingsundo.binds[m][k]);
+				settingsundo.binds[m][k] = NULL;
+			}
+	settingsundo.active = false;
+}
+
+static void M_SettingsUndo_Begin(void)
+{
+	cvar_t *var;
+	int m, k;
+
+	M_SettingsUndo_End();
+	for (var = Cvar_FindVarAfter("", CVAR_NONE); var; var = var->next)
+	{
+		settingsundo_cvar_t entry;
+
+		/* presets save gl_max_size, which isn't normally archived */
+		if (var->flags & CVAR_ROM)
+			continue;
+		if (!(var->flags & CVAR_ARCHIVE) && !M_Presets_ListsCvar(var->name))
+			continue;
+		entry.var = var;
+		entry.value = Z_Strdup(M_SettingsUndo_CvarValue(var));
+		entry.saveflags = var->flags & (CVAR_ARCHIVE | CVAR_SETA);
+		VEC_PUSH(settingsundo.cvars, entry);
+	}
+	for (m = 0; m < MAX_BINDMAPS; m++)
+		for (k = 0; k < MAX_KEYS; k++)
+		{
+			const char *bind = Key_GetUserBinding(k, m);
+			if (bind && *bind)
+				settingsundo.binds[m][k] = Z_Strdup(bind);
+		}
+	M_Presets_SaveSession();
+	settingsundo.active = true;
+	settingsundo.count_frame = -1;
+}
+
+void M_SettingsUndo_Frame(void)
+{
+	qboolean open = key_dest == key_menu && m_state != m_none && !cls.menu_qcvm.extfuncs.m_draw;
+
+	if (open && !settingsundo.active)
+		M_SettingsUndo_Begin();
+	else if (!open && settingsundo.active)
+		M_SettingsUndo_End();
+}
+
+/* how many cvars and bindings differ from the session's start */
+static int M_SettingsUndo_Count(void)
+{
+	size_t i;
+	int m, k, count = 0;
+
+	if (!settingsundo.active)
+		return 0;
+	if (settingsundo.count_frame == host_framecount)
+		return settingsundo.count;
+
+	for (i = 0; i < VEC_SIZE(settingsundo.cvars); i++)
+	{
+		const settingsundo_cvar_t *entry = &settingsundo.cvars[i];
+
+		if (!(entry->var->flags & CVAR_LOCKED) &&
+			strcmp(M_SettingsUndo_CvarValue(entry->var), entry->value))
+			count++;
+	}
+	for (m = 0; m < MAX_BINDMAPS; m++)
+		for (k = 0; k < MAX_KEYS; k++)
+			if (!M_SettingsUndo_SameBind(settingsundo.binds[m][k], Key_GetUserBinding(k, m)))
+				count++;
+
+	settingsundo.count = count;
+	settingsundo.count_frame = host_framecount;
+	return count;
+}
+
+static void M_SettingsUndo_Restore(void)
+{
+	size_t i;
+	int m, k;
+	qboolean video = false;
+
+	for (i = 0; i < VEC_SIZE(settingsundo.cvars); i++)
+	{
+		const settingsundo_cvar_t *entry = &settingsundo.cvars[i];
+
+		if ((entry->var->flags & CVAR_LOCKED) ||
+			!strcmp(M_SettingsUndo_CvarValue(entry->var), entry->value))
+			continue;
+		if (!q_strncasecmp(entry->var->name, "vid_", 4))
+			video = true;
+		Cvar_SetQuick(entry->var, entry->value);
+		entry->var->flags = (entry->var->flags & ~(CVAR_ARCHIVE | CVAR_SETA)) | entry->saveflags;
+	}
+	/* a local bind replaces a server's temporary one, so only touch keys the player changed */
+	for (m = 0; m < MAX_BINDMAPS; m++)
+		for (k = 0; k < MAX_KEYS; k++)
+			if (!M_SettingsUndo_SameBind(settingsundo.binds[m][k], Key_GetUserBinding(k, m)))
+				Key_SetBinding(k, settingsundo.binds[m][k], m);
+	/* otherwise Undo Preset could bring back a change undone here */
+	M_Presets_RestoreSession();
+
+	/* a no-op unless a restored vid_ cvar left a mode change pending */
+	if (video)
+		Cbuf_AddText("vid_restart fast\n");
+	settingsundo.count_frame = -1;
+}
+
+/*
+==================
 Options Menu
 ==================
 */
@@ -10347,6 +10514,7 @@ enum
 	OPT_SPACE,       // Spacer
 	OPT_MENUSCALE,
 	OPT_CONSOLE,
+	OPT_SETTINGSUNDO,
 	OPT_RESETCONFIG,
 	OPTIONS_ITEMS
 };
@@ -10424,6 +10592,14 @@ static qboolean M_Options_ItemVisible(int item)
 	return true;
 }
 
+/* Settings Undo stays in place but greyed out until something changes */
+static qboolean M_Options_ItemSelectable(int item)
+{
+	if (item == OPT_SETTINGSUNDO && !M_SettingsUndo_Count())
+		return false;
+	return M_Options_ItemVisible(item);
+}
+
 static void M_Options_SelectModsFallback(void)
 {
 	options_cursor = OPT_EXTRAS;
@@ -10443,13 +10619,13 @@ static void M_Options_UpdateSearch(void)
 		text = M_Options_GetItemText(i);
 		if (!optionsmenu.list.search.len || (text && q_strcasestr(text, optionsmenu.list.search.text)))
 		{
-			if (first_match < 0)
+			if (first_match < 0 && M_Options_ItemSelectable(i))
 				first_match = i;
 			optionsmenu.list.numitems++;
 		}
 	}
 	if (optionsmenu.list.search.len &&
-		(!M_Options_ItemVisible(options_cursor) ||
+		(!M_Options_ItemSelectable(options_cursor) ||
 		 !q_strcasestr(M_Options_GetItemText(options_cursor), optionsmenu.list.search.text)))
 		options_cursor = first_match >= 0 ? first_match : options_cursor;
 }
@@ -10459,7 +10635,7 @@ static void M_Options_MoveCursor(int dir)
 	do
 	{
 		options_cursor = (options_cursor + dir + OPTIONS_ITEMS) % OPTIONS_ITEMS;
-	} while (!M_Options_ItemVisible(options_cursor));
+	} while (!M_Options_ItemSelectable(options_cursor));
 }
 
 static int M_Options_ItemAtY(int cy)
@@ -10470,7 +10646,7 @@ static int M_Options_ItemAtY(int cy)
 	{
 		int y;
 
-		if (!M_Options_ItemVisible(i))
+		if (!M_Options_ItemSelectable(i))
 			continue;
 		y = M_Options_RowY(i);
 		if (cy >= y && cy < y + 8)
@@ -10797,9 +10973,25 @@ void M_Options_Draw (void)
 		case OPT_CONSOLE:
 			text = "          Goto Console";
 			break;
+		case OPT_SETTINGSUNDO:
+			text = "          Undo Changes";
+			break;
 		case OPT_RESETCONFIG:
 			text = "          Reset Config   ...";
 			break;
+		}
+
+		if (i == OPT_SETTINGSUNDO)
+		{
+			int changed = M_SettingsUndo_Count();
+
+			if (!changed)
+			{
+				M_PrintRGBA(16, y, text, CL_PLColours_Parse("0xffffff"), 0.375f, true);
+				text = NULL;
+			}
+			else if (!show_text_hint)
+				M_Print(OPTIONS_VALUE_X, y, va("%d change%s", changed, changed == 1 ? "" : "s"));
 		}
 
 		if (text) // If search is active and text matches search term
@@ -10838,15 +11030,22 @@ void M_Options_Draw (void)
 
 	if (optionsmenu.list.search.len > 0) // Draw search box if search is active
 	{
-		M_DrawTextBox(16, 170, 32, 1);
-		M_PrintHighlight(24, 178, optionsmenu.list.search.text,
+		/* below the last row when the window has room, so it hides no match */
+		menucanvas_t mc;
+		int box_y = M_Options_RowY(OPTIONS_ITEMS - 1) + 8;
+		int cursor_x = 24 + 8 * optionsmenu.list.search.len; // Start position + character width * text length
+
+		Draw_GetMenuCanvas(&mc);
+		if (box_y + 24 > (int)mc.bottom)
+			box_y = 170;
+		M_DrawTextBox(16, box_y, 32, 1);
+		M_PrintHighlight(24, box_y + 8, optionsmenu.list.search.text,
 			optionsmenu.list.search.text,
 			optionsmenu.list.search.len);
-		int cursor_x = 24 + 8 * optionsmenu.list.search.len; // Start position + character width * text length
 		if (optionsmenu.list.numitems == 0)
-			M_DrawCharacter(cursor_x, 178, 11 ^ 128);
+			M_DrawCharacter(cursor_x, box_y + 8, 11 ^ 128);
 		else
-			M_DrawCharacter(cursor_x, 178, 10 + ((int)(realtime * 4) & 1));
+			M_DrawCharacter(cursor_x, box_y + 8, 10 + ((int)(realtime * 4) & 1));
 	}
 }
 
@@ -10888,6 +11087,8 @@ static const char* M_Options_GetItemText(int index)
 		return "            Menu Scale";
 	case OPT_CONSOLE:
 		return "          Goto Console";
+	case OPT_SETTINGSUNDO:
+		return "          Undo Changes";
 	case OPT_RESETCONFIG:
 		return "         Reset Config   ...";
 
@@ -11026,6 +11227,12 @@ void M_Options_Key (int k)
 			m_state = m_none;
 			Con_ToggleConsole_f ();
 			break;
+		case OPT_SETTINGSUNDO:
+			if (M_SettingsUndo_Count())
+				M_SettingsUndo_Restore();
+			else
+				m_entersound = false;
+			break;
 		case OPT_RESETCONFIG:
 			M_Menu_ResetConfig_f();
 			break;
@@ -11068,6 +11275,12 @@ void M_Options_Key (int k)
 		break;
 
 	case K_MOUSE1: // woods #mousemenu
+		/* a greyed-out row under the pointer must not fire the selected one */
+		{
+			int y = M_Options_RowY(OPT_SETTINGSUNDO);
+			if (m_mousey >= y && m_mousey < y + 8 && !M_Options_ItemSelectable(OPT_SETTINGSUNDO))
+				return;
+		}
 		if (options_cursor == OPT_MENUSCALE && m_mousex >= 220 && m_mousex <= 220 + SLIDER_RANGE * 8)
 		{
 			if (!M_SliderClick(m_mousex, m_mousey))
@@ -11275,6 +11488,16 @@ static const struct
 	{"snd_waterfx",					{"1", "0.4", "0", "0", "0", "1"}},
 };
 
+static qboolean M_Presets_ListsCvar(const char *name)
+{
+	size_t i;
+
+	for (i = 0; i < Q_COUNTOF(presets_cvars); i++)
+		if (!strcmp(presets_cvars[i].name, name))
+			return true;
+	return false;
+}
+
 static int presets_cursor;
 static int presets_applied = -1;	/* chosen since startup or the last undo */
 static char *presets_undo[Q_COUNTOF(presets_cvars)];	/* the player's own settings */
@@ -11361,6 +11584,39 @@ static void M_Presets_SaveUndo(void)
 		presets_undo[i] = Z_Strdup(value);
 	}
 	presets_undo_valid = true;
+}
+
+/* Undo Preset's state when the menu opened, put back by Undo Changes */
+static char *presets_session_undo[Q_COUNTOF(presets_cvars)];
+static qboolean presets_session_valid;
+static int presets_session_applied = -1;
+
+static void M_Presets_SaveSession(void)
+{
+	size_t i;
+
+	for (i = 0; i < Q_COUNTOF(presets_cvars); i++)
+	{
+		if (presets_session_undo[i])
+			Z_Free(presets_session_undo[i]);
+		presets_session_undo[i] = presets_undo[i] ? Z_Strdup(presets_undo[i]) : NULL;
+	}
+	presets_session_valid = presets_undo_valid;
+	presets_session_applied = presets_applied;
+}
+
+static void M_Presets_RestoreSession(void)
+{
+	size_t i;
+
+	for (i = 0; i < Q_COUNTOF(presets_cvars); i++)
+	{
+		if (presets_undo[i])
+			Z_Free(presets_undo[i]);
+		presets_undo[i] = presets_session_undo[i] ? Z_Strdup(presets_session_undo[i]) : NULL;
+	}
+	presets_undo_valid = presets_session_valid;
+	presets_applied = presets_session_applied;
 }
 
 static qboolean M_Presets_ItemEnabled(int index)
@@ -25174,7 +25430,7 @@ typedef struct
 static const char * const menusearch_options_labels[] = {
 	"Key/Button Setup", "Mouse", "Controller", "Weapon Wheel",
 	"Display", "Graphics", "Sound", "Game", "HUD", "Console", "Startup",
-	"Demos", "Presets", "Misc", "Search", "", "Menu Scale", "Goto Console", "Reset Config"
+	"Demos", "Presets", "Misc", "Search", "", "Menu Scale", "Goto Console", "Undo Changes", "Reset Config"
 };
 static const char * const menusearch_video_labels[] = {
 	"Display Mode", "Video Mode", "Color Depth", "Refresh Rate",
@@ -25426,6 +25682,8 @@ static qboolean MenuSearch_OptionsAvailable(int index)
 		return false;
 	if ((index == OPT_VIDEO || index == OPT_GRAPHICS) && !vid_menudrawfn)
 		return false;
+	if (index == OPT_SETTINGSUNDO && !M_SettingsUndo_Count())
+		return false;
 	return true;
 }
 
@@ -25506,6 +25764,7 @@ static const char *MenuSearch_OptionsKeywords(int index)
 	case OPT_EXTRAS: return "misc miscellaneous advanced extras tools utilities saving downloads";
 	case OPT_MENUSCALE: return "interface ui size scaling zoom dpi";
 	case OPT_CONSOLE: return "terminal developer command toggle";
+	case OPT_SETTINGSUNDO: return "undo revert restore changes session settings bindings";
 	case OPT_RESETCONFIG: return "restore defaults factory reset settings configuration";
 	default: return NULL;
 	}
@@ -51114,6 +51373,8 @@ void M_Keydown (int key, qboolean repeat)
 	if (cls.menu_qcvm.extfuncs.m_draw)	//don't get confused.
 		return;
 
+	M_SettingsUndo_Frame();	/* the key that opened the menu may share this frame */
+
 	if (!bind_grab)
 	{
 		switch (key)
@@ -51449,6 +51710,8 @@ void M_Mousemove(int x, int y) // woods #mousemenu
 	if (bind_grab)
 		return;
 
+	M_SettingsUndo_Frame();
+
 	if (!Draw_WindowToCanvasExact(CANVAS_MENU, x, y, &m_mousex_exact, &m_mousey_exact))
 		return;
 	x = (int)floorf(m_mousex_exact + 0.5f);
@@ -51702,6 +51965,7 @@ void M_Charinput (int key)
 {
 	if (cls.menu_qcvm.extfuncs.m_draw)	//don't get confused.
 		return;
+	M_SettingsUndo_Frame();
 	if (MenuSearch_IsActive())
 	{
 		M_MenuSearch_Char(key);
@@ -54250,6 +54514,8 @@ static const char *M_Tooltip_Override(const menusearch_provider_t *p, int index)
 	case MENUSEARCH_PROVIDER_OPTIONS:
 		if (index == OPT_PRESETS)
 			return "Changes the look and feel of the game in one step";
+		if (index == OPT_SETTINGSUNDO)
+			return "Restore settings changed during the current menu session";
 		break;
 	case MENUSEARCH_PROVIDER_GAME:
 		if (index == GAME_TEXTURELESS)

@@ -276,6 +276,7 @@ void Key_UpdateQCInputFocus(qboolean mouse, qboolean keyboard);
 void Key_SendQCSensorEvent(int type, float x, float y, float z);
 
 void Key_SetBinding (int keynum, const char *binding, int bindmap);
+const char *Key_GetUserBinding (int keynum, int bindmap);
 keydevice_t Key_GetDeviceForKeynum (int keynum);
 keydevicemask_t Key_GetDeviceMaskForKeynum (int keynum);
 int Key_GetKeysForCommand (const char *command, int *keys, int maxkeys, keydevicemask_t devmask);
