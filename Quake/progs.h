@@ -304,6 +304,7 @@ struct pr_extfuncs_s
 	QCEXTFUNC(CSQC_Ent_Update,			"void(float isnew)")												/*full: lots of reads needed to interpret the bytestream*/	\
 	QCEXTFUNC(CSQC_Ent_Remove,			"void()")															/*full: basically just remove(self)*/\
 	QCEXTFUNC(CSQC_Event_Sound,			"float(float entnum, float channel, string soundname, float vol, float attenuation, vector pos, float pitchmod, float flags)") /*full: return true to suppress engine playback*/\
+	QCEXTFUNC(CSQC_ServerSound, "float(float channel, string soundname, vector pos, float vol, float attenuation, float flags, float timeofs)") \
 	QCEXTFUNC(CSQC_Parse_TempEntity,	"float()")															/*full: evil... This is the bane of all protocol compatibility. Die.*/	\
 	QCEXTFUNC(CSQC_Parse_SetAngles,		"float(vector angles, float isdelta)")								/*full: return true to stop the engine changing the view angles*/	\
 	QCEXTFUNC(CSQC_PlayerInfoChanged,	"void(float playernum)")											\

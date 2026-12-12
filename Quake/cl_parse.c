@@ -1245,6 +1245,7 @@ static void CL_ParseStartSoundPacket(void)
 	int	volume;
 	int	field_mask;
 	float	attenuation;
+	float	timeofs = 0;
 	float	pitch = 100;	//percent, for CSQC_Event_Sound (mixer still ignores it)
 	int	i;
 
@@ -1279,7 +1280,7 @@ static void CL_ParseStartSoundPacket(void)
 				pitch = pct;
 		}
 		if (field_mask & SND_FTE_TIMEOFS)
-			MSG_ReadShort(); //in ms
+			timeofs = MSG_ReadShort() / 1000.0f;
 		if (field_mask & SND_FTE_VELOCITY)
 		{
 			MSG_ReadShort(); //1/8th
@@ -1339,26 +1340,50 @@ static void CL_ParseStartSoundPacket(void)
 		return;
 	}
 
-	if (!CL_DemoSeekActive() && cl.qcvm.extfuncs.CSQC_Event_Sound && cl.sound_precache[sound_num] && !cl.qcvm.nogameaccess)
-	{	//blocked with csqc, too easy to do dead-reckoning.
-		qboolean ret = false;
-		PR_SwitchQCVM(&cl.qcvm);
+	if (!CL_DemoSeekActive() && !cl.qcvm.nogameaccess && cl.sound_precache[sound_num] &&
+		(cl.qcvm.extfuncs.CSQC_Event_Sound || cl.qcvm.extfuncs.CSQC_ServerSound))
+	{
+		edict_t *source = (size_t)ent < cl.ssqc_to_csqc_max ? cl.ssqc_to_csqc[ent] : NULL;
+		func_t event = cl.qcvm.extfuncs.CSQC_Event_Sound;
 
-		PR_CSQC_SyncGlobals();
-
-		G_FLOAT(OFS_PARM0) = ent;
-		G_FLOAT(OFS_PARM1) = channel;
-		G_INT(OFS_PARM2) = PR_MakeTempString(cl.sound_precache[sound_num]->name);
-		G_FLOAT(OFS_PARM3) = volume / 255.0f;
-		G_FLOAT(OFS_PARM4) = attenuation;
-		VectorCopy(pos, G_VECTOR(OFS_PARM5));
-		G_FLOAT(OFS_PARM6) = pitch;
-		G_FLOAT(OFS_PARM7) = field_mask>>8;
-		PR_ExecuteProgram(cl.qcvm.extfuncs.CSQC_Event_Sound);
-		ret = G_FLOAT(OFS_RETURN);
-		PR_SwitchQCVM(NULL);
-		if (ret)
-			return;
+		// The legacy callback can only identify its source through self. // woods #csqc
+		if (source && source->free)
+			source = NULL;
+		if (event || source)
+		{
+			int oldself;
+			qboolean handled;
+			PR_SwitchQCVM(&cl.qcvm);
+			PR_CSQC_SyncGlobals();
+			oldself = pr_global_struct->self;
+			pr_global_struct->self = source ? EDICT_TO_PROG(source) : 0;
+			G_FLOAT(OFS_PARM3) = volume / 255.0f;
+			G_FLOAT(OFS_PARM4) = attenuation;
+			if (event)
+			{
+				G_FLOAT(OFS_PARM0) = ent;
+				G_FLOAT(OFS_PARM1) = channel;
+				G_INT(OFS_PARM2) = PR_MakeTempString(cl.sound_precache[sound_num]->name);
+				VectorCopy(pos, G_VECTOR(OFS_PARM5));
+				G_FLOAT(OFS_PARM6) = pitch;
+				G_FLOAT(OFS_PARM7) = field_mask >> 8;
+			}
+			else
+			{
+				G_FLOAT(OFS_PARM0) = channel;
+				G_INT(OFS_PARM1) = PR_MakeTempString(cl.sound_precache[sound_num]->name);
+				VectorCopy(pos, G_VECTOR(OFS_PARM2));
+				G_FLOAT(OFS_PARM5) = field_mask >> 8;
+				G_FLOAT(OFS_PARM6) = timeofs;
+			}
+			G_FLOAT(OFS_RETURN) = 0;
+			PR_ExecuteProgram(event ? event : cl.qcvm.extfuncs.CSQC_ServerSound);
+			handled = G_FLOAT(OFS_RETURN) != 0;
+			pr_global_struct->self = oldself;
+			PR_SwitchQCVM(NULL);
+			if (handled)
+				return;
+		}
 	}
 
 	S_StartSound (ent, channel, cl.sound_precache[sound_num], pos, volume/255.0, attenuation);
