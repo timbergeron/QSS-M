@@ -13705,6 +13705,17 @@ static const char *M_Menu_TabHint(menu_tabhint_t *cache, const menu_textfield_t 
 	return cache->hint;
 }
 
+/* Characters a one-line text box at box_x can show: it reaches out to the
+   right edge of the adaptive menu bounds (m_left/m_width), and never shrinks
+   below its classic width. Fields longer than that scroll inside the box. */
+#define MENU_FIELD_MAX_CHARS 120
+static int M_TextField_AdaptiveChars(int box_x, int classic_chars)
+{
+	int chars = (m_left + m_width - 8 - box_x) / 8 - 2; // minus the two border cells
+
+	return CLAMP(classic_chars, chars, MENU_FIELD_MAX_CHARS);
+}
+
 // Draws a hint after the visible text, clipped to what is left of the box.
 static void M_TextField_DrawHint(int text_x, int y, int visible_len, int box_chars, const char *hint)
 {
@@ -23153,7 +23164,7 @@ static enum console_e
 
 #define CONSOLE_ITEMS (CONSOLE_COUNT)
 #define CONSOLE_CONBACK_BOX_X 178
-#define CONSOLE_CONBACK_BOX_WIDTH 14
+#define CONSOLE_CONBACK_BOX_WIDTH M_TextField_AdaptiveChars(CONSOLE_CONBACK_BOX_X, 14)
 #define CONSOLE_CONBACK_TEXT_X (CONSOLE_CONBACK_BOX_X + 8)
 int numberOfConsoleItems = CONSOLE_ITEMS;
 
@@ -23388,9 +23399,9 @@ static void M_Console_DrawField(int y, menu_textfield_t* field, const char* plac
 
 	if (field->text[0])
 	{
-		char visible_text[CONSOLE_CONBACK_BOX_WIDTH + 1];
+		char visible_text[MENU_FIELD_MAX_CHARS + 1];
 
-		q_strlcpy(visible_text, field->text + view_start, sizeof(visible_text));
+		q_strlcpy(visible_text, field->text + view_start, (size_t)CONSOLE_CONBACK_BOX_WIDTH + 1);
 		M_PrintWhite(CONSOLE_CONBACK_TEXT_X, y, visible_text);
 	}
 	else if (!(console_field_editing && field == M_Console_GetFieldForCursor()))
@@ -32907,13 +32918,27 @@ int     NUM_LANCONFIG_CMDS;
 int 	lanConfig_port;
 char	lanConfig_portname[6];
 char	lanConfig_roomname[13];
-char	lanConfig_joinname[22];
+#define LANCONFIG_JOIN_BOX_X 80		// basex + 8
+#define LANCONFIG_JOIN_TEXT_X (LANCONFIG_JOIN_BOX_X + 8)
+#define LANCONFIG_JOIN_BOX_WIDTH M_TextField_AdaptiveChars(LANCONFIG_JOIN_BOX_X, 22)
+char	lanConfig_joinname[64];
 int     lanConfig_protocol_cursor = 0; // Track selected protocol
 static menu_textfield_t lanConfig_port_field;
 static menu_textfield_t lanConfig_room_field;
 static menu_textfield_t lanConfig_join_field;
 static char lanConfig_porthint[6];
-static char lanConfig_joinhint[22];
+static char lanConfig_joinhint[64];
+
+// first character shown when the address is longer than the box
+static int M_LanConfig_JoinViewStart(void)
+{
+	int len = (int)strlen(lanConfig_joinname);
+	int width = LANCONFIG_JOIN_BOX_WIDTH;
+
+	if (len <= width)
+		return 0;
+	return CLAMP(0, lanConfig_join_field.cursor - width, len - width);
+}
 static menu_tabstate_t lanConfig_join_tabstate;
 
 extern int sv_protocol;
@@ -33162,7 +33187,7 @@ void M_Menu_LanConfig_f (void)
 	q_strlcpy(lanConfig_roomname, sv_port_rtc.string, sizeof(lanConfig_roomname));
 	M_TextField_Init(&lanConfig_port_field, lanConfig_portname, 5, true);
 	M_TextField_Init(&lanConfig_room_field, lanConfig_roomname, sizeof(lanConfig_roomname) - 1, false);
-	M_TextField_Init(&lanConfig_join_field, lanConfig_joinname, 21, false);
+	M_TextField_Init(&lanConfig_join_field, lanConfig_joinname, sizeof(lanConfig_joinname) - 1, false);
 	lanConfig_join_tabstate.active = false;
 	M_LanConfig_NormalizeRoomField();
 	M_LanConfig_SyncRoomField();
@@ -33364,21 +33389,40 @@ void M_LanConfig_Draw (void)
 
 		M_Print (basex, y, "Join game at:");
 		y+=24;
-			M_DrawTextBox (basex+8, y-8, 22, 1);
-			M_TextField_DrawHighlight(&lanConfig_join_field, basex + 16, y);
-			M_Print (basex+16, y, lanConfig_joinname);
-			if (lanConfig_cursor == LANCONFIG_CURSOR_JOINGAME_JOIN &&
-				lanConfig_joinhint[0] &&
-				lanConfig_join_field.cursor == (int)strlen(lanConfig_joinname))
+		{
+			// the box fills the adaptive menu width; longer addresses scroll
+			int box_chars = LANCONFIG_JOIN_BOX_WIDTH;
+			int view_start = M_LanConfig_JoinViewStart();
+			int len = (int)strlen(lanConfig_joinname);
+			char visible_text[MENU_FIELD_MAX_CHARS + 1];
+			menu_textfield_t visible_field = lanConfig_join_field;
+			int sel_begin, sel_end;
+
+			M_DrawTextBox (LANCONFIG_JOIN_BOX_X, y-8, box_chars, 1);
+			if (M_TextField_GetSelection(&lanConfig_join_field, &sel_begin, &sel_end))
 			{
-				int hint_x = basex + 16 + (int)strlen(lanConfig_joinname) * 8;
-				M_PrintRGBA(hint_x, y, lanConfig_joinhint, CL_PLColours_Parse("0xffffff"), 0.5f, true);
+				int visible_begin = CLAMP(view_start, sel_begin, view_start + box_chars);
+				int visible_end = CLAMP(view_start, sel_end, view_start + box_chars);
+
+				if (visible_begin < visible_end)
+					Draw_Fill(LANCONFIG_JOIN_TEXT_X + (visible_begin - view_start) * 8, y,
+						(visible_end - visible_begin) * 8, 8, 170, 0.4f);
+			}
+			q_strlcpy(visible_text, lanConfig_joinname + view_start, (size_t)box_chars + 1);
+			M_Print (LANCONFIG_JOIN_TEXT_X, y, visible_text);
+			if (lanConfig_cursor == LANCONFIG_CURSOR_JOINGAME_JOIN &&
+				lanConfig_join_field.cursor == len)
+			{
+				M_TextField_DrawHint(LANCONFIG_JOIN_TEXT_X, y, len - view_start, box_chars,
+					lanConfig_joinhint);
 			}
 			if (lanConfig_cursor == LANCONFIG_CURSOR_JOINGAME_JOIN) // woods #historymenu #bookmarksmenu
 			{
-				M_TextField_DrawCursor(&lanConfig_join_field, basex + 16, y);
+				visible_field.cursor = CLAMP(0, lanConfig_join_field.cursor - view_start, box_chars);
+				M_TextField_DrawCursor(&visible_field, LANCONFIG_JOIN_TEXT_X, y);
 				M_DrawCharacter (basex-8, y, 12+((int)(realtime*4)&1));
 			}
+		}
 			y += 16;
 	}
 	else
@@ -33564,7 +33608,8 @@ void M_LanConfig_Key (int key)
 		if (key == K_MOUSE1 && JoiningGame && lanConfig_cursor == LANCONFIG_CURSOR_JOINGAME_JOIN)
 		{
 			lanConfig_join_tabstate.active = false;
-			M_TextField_MouseClick(&lanConfig_join_field, m_mousex, 96);
+			M_TextField_MouseClick(&lanConfig_join_field, m_mousex,
+				LANCONFIG_JOIN_TEXT_X - M_LanConfig_JoinViewStart() * 8);
 			goto finish;
 		}
 
@@ -51867,7 +51912,7 @@ COMPILE_TIME_ASSERT(menusearch_startup_count, Q_COUNTOF(menusearch_startup_label
 
 #define STARTUP_CUSTOM_COMMAND_MAX 127
 #define STARTUP_CUSTOM_BOX_X 175	// text lands on the value column at 183
-#define STARTUP_CUSTOM_BOX_WIDTH 16
+#define STARTUP_CUSTOM_BOX_WIDTH M_TextField_AdaptiveChars(STARTUP_CUSTOM_BOX_X, 16)
 #define STARTUP_CUSTOM_TEXT_X (STARTUP_CUSTOM_BOX_X + 8)
 
 static struct
@@ -52469,9 +52514,9 @@ static void M_Startup_DrawCustomField(int y)
 
 	if (field->text[0])
 	{
-		char visible_text[STARTUP_CUSTOM_BOX_WIDTH + 1];
+		char visible_text[MENU_FIELD_MAX_CHARS + 1];
 
-		q_strlcpy(visible_text, field->text + view_start, sizeof(visible_text));
+		q_strlcpy(visible_text, field->text + view_start, (size_t)STARTUP_CUSTOM_BOX_WIDTH + 1);
 		M_PrintWhite(STARTUP_CUSTOM_TEXT_X, y, visible_text);
 	}
 	else
