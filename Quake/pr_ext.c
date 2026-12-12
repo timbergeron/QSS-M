@@ -2776,11 +2776,12 @@ static void PF_frameduration(void)
 static void PF_getsurfacenumpoints(void)
 {
 	edict_t	*ed				= G_EDICT(OFS_PARM0);
-	unsigned int surfidx	= G_FLOAT(OFS_PARM1);
+	int surfidx;
 	unsigned int modelindex = ed->v.modelindex;
 	qmodel_t *mod = PR_GetVMModel(modelindex);
 
-	if (mod && mod->type == mod_brush && !mod->needload && surfidx < (unsigned int)mod->nummodelsurfaces)
+	if (mod && mod->type == mod_brush && !mod->needload &&
+		PR_IndexFromFloat(G_FLOAT(OFS_PARM1), mod->nummodelsurfaces, &surfidx))
 	{
 		surfidx += mod->firstmodelsurface;
 		G_FLOAT(OFS_RETURN) = mod->surfaces[surfidx].numedges;
@@ -2799,11 +2800,13 @@ static mvertex_t *PF_getsurfacevertex(qmodel_t *mod, msurface_t *surf, unsigned 
 static void PF_getsurfacepoint(void)
 {
 	edict_t	*ed				= G_EDICT(OFS_PARM0);
-	unsigned int surfidx	= G_FLOAT(OFS_PARM1);
-	unsigned int point		= G_FLOAT(OFS_PARM2);
+	int surfidx;
+	int point;
 	qmodel_t *mod = PR_GetVMModel(ed->v.modelindex);
 
-	if (mod && mod->type == mod_brush && !mod->needload && surfidx < (unsigned int)mod->nummodelsurfaces && point < (unsigned int)mod->surfaces[surfidx+mod->firstmodelsurface].numedges)
+	if (mod && mod->type == mod_brush && !mod->needload &&
+		PR_IndexFromFloat(G_FLOAT(OFS_PARM1), mod->nummodelsurfaces, &surfidx) &&
+		PR_IndexFromFloat(G_FLOAT(OFS_PARM2), mod->surfaces[surfidx+mod->firstmodelsurface].numedges, &point))
 	{
 		mvertex_t *v = PF_getsurfacevertex(mod, &mod->surfaces[surfidx+mod->firstmodelsurface], point);
 		VectorCopy(v->position, G_VECTOR(OFS_RETURN));
@@ -2818,10 +2821,11 @@ static void PF_getsurfacepoint(void)
 static void PF_getsurfacenumtriangles(void)
 {	//for q3bsp compat (which this engine doesn't support, so its fairly simple)
 	edict_t	*ed				= G_EDICT(OFS_PARM0);
-	unsigned int surfidx	= G_FLOAT(OFS_PARM1);
+	int surfidx;
 	qmodel_t *mod = PR_GetVMModel(ed->v.modelindex);
 
-	if (mod && mod->type == mod_brush && !mod->needload && surfidx < (unsigned int)mod->nummodelsurfaces)
+	if (mod && mod->type == mod_brush && !mod->needload &&
+		PR_IndexFromFloat(G_FLOAT(OFS_PARM1), mod->nummodelsurfaces, &surfidx))
 		G_FLOAT(OFS_RETURN) = (mod->surfaces[surfidx+mod->firstmodelsurface].numedges-2);	//q1bsp is only triangle fans
 	else
 		G_FLOAT(OFS_RETURN) = 0;
@@ -2829,11 +2833,13 @@ static void PF_getsurfacenumtriangles(void)
 static void PF_getsurfacetriangle(void)
 {	//for q3bsp compat (which this engine doesn't support, so its fairly simple)
 	edict_t	*ed				= G_EDICT(OFS_PARM0);
-	unsigned int surfidx	= G_FLOAT(OFS_PARM1);
-	unsigned int triangleidx= G_FLOAT(OFS_PARM2);
+	int surfidx;
+	int triangleidx;
 	qmodel_t *mod = PR_GetVMModel(ed->v.modelindex);
 
-	if (mod && mod->type == mod_brush && !mod->needload && surfidx < (unsigned int)mod->nummodelsurfaces && triangleidx < (unsigned int)mod->surfaces[surfidx+mod->firstmodelsurface].numedges-2)
+	if (mod && mod->type == mod_brush && !mod->needload &&
+		PR_IndexFromFloat(G_FLOAT(OFS_PARM1), mod->nummodelsurfaces, &surfidx) &&
+		PR_IndexFromFloat(G_FLOAT(OFS_PARM2), mod->surfaces[surfidx+mod->firstmodelsurface].numedges-2, &triangleidx))
 	{
 		G_FLOAT(OFS_RETURN+0) = 0;
 		G_FLOAT(OFS_RETURN+1) = triangleidx+1;
@@ -2849,10 +2855,11 @@ static void PF_getsurfacetriangle(void)
 static void PF_getsurfacenormal(void)
 {
 	edict_t	*ed				= G_EDICT(OFS_PARM0);
-	unsigned int surfidx	= G_FLOAT(OFS_PARM1);
+	int surfidx;
 	qmodel_t *mod = PR_GetVMModel(ed->v.modelindex);
 
-	if (mod && mod->type == mod_brush && !mod->needload && surfidx < (unsigned int)mod->nummodelsurfaces)
+	if (mod && mod->type == mod_brush && !mod->needload &&
+		PR_IndexFromFloat(G_FLOAT(OFS_PARM1), mod->nummodelsurfaces, &surfidx))
 	{
 		surfidx += mod->firstmodelsurface;
 		VectorCopy(mod->surfaces[surfidx].plane->normal, G_VECTOR(OFS_RETURN));
@@ -2865,10 +2872,11 @@ static void PF_getsurfacenormal(void)
 static void PF_getsurfacetexture(void)
 {
 	edict_t	*ed				= G_EDICT(OFS_PARM0);
-	unsigned int surfidx	= G_FLOAT(OFS_PARM1);
+	int surfidx;
 	qmodel_t *mod = PR_GetVMModel(ed->v.modelindex);
 
-	if (mod && mod->type == mod_brush && !mod->needload && surfidx < (unsigned int)mod->nummodelsurfaces)
+	if (mod && mod->type == mod_brush && !mod->needload &&
+		PR_IndexFromFloat(G_FLOAT(OFS_PARM1), mod->nummodelsurfaces, &surfidx))
 	{
 		surfidx += mod->firstmodelsurface;
 		G_INT(OFS_RETURN) = PR_SetEngineString(mod->surfaces[surfidx].texinfo->texture->name);
@@ -3032,20 +3040,23 @@ enum
 static void PF_getsurfacepointattribute(void)
 {
 	edict_t	*ed				= G_EDICT(OFS_PARM0);
-	unsigned int surfidx	= G_FLOAT(OFS_PARM1);
-	unsigned int point		= G_FLOAT(OFS_PARM2);
-	unsigned int attribute	= G_FLOAT(OFS_PARM3);
+	int surfidx;
+	int point;
+	int attribute;
 
 	qmodel_t *mod = PR_GetVMModel(ed->v.modelindex);
 
-	if (mod && mod->type == mod_brush && !mod->needload && surfidx < (unsigned int)mod->nummodelsurfaces && point < (unsigned int)mod->surfaces[mod->firstmodelsurface+surfidx].numedges)
+	if (mod && mod->type == mod_brush && !mod->needload &&
+		PR_IndexFromFloat(G_FLOAT(OFS_PARM1), mod->nummodelsurfaces, &surfidx) &&
+		PR_IndexFromFloat(G_FLOAT(OFS_PARM2), mod->surfaces[mod->firstmodelsurface+surfidx].numedges, &point) &&
+		PR_IndexFromFloat(G_FLOAT(OFS_PARM3), SPA_LIGHTMAP0_COLOR + 1, &attribute))
 	{
 		msurface_t *fa = &mod->surfaces[surfidx+mod->firstmodelsurface];
 		mvertex_t *v = PF_getsurfacevertex(mod, fa, point);
 		switch(attribute)
 		{
 		default:
-			Con_Warning("PF_getsurfacepointattribute: attribute %u not supported\n", attribute);
+			Con_Warning("PF_getsurfacepointattribute: attribute %d not supported\n", attribute);
 			G_FLOAT(OFS_RETURN+0) = 0;
 			G_FLOAT(OFS_RETURN+1) = 0;
 			G_FLOAT(OFS_RETURN+2) = 0;
