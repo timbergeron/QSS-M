@@ -1039,6 +1039,13 @@ static void PF_strncasecmp(void)
 	else
 		G_FLOAT(OFS_RETURN) = q_strcasecmp(a, b);
 }
+static void PF_instr(void)
+{
+	const char *text = G_STRING(OFS_PARM0);
+	const char *match = strstr(text, PF_VarString(1));
+	G_INT(OFS_RETURN) = match ? PR_MakeTempString(match) : 0;
+}
+
 static void PF_strstrofs(void)
 {
 	const char *instr = G_STRING(OFS_PARM0);
@@ -6235,6 +6242,19 @@ static unsigned int PR_EntityRenderFlags(edict_t *ed)
 		(unsigned int)field->_float : 0;
 }
 
+static qboolean PR_TagTransform(edict_t *ed, qmodel_t *model, int tag, float out[3][4])
+{
+	qboolean csqc = qcvm == &cl.qcvm;
+	eval_t *second = csqc ? GetEdictFieldValue(ed, qcvm->extfields.frame2) : NULL;
+	eval_t *blend = csqc ? GetEdictFieldValue(ed, qcvm->extfields.lerpfrac) : NULL;
+	float frame = ed->v.frame;
+	float frame2 = second ? second->_float : frame;
+
+	return tag > 0 && model && model->type == mod_alias &&
+		isfinite(frame) && isfinite(frame2) && fabs(frame) < INT_MAX && fabs(frame2) < INT_MAX &&
+		Mod_MD3TagTransform(Mod_Extradata(model), tag, (int)frame, (int)frame2, blend ? blend->_float : 0, out);
+}
+
 static void PR_TagLocalMatrix(edict_t *ed, int tag, float out[3][4])
 {
 	qmodel_t *model = PR_TagModel(ed);
@@ -6242,23 +6262,36 @@ static void PR_TagLocalMatrix(edict_t *ed, int tag, float out[3][4])
 
 	// Like FTE's bonemat_fromentity, tag transforms ignore .scale.
 	R_EntityTransformMatrix (ed->v.origin, ed->v.angles, !model || model->type == mod_alias, 1, out);
-	if (tag > 0 && model && model->type == mod_alias)
+	if (PR_TagTransform(ed, model, tag, tagmatrix))
 	{
-		const aliashdr_t *hdr = Mod_Extradata (model);
-		// FTE's SSQC frame state is .frame only; CSQC also blends .frame2 by .lerpfrac.
-		qboolean csqc = qcvm == &cl.qcvm;
-		eval_t *second = csqc ? GetEdictFieldValue(ed, qcvm->extfields.frame2) : NULL;
-		eval_t *blend = csqc ? GetEdictFieldValue(ed, qcvm->extfields.lerpfrac) : NULL;
-		float frame = ed->v.frame;
-		float frame2 = second ? second->_float : frame;
-
-		if (isfinite(frame) && isfinite(frame2) && fabs(frame) < INT_MAX && fabs(frame2) < INT_MAX &&
-			Mod_MD3TagTransform(hdr, tag, (int)frame, (int)frame2, blend ? blend->_float : 0, tagmatrix))
-		{
-			R_ConcatTransforms(out, tagmatrix, combined);
-			memcpy(out, combined, sizeof(combined));
-		}
+		R_ConcatTransforms(out, tagmatrix, combined);
+		memcpy(out, combined, sizeof(combined));
 	}
+}
+
+// FTE composes the tag with the caller's basis, including the scaled offset. // woods #csqc
+static void PF_rotatevectorsbytag(void)
+{
+	edict_t *ed = ED_LiveEdictFromOffset(G_INT(OFS_PARM0));
+	float matrix[3][4], scale;
+	vec3_t axes[3];
+	eval_t *field;
+	float *out = G_VECTOR(OFS_RETURN);
+
+	VectorClear(out);
+	if (!ed)
+		return;
+	VectorCopy(ed->v.origin, out);
+	if (!PR_TagTransform(ed, PR_TagModel(ed), PR_TagIndex(G_FLOAT(OFS_PARM1)), matrix))
+		return;
+	field = GetEdictFieldValue(ed, qcvm->extfields.scale);
+	scale = field && isfinite(field->_float) && field->_float ? field->_float : 1;
+	for (int i = 0; i < 3; ++i)
+		VectorScale(matrix[i], scale, axes[i]);
+	VectorMA(out, scale * matrix[0][3], pr_global_struct->v_forward, out);
+	VectorMA(out, -scale * matrix[1][3], pr_global_struct->v_right, out);
+	VectorMA(out, scale * matrix[2][3], pr_global_struct->v_up, out);
+	PR_RotateBasis(axes, true);
 }
 
 static qboolean PR_ApplyTagParents(edict_t *ed, float out[3][4], unsigned int *inherited)
@@ -8759,6 +8792,26 @@ void PF_cl_serverkey_internal(const char *key, qboolean retfloat)
 		else
 			ret = "connecting";
 	}
+	else if (!strcmp(key, "maxplayers"))
+	{
+		q_snprintf(buf, sizeof(buf), "%d", cls.state == ca_connected ? cl.maxclients : 0);
+		ret = buf;
+	}
+	else if (!strcmp(key, "pausestate"))
+		ret = cls.state == ca_connected && cl.paused ? "1" : "0";
+	else if (!strcmp(key, "protocol"))
+	{
+		switch (cls.state == ca_connected ? cl.protocol : 0)
+		{
+		case 0: ret = "Unknown"; break;
+		case PROTOCOL_FITZQUAKE: ret = "Fitz666"; break;
+		case PROTOCOL_VERSION_DP7: ret = "NetQuake DarkPlaces 7"; break;
+		default: ret = "NetQuake"; break;
+		}
+	}
+	else if (!strcmp(key, "servername"))
+		ret = cls.state == ca_connected && !cls.demoplayback && cls.netcon ?
+			NET_QSocketGetMaskedAddressStringForDisplay(cls.netcon) : NULL;
 	else
 	{
 		qboolean handled = false;
@@ -9039,6 +9092,22 @@ static void PF_m_getmousepos(void)
 	G_FLOAT(OFS_RETURN+1) = vid.cursorpos[1]/s;
 	G_FLOAT(OFS_RETURN+2) = 0;
 }
+static void PF_cs_gp_getlayout(void)
+{
+	// Single logical device, with FTE layout numbers rather than SDL enum values.
+	G_FLOAT(OFS_RETURN) = 0;
+	if (G_FLOAT(OFS_PARM0) != 0)
+		return;
+	switch (IN_GetGamepadType())
+	{
+	case GAMEPAD_NONE: break;
+	case GAMEPAD_XBOX: G_FLOAT(OFS_RETURN) = 2; break;
+	case GAMEPAD_PLAYSTATION: G_FLOAT(OFS_RETURN) = 3; break;
+	case GAMEPAD_NINTENDO: G_FLOAT(OFS_RETURN) = 4; break;
+	default: G_FLOAT(OFS_RETURN) = 1; break;
+	}
+}
+
 static void PF_cs_getmousepos(void)
 {
 	if (qcvm->cursorforced)
@@ -12754,7 +12823,7 @@ static struct
 //	{"externvalue",		PF_externvalue,		PF_externvalue,		203,	PF_NoMenu, D("__variant(float prnum, string varname)", "Reads a global in the named progs by the name of that global.\nprnum=0 is the 'default' or 'main' progs.\nprnum=-1 means current progs.\nprnum=-2 will scan through the active progs and will use the first it finds.")},
 //	{"externset",		PF_externset,		PF_externset,		204,	PF_NoMenu, D("void(float prnum, __variant newval, string varname)", "Sets a global in the named progs by name.\nprnum=0 is the 'default' or 'main' progs.\nprnum=-1 means current progs.\nprnum=-2 will scan through the active progs and will use the first it finds.")},
 //	{"externrefcall",	PF_externrefcall,	PF_externrefcall,	205,	PF_NoMenu, D("__variant(float prnum, void() func, ...)","Calls a function between progs by its reference. No longer needed as direct function calls now switch progs context automatically, and have done for a long time. There is no remaining merit for this function."), true},
-//	{"instr",			PF_instr,			PF_instr,			206,	PF_NoMenu, D("float(string input, string token)", "Returns substring(input, strstrpos(input, token), -1), or the null string if token was not found in input. You're probably better off using strstrpos."), true},
+	{"instr", PF_NoSSQC, PF_instr, 206, PF_NoMenu, D("string(string input, string token, ...)", "Returns the suffix starting at the first match, or null.")},
 //	{"openportal",		PF_OpenPortal,		PF_OpenPortal,		207,	PF_NoMenu, D("void(entity portal, float state)", "Opens or closes the portals associated with a door or some such on q2 or q3 maps. On Q2BSPs, the entity should be the 'func_areaportal' entity - its style field will say which portal to open. On Q3BSPs, the entity is the door itself, the portal will be determined by the two areas found from a preceding setorigin call.")},
 //	{"RegisterTempEnt", PF_RegisterTEnt,	PF_NoCSQC,			208,	PF_NoMenu, "float(float attributes, string effectname, ...)"},
 //	{"CustomTempEnt",	PF_CustomTEnt,		PF_NoCSQC,			209,	PF_NoMenu, "void(float type, vector pos, ...)"},
@@ -12796,7 +12865,7 @@ static struct
 	{"checkpvs",		PF_checkpvs,		PF_checkpvs,		240,	PF_NoMenu, "float(vector viewpos, entity entity)"},
 //	{"matchclientname",	PF_matchclient,		PF_NoCSQC,			241,	PF_NoMenu, "entity(string match, optional float matchnum)"},
 //	{"sendpacket",		PF_SendPacket,		PF_SendPacket,		242,	PF_NoMenu, "void(string destaddress, string content)"},// (FTE_QC_SENDPACKET)
-//	{"rotatevectorsbytag",PF_Fixme,			PF_Fixme,			244,	PF_NoMenu, "vector(entity ent, float tagnum)"},
+	{"rotatevectorsbytag", PF_NoSSQC, PF_rotatevectorsbytag, 244, PF_NoMenu, D("vector(entity ent, float tagnum)", "Apply an MD3 tag to the current basis and return its position. Missing tags return the entity origin.")},
 	{"mod",				PF_mod,				PF_mod,				245,	PF_mod,70, "float(float a, float n)"},
 	{"stoi",			PF_stoi,			PF_stoi,			259,	PF_stoi,0, D("int(string)", "Converts the given string into a true integer. Base 8, 10, or 16 is determined based upon the format of the string.")},
 	{"itos",			PF_itos,			PF_itos,			260,	PF_itos,0, D("string(int)", "Converts the passed true integer into a base10 string.")},
@@ -12911,6 +12980,7 @@ static struct
 	{"getkeybind",		NULL,				PF_cl_getkeybind,	342,	PF_cl_getkeybind,342, D("string(float keynum, optional float bindmap)", "Returns the current binding for the given key (returning only the command executed when no modifiers are pressed).")},// (EXT_CSQC)
 	{"setcursormode",	PF_NoSSQC,			PF_cl_setcursormode,343,	PF_cl_setcursormode,343, D("void(float usecursor, optional string cursorimage, optional vector hotspot, optional float scale)", "Pass TRUE if you want the engine to release the mouse cursor (absolute input events + touchscreen mode). Pass FALSE if you want the engine to grab the cursor (relative input events + standard looking). If the image name is specified, the engine will use that image for a cursor (use an empty string to clear it again), in a way that will not conflict with the console. Images specified this way will be hardware accelerated, if supported by the platform/port.")},
 	{"getcursormode",	PF_NoSSQC,			PF_cl_getcursormode,0,		PF_cl_getcursormode,0, D("float(float effective)", "Reports the cursor mode this module previously attempted to use. If 'effective' is true, reports the cursor mode currently active (if was overriden by a different module which has precidence, for instance, or if there is only a touchscreen and no mouse).")},
+	{"gp_getlayout", PF_NoSSQC, PF_cs_gp_getlayout, 0, PF_NoMenu, D("float(float devid)", "Device 0 layout. 0 absent, 1 unknown, 2 Xbox, 3 PlayStation, 4 Nintendo.")},
 	{"getmousepos",		PF_NoSSQC,			PF_cs_getmousepos,	344,	PF_m_getmousepos,66, D("vector()", "Nasty convoluted DP extension. Typically returns deltas instead of positions. Use CSQC_InputEvent for such things in csqc mods.")},	// #344 This is a DP extension
 	{"getinputstate",	PF_NoSSQC,			PF_cs_getinputstate,345,	PF_NoMenu, D("float(float inputsequencenum)", "Looks up an input frame from the log, setting the input_* globals accordingly.\nThe sequence number range used for prediction should normally be servercommandframe < sequence <= clientcommandframe.\nThe sequence equal to clientcommandframe will change between input frames.")},// (EXT_CSQC)
 	{"setsensitivityscaler",PF_NoSSQC,		PF_cl_setsensitivity,346,	PF_NoMenu, D("void(float sens)", "Temporarily scales the player's mouse sensitivity based upon something like zoom, avoiding potential cvar saving and thus corruption.")},// (EXT_CSQC)
@@ -12923,7 +12993,7 @@ static struct
 //	{"setup_reverb",	PF_NoSSQC,			PF_FullCSQCOnly,	0,		PF_NoMenu, D("typedef struct {\n\tfloat flDensity;\n\tfloat flDiffusion;\n\tfloat flGain;\n\tfloat flGainHF;\n\tfloat flGainLF;\n\tfloat flDecayTime;\n\tfloat flDecayHFRatio;\n\tfloat flDecayLFRatio;\n\tfloat flReflectionsGain;\n\tfloat flReflectionsDelay;\n\tvector flReflectionsPan;\n\tfloat flLateReverbGain;\n\tfloat flLateReverbDelay;\n\tvector flLateReverbPan;\n\tfloat flEchoTime;\n\tfloat flEchoDepth;\n\tfloat flModulationTime;\n\tfloat flModulationDepth;\n\tfloat flAirAbsorptionGainHF;\n\tfloat flHFReference;\n\tfloat flLFReference;\n\tfloat flRoomRolloffFactor;\n\tint   iDecayHFLimit;\n} reverbinfo_t;\nvoid(float reverbslot, reverbinfo_t *reverbinfo, int sizeofreverinfo_t)", "Reconfigures a reverb slot for weird effects. Slot 0 is reserved for no effects. Slot 1 is reserved for underwater effects. Reserved slots will be reinitialised on snd_restart, but can otherwise be changed. These reverb slots can be activated with SetListener. Note that reverb will currently only work when using OpenAL.")},
 	{"registercommand",	NULL,				PF_cl_registercommand,352,	PF_cl_registercommand,352, D("void(string cmdname)", "Register the given console command, for easy console use.\nConsole commands that are later used will invoke CSQC_ConsoleCommand.")},//(EXT_CSQC)
 	{"wasfreed",		PF_WasFreed,		PF_WasFreed,		353,	PF_WasFreed,353, D("float(entity ent)", "Quickly check to see if the entity is currently free. This function is only valid during the two-second non-reuse window, after that it may give bad results. Try one second to make it more robust.")},//(EXT_CSQC) (should be availabe on server too)
-	{"serverkey",		PF_sv_serverkey_s,	PF_cl_serverkey_s,	354,	PF_cl_serverkey_s,354, D("string(string key)", "Look up a key in the server's public serverinfo string")},//
+	{"serverkey",		PF_sv_serverkey_s,	PF_cl_serverkey_s,	354,	PF_cl_serverkey_s,354, D("string(string key)", "Look up a public serverinfo key. Clients also expose constate, maxplayers, pausestate, protocol and the display address as servername.")},//
 	{"serverkeyfloat",	PF_sv_serverkey_f,	PF_cl_serverkey_f,	0,		PF_cl_serverkey_f,0, D("float(string key, optional float assumevalue)", "Version of serverkey that returns the value as a float (which avoids tempstrings).")},//
 	{"getentitytoken",	PF_NoSSQC,			PF_cs_getentitytoken,355,	PF_NoMenu, D("string(optional string resetstring)", "Grab the next token in the map's entity lump.\nIf resetstring is not specified, the next token will be returned with no other sideeffects.\nIf empty, resets to the map entity lump and returns null.\nIf not empty, copies that string as the new input and returns null.\nAlways returns tempstrings.")},//;
 	{"findfont", PF_NoSSQC, PF_cl_findfont, 356, PF_NoMenu, D("float(string name)", "Returns the drawfont handle for a loaded slot name or bitmap face. Returns 0 for the default font when no name matches.")},
