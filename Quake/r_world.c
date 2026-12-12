@@ -1006,11 +1006,15 @@ static void GLWorld_EnsureShadowInstShader (void);
 static void GLGrass_EnsureShaders (void);
 static qboolean GLWater_EnsureShader (int mode);
 
+static qboolean R_LightmapExtra4BoundsEnabled (void)
+{
+	return r_lightmap_extra4.value != 0.0f && gl_bmodel_lmbounds_vbo != 0 && !R_LightmapBandingActive ();
+}
+
 static void R_SetLightmapExtra4Uniforms (GLint use_loc, GLint texel_size_loc)
 {
 	if (use_loc >= 0)
-		GL_Uniform1iFunc (use_loc,
-			r_lightmap_extra4.value != 0.0f && gl_bmodel_lmbounds_vbo != 0);
+		GL_Uniform1iFunc (use_loc, R_LightmapExtra4BoundsEnabled ());
 	if (texel_size_loc >= 0)
 		GL_Uniform2fFunc (texel_size_loc,
 			1.0f / q_max(1, LMBLOCK_WIDTH), 1.0f / q_max(1, LMBLOCK_HEIGHT));
@@ -1055,11 +1059,6 @@ static void R_SetLightmapBandingUniform (GLint loc)
 #define instMat3AttrIndex 6
 #define instShadowAlphaAttrIndex 1
 #endif
-
-static qboolean R_LightmapExtra4BoundsEnabled (void)
-{
-	return r_lightmap_extra4.value != 0.0f && gl_bmodel_lmbounds_vbo != 0;
-}
 
 static void R_SetupLightmapBoundsAttrib (void)
 {
@@ -5949,6 +5948,31 @@ static void GLGrass_EnsureShaders (void)
 	}
 }
 
+/* Interpolate signed distances to the four outer luxel centres. These are
+ * affine in LMCoords, so only the nearest-edge test needs to run per pixel. */
+#define LIGHTMAP_VERTEX_GLSL \
+		"	tc_lm = LMCoords;\n" \
+		"	vec2 lm = LMCoords / LightmapTexelSize - 0.5;\n" \
+		"	tc_lmedge = vec4(lm - LMBounds.xy, LMBounds.zw - lm);\n"
+
+/* Keep the four interior taps. Within 0.375 luxels of an edge, contract
+ * their bounded offsets towards the centre instead of blending in a fifth
+ * sample. The two fades agree for linear gradients but can differ slightly
+ * when a tap crosses a luxel centre. */
+#define LIGHTMAP_EXTRA4_GLSL \
+		"vec4 SampleLightmapExtra4()\n" \
+		"{\n" \
+		"	vec2 edge = min(tc_lmedge.xy, tc_lmedge.zw);\n" \
+		"	vec2 scale = LightmapTexelSize * smoothstep(0.0, 0.375, min(edge.x, edge.y));\n" \
+		"	vec2 lo = tc_lm - min(tc_lmedge.xy, vec2(0.28)) * scale;\n" \
+		"	vec2 hi = tc_lm + min(tc_lmedge.zw, vec2(0.28)) * scale;\n" \
+		"	vec4 color = texture2D(LMTex, lo);\n" \
+		"	color += texture2D(LMTex, vec2(hi.x, lo.y));\n" \
+		"	color += texture2D(LMTex, vec2(lo.x, hi.y));\n" \
+		"	color += texture2D(LMTex, hi);\n" \
+		"	return color * 0.25;\n" \
+		"}\n"
+
 /*
 =============
 GLWorld_CreateShaders
@@ -5981,8 +6005,9 @@ static void GLWater_SubmitMode (size_t i)
 "#ifdef LIT\n"
 		"attribute vec2 LMCoords;\n"
 		"attribute vec4 LMBounds;\n"
+		"uniform vec2 LightmapTexelSize;\n"
 		"varying vec2 tc_lm;\n"
-		"varying vec4 tc_lmbounds;\n"
+		"varying vec4 tc_lmedge;\n"
 "#endif\n"
 		"\n"
 		"varying float FogFragCoord;\n"
@@ -5992,8 +6017,7 @@ static void GLWater_SubmitMode (size_t i)
 		"{\n"
 		"	tc_tex = TexCoords;\n"
 "#ifdef LIT\n"
-		"	tc_lm = LMCoords;\n"
-		"	tc_lmbounds = LMBounds;\n"
+		LIGHTMAP_VERTEX_GLSL
 "#endif\n"
 		"	gl_Position = gl_ModelViewProjectionMatrix * Vert;\n"
 		"	FogFragCoord = gl_Position.w;\n"
@@ -6011,25 +6035,12 @@ static void GLWater_SubmitMode (size_t i)
 		"uniform bool UseLightmapBanding;\n"
 		"uniform vec2 LightmapTexelSize;\n"
 		"varying vec2 tc_lm;\n"
-		"varying vec4 tc_lmbounds;\n"
+		"varying vec4 tc_lmedge;\n"
 "#endif\n"
 		"uniform float Alpha;\n"
 		"uniform float WarpTime;\n"
 		"#ifdef LIT\n"
-		"vec4 LightmapBoundsUV()\n"
-		"{\n"
-		"\treturn (tc_lmbounds + vec4(0.5)) * LightmapTexelSize.xyxy;\n"
-		"}\n"
-		"vec2 ClampLightmapUV(vec2 uv, vec2 offset, vec4 bounds)\n"
-		"{\n"
-		"\treturn clamp(uv + offset, bounds.xy, bounds.zw);\n"
-		"}\n"
-		"float LightmapExtra4EdgeBlend(vec4 bounds)\n"
-		"{\n"
-		"\tvec2 edgeDistance = min(tc_lm - bounds.xy, bounds.zw - tc_lm);\n"
-		"\tvec2 edgeTexels = max(edgeDistance / LightmapTexelSize, vec2(0.0));\n"
-		"\treturn smoothstep(0.0, 0.375, min(edgeTexels.x, edgeTexels.y));\n"
-		"}\n"
+		LIGHTMAP_EXTRA4_GLSL
 		"#endif\n"
 		"uniform int FogMode;\n"
 		"\n"
@@ -6074,34 +6085,24 @@ static void GLWater_SubmitMode (size_t i)
 		"	ntc += 0.125 + sin(tc_tex.ts*M_PI + TIMEBIAS)*0.125;\n"
 "#ifdef LIT\n"
 		"	vec4 result;\n"
-		"	vec4 lightmapBase;\n"
+		"	vec4 lightmapColor;\n"
 		"	if (UseLightmapBanding)\n"
 		"	{\n"
 		"		// software surface cache: one light value per texture texel (16 per luxel)\n"
 		"		vec2 lmsize = 16.0 / LightmapTexelSize;\n"
 		"		result = texture2D(Tex, ntc.st, -1.0);\n"
-		"		lightmapBase = texture2D(LMTex, (floor(tc_lm.xy * lmsize) + 0.5) / lmsize);\n"
+		"		lightmapColor = texture2D(LMTex, (floor(tc_lm * lmsize) + 0.5) / lmsize);\n"
+		"	}\n"
+		"	else if (UseLightmapExtra4)\n"
+		"	{\n"
+		"		result = texture2D(Tex, ntc.st);\n"
+		"		lightmapColor = SampleLightmapExtra4();\n"
 		"	}\n"
 		"	else\n"
 		"	{\n"
 		"		result = texture2D(Tex, ntc.st);\n"
-		"		lightmapBase = texture2D(LMTex, tc_lm.xy);\n"
+		"		lightmapColor = texture2D(LMTex, tc_lm);\n"
 		"	}\n"
-		"	vec4 lightmapColor;\n"
-		"	if (UseLightmapExtra4 && !UseLightmapBanding)\n"
-		"	{\n"
-		"		vec4 bounds = LightmapBoundsUV();\n"
-		"		vec2 s = LightmapTexelSize * 0.28;\n"
-		"		lightmapColor = vec4(0.0);\n"
-		"		lightmapColor += texture2D(LMTex, ClampLightmapUV(tc_lm.xy, vec2(-s.x, -s.y), bounds));\n"
-		"		lightmapColor += texture2D(LMTex, ClampLightmapUV(tc_lm.xy, vec2( s.x, -s.y), bounds));\n"
-		"		lightmapColor += texture2D(LMTex, ClampLightmapUV(tc_lm.xy, vec2(-s.x,  s.y), bounds));\n"
-		"		lightmapColor += texture2D(LMTex, ClampLightmapUV(tc_lm.xy, vec2( s.x,  s.y), bounds));\n"
-		"		lightmapColor *= 0.25;\n"
-		"		lightmapColor = mix(lightmapBase, lightmapColor, LightmapExtra4EdgeBlend(bounds));\n"
-		"	}\n"
-		"	else\n"
-		"		lightmapColor = lightmapBase;\n"
 		"	if (UseLightmapBanding)\n"
 		"		// 64 colormap levels spanning 0..2x (overbright) light\n"
 		"		lightmapColor.rgb = floor(lightmapColor.rgb * (LightScale * 31.5) + 0.5) / 31.5;\n"
@@ -7204,11 +7205,12 @@ void GLWorld_BeginCreateShaders (void)
 		"attribute vec2 TexCoords;\n"
 		"attribute vec2 LMCoords;\n"
 		"attribute vec4 LMBounds;\n"
+		"uniform vec2 LightmapTexelSize;\n"
 		"\n"
 		"varying float FogFragCoord;\n"
 		"varying vec2 tc_tex;\n"
 		"varying vec2 tc_lm;\n"
-		"varying vec4 tc_lmbounds;\n"
+		"varying vec4 tc_lmedge;\n"
 		"varying vec3 EyePos;\n"
 		"varying vec2 CausticsPos;\n"
 		"uniform vec4 CausticsPlaneS;\n"
@@ -7217,8 +7219,7 @@ void GLWorld_BeginCreateShaders (void)
 		"void main()\n"
 		"{\n"
 		"	tc_tex = TexCoords;\n"
-		"	tc_lm = LMCoords;\n"
-		"	tc_lmbounds = LMBounds;\n"
+		LIGHTMAP_VERTEX_GLSL
 		"	EyePos = (gl_ModelViewMatrix * Vert).xyz;\n"
 		"	CausticsPos = vec2(dot(vec4(EyePos, 1.0), CausticsPlaneS), dot(vec4(EyePos, 1.0), CausticsPlaneT));\n"
 		"	gl_Position = gl_ModelViewProjectionMatrix * Vert;\n"
@@ -7230,16 +7231,17 @@ void GLWorld_BeginCreateShaders (void)
 		"attribute vec4 Vert;\n"
 		"attribute vec2 TexCoords;\n"
 		"attribute vec2 LMCoords;\n"
-		"attribute vec4 InstanceMat0;\n"
 		"attribute vec4 LMBounds;\n"
+		"attribute vec4 InstanceMat0;\n"
 		"attribute vec4 InstanceMat1;\n"
 		"attribute vec4 InstanceMat2;\n"
 		"attribute vec4 InstanceMat3;\n"
+		"uniform vec2 LightmapTexelSize;\n"
 		"\n"
 		"varying float FogFragCoord;\n"
 		"varying vec2 tc_tex;\n"
 		"varying vec2 tc_lm;\n"
-		"varying vec4 tc_lmbounds;\n"
+		"varying vec4 tc_lmedge;\n"
 		"varying vec3 EyePos;\n"
 		"varying vec2 CausticsPos;\n"
 		"uniform vec4 CausticsPlaneS;\n"
@@ -7252,8 +7254,7 @@ void GLWorld_BeginCreateShaders (void)
 		"	EyePos = (gl_ModelViewMatrix * worldVert).xyz;\n"
 		"	CausticsPos = vec2(dot(vec4(EyePos, 1.0), CausticsPlaneS), dot(vec4(EyePos, 1.0), CausticsPlaneT));\n"
 		"	tc_tex = TexCoords;\n"
-		"	tc_lm = LMCoords;\n"
-		"	tc_lmbounds = LMBounds;\n"
+		LIGHTMAP_VERTEX_GLSL
 		"	gl_Position = gl_ModelViewProjectionMatrix * worldVert;\n"
 		"	FogFragCoord = gl_Position.w;\n"
 		"}\n";
@@ -7293,7 +7294,7 @@ void GLWorld_BeginCreateShaders (void)
 		"varying float FogFragCoord;\n" \
 		"varying vec2 tc_tex;\n" \
 		"varying vec2 tc_lm;\n" \
-		"varying vec4 tc_lmbounds;\n" \
+		"varying vec4 tc_lmedge;\n" \
 		"varying vec3 EyePos;\n" \
 		"varying vec2 CausticsPos;\n" \
 		"\n" \
@@ -7306,23 +7307,7 @@ void GLWorld_BeginCreateShaders (void)
 		"	return exp(-gl_Fog.density * gl_Fog.density * dist * dist);\n" \
 		"}\n" \
 		"\n" \
-		"vec4 LightmapBoundsUV()\n" \
-		"{\n" \
-		"\treturn (tc_lmbounds + vec4(0.5)) * LightmapTexelSize.xyxy;\n" \
-		"}\n" \
-		"\n" \
-		"vec2 ClampLightmapUV(vec2 uv, vec2 offset, vec4 bounds)\n" \
-		"{\n" \
-		"\treturn clamp(uv + offset, bounds.xy, bounds.zw);\n" \
-		"}\n" \
-		"\n" \
-		"float LightmapExtra4EdgeBlend(vec4 bounds)\n" \
-		"{\n" \
-		"\tvec2 edgeDistance = min(tc_lm - bounds.xy, bounds.zw - tc_lm);\n" \
-		"\tvec2 edgeTexels = max(edgeDistance / LightmapTexelSize, vec2(0.0));\n" \
-		"\treturn smoothstep(0.0, 0.375, min(edgeTexels.x, edgeTexels.y));\n" \
-		"}\n" \
-		"\n" \
+		LIGHTMAP_EXTRA4_GLSL \
 		"float FogDitherHash(vec2 p)\n" \
 		"{\n" \
 		"	return fract(52.9829189 * fract(p.x * 0.06711056 + p.y * 0.00583715));\n" \
@@ -7406,33 +7391,23 @@ void GLWorld_BeginCreateShaders (void)
 		"void main()\n" \
 		"{\n" \
 		"	vec4 result;\n" \
-		"	vec4 lightmapBase;\n" \
+		"	vec4 lightmapColor;\n" \
 		"	if (UseLightmapBanding)\n" \
 		"	{\n" \
 		"		vec2 lmsize = 16.0 / LightmapTexelSize;\n" \
 		"		result = texture2D(Tex, tc_tex.xy, -1.0);\n" \
-		"		lightmapBase = texture2D(LMTex, (floor(tc_lm.xy * lmsize) + 0.5) / lmsize);\n" \
+		"		lightmapColor = texture2D(LMTex, (floor(tc_lm * lmsize) + 0.5) / lmsize);\n" \
+		"	}\n" \
+		"	else if (UseLightmapExtra4)\n" \
+		"	{\n" \
+		"		result = texture2D(Tex, tc_tex.xy);\n" \
+		"		lightmapColor = SampleLightmapExtra4();\n" \
 		"	}\n" \
 		"	else\n" \
 		"	{\n" \
 		"		result = texture2D(Tex, tc_tex.xy);\n" \
-		"		lightmapBase = texture2D(LMTex, tc_lm.xy);\n" \
+		"		lightmapColor = texture2D(LMTex, tc_lm);\n" \
 		"	}\n" \
-		"	vec4 lightmapColor;\n" \
-		"	if (UseLightmapExtra4 && !UseLightmapBanding)\n" \
-		"	{\n" \
-		"		vec4 bounds = LightmapBoundsUV();\n" \
-		"		vec2 s = LightmapTexelSize * 0.28;\n" \
-		"		lightmapColor = vec4(0.0);\n" \
-		"		lightmapColor += texture2D(LMTex, ClampLightmapUV(tc_lm.xy, vec2(-s.x, -s.y), bounds));\n" \
-		"		lightmapColor += texture2D(LMTex, ClampLightmapUV(tc_lm.xy, vec2( s.x, -s.y), bounds));\n" \
-		"		lightmapColor += texture2D(LMTex, ClampLightmapUV(tc_lm.xy, vec2(-s.x,  s.y), bounds));\n" \
-		"		lightmapColor += texture2D(LMTex, ClampLightmapUV(tc_lm.xy, vec2( s.x,  s.y), bounds));\n" \
-		"		lightmapColor *= 0.25;\n" \
-		"		lightmapColor = mix(lightmapBase, lightmapColor, LightmapExtra4EdgeBlend(bounds));\n" \
-		"	}\n" \
-		"	else\n" \
-		"		lightmapColor = lightmapBase;\n" \
 		"	if (UseLightmapWide)\n" \
 		"	    lightmapColor.rgb *= 4.0;\n" \
 		"	if (UseLightmapBanding)\n" \
@@ -7538,6 +7513,8 @@ void GLWorld_BeginCreateShaders (void)
 
 #undef WORLD_FRAG_COMMON_HEAD
 #undef WORLD_FRAG_COMMON_TAIL
+#undef LIGHTMAP_VERTEX_GLSL
+#undef LIGHTMAP_EXTRA4_GLSL
 
 	GLWorld_DeleteShaderPrograms();
 
