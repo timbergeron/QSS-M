@@ -5955,21 +5955,28 @@ static void GLGrass_EnsureShaders (void)
 		"	vec2 lm = LMCoords / LightmapTexelSize - 0.5;\n" \
 		"	tc_lmedge = vec4(lm - LMBounds.xy, LMBounds.zw - lm);\n"
 
-/* Keep the four interior taps. Within 0.375 luxels of an edge, contract
- * their bounded offsets towards the centre instead of blending in a fifth
- * sample. The two fades agree for linear gradients but can differ slightly
- * when a tap crosses a luxel centre. */
+/* Between adjacent luxel centres the lightmap is linear along each axis.
+ * If the full +/- radius fits in that interval, the two samples on that
+ * axis average to the midpoint, even after the surface-edge fade. Collapse
+ * that axis and fetch the other diagonal only when both axes need it.
+ * Lightmaps use GL_LINEAR without mipmaps, so the conditional lookups
+ * don't need implicit derivatives for level selection. */
 #define LIGHTMAP_EXTRA4_GLSL \
 		"vec4 SampleLightmapExtra4()\n" \
 		"{\n" \
+		"	const float radius = 0.28;\n" \
+		"	const float cutoff = 0.5 - radius;\n" \
+		"	vec2 phase = abs(fract(tc_lmedge.xy) - 0.5);\n" \
 		"	vec2 edge = min(tc_lmedge.xy, tc_lmedge.zw);\n" \
 		"	vec2 scale = LightmapTexelSize * smoothstep(0.0, 0.375, min(edge.x, edge.y));\n" \
-		"	vec2 lo = tc_lm - min(tc_lmedge.xy, vec2(0.28)) * scale;\n" \
-		"	vec2 hi = tc_lm + min(tc_lmedge.zw, vec2(0.28)) * scale;\n" \
-		"	vec4 color = texture2D(LMTex, lo);\n" \
+		"	scale *= step(vec2(cutoff), phase);\n" \
+		"	vec2 lo = tc_lm - min(tc_lmedge.xy, vec2(radius)) * scale;\n" \
+		"	vec2 hi = tc_lm + min(tc_lmedge.zw, vec2(radius)) * scale;\n" \
+		"	vec4 color = texture2D(LMTex, lo) + texture2D(LMTex, hi);\n" \
+		"	if (min(phase.x, phase.y) < cutoff)\n" \
+		"		return color * 0.5;\n" \
 		"	color += texture2D(LMTex, vec2(hi.x, lo.y));\n" \
 		"	color += texture2D(LMTex, vec2(lo.x, hi.y));\n" \
-		"	color += texture2D(LMTex, hi);\n" \
 		"	return color * 0.25;\n" \
 		"}\n"
 
