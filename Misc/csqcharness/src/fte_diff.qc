@@ -71,6 +71,9 @@ void() df_vectors =
 void() df_strings =
 {
 	local string s;
+	df("str/instr", instr("a-b-c", "-", "b"));
+	dff("server/paused", serverkeyfloat("pausestate", -1));
+	dff("server/maxplayers", serverkeyfloat("maxplayers", -1) == maxclients);
 	df("str/ftos-int", ftos(42));
 	df("str/ftos-frac", ftos(1.5));
 	df("str/ftos-small", ftos(0.0001));
@@ -175,6 +178,29 @@ void() df_buffers =
 	buf_del(b);
 };
 
+void() df_hash =
+{
+	local hashtable h = hash_createtab(4);
+	dff("ext/FTE_QC_HASHTABLES", checkextension("FTE_QC_HASHTABLES"));
+	hash_add(h, "a", '4 5 6');
+	hash_add(h, "e", 7, EV_FLOAT);
+	hash_add(h, "a", "first", HASH_ADD | EV_STRING);
+	hash_add(h, "a", "second", HASH_ADD | EV_STRING);
+	df("hash/key0", hash_getkey(h, 0));
+	df("hash/key2", hash_getkey(h, 2));
+	df("hash/key3", hash_getkey(h, 3));
+	df("hash/newest", (string)hash_get(h, "a"));
+	df("hash/older", (string)hash_get(h, "a", "", EV_STRING, 1));
+	dfv("hash/typed", (vector)hash_get(h, "a", '0 0 0', EV_VECTOR));
+	dfv("hash/default", (vector)hash_get(h, "A", '3 2 1'));
+	hash_add(h, "a", "replace", EV_STRING | HASH_ADD | HASH_REPLACE);
+	df("hash/replace", (string)hash_delete(h, "a"));
+	df("hash/reveal", (string)hash_delete(h, "a"));
+	dfv("hash/vector", (vector)hash_delete(h, "a"));
+	dff("hash/collision", (float)hash_get(h, "e"));
+	hash_destroytab(h);
+};
+
 void() df_world =
 {
 	local entity e = spawn();
@@ -240,6 +266,7 @@ void(float vwidth, float vheight, float notmenu) CSQC_UpdateView =
 		df_strings();
 		df_tokens();
 		df_buffers();
+		df_hash();
 		df_world();
 		df_extensions();
 		print("DIFF-DONE\n");

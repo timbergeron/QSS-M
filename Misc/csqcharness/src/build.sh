@@ -23,3 +23,6 @@ FTEQCC=${1:-fteqcc}
 "$FTEQCC" -srcfile csfull.src
 "$FTEQCC" -srcfile ssprogs.src
 "$FTEQCC" -srcfile cssv.src
+"$FTEQCC" -srcfile scores.src
+"$FTEQCC" -srcfile legacy.src
+"$FTEQCC" -D_ACCESSORS -srcfile hashmaps.src

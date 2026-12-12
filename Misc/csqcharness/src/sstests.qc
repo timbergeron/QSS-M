@@ -54,6 +54,7 @@ void() info_player_start = {};
 
 void() worldspawn =
 {
+	precache_sound("misc/menu1.wav");
 	precache_model("progs/player.mdl");
 	precache_model("progs/s_explod.spr");
 };
@@ -224,6 +225,8 @@ void() StartFrame =
 		ss_testent.health = 23;
 		ss_testent.SendFlags = 1;
 	}
+	else if (ss_step == SS_ENT_UPDATE + 1 && ss_testent)
+		sound(ss_testent, 2, "misc/menu1.wav", 1, 0);
 	else if (ss_step == SS_ENT_REMOVE && ss_testent)
 		remove(ss_testent);
 	else if (ss_step == SS_INFO_STEP)

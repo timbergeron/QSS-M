@@ -210,6 +210,10 @@ def check_headers(srcdir, results):
                     'float mode, optional float forfullscreen) getresolution' in mn))
     results.append(('dump/uri-get-callback-signature',
                     'void(float reqid, float responsecode, string resourcebody, int resourcebytes) URI_Get_Callback' in cs))
+    for number, name in enumerate(('createtab', 'destroytab', 'add', 'get', 'delete',
+                                   'getkey', 'getcb'), 287):
+        decl = ' hash_%s = #%d;' % (name, number)
+        results.append(('dump/csqc-hash-' + name, decl in cs and decl not in mn))
     for ge_name in ('GE_MODELINDEX', 'GE_EFFECTS', 'GE_FRAME', 'GE_ANGLES',
                     'GE_TAGENTITY', 'GE_TAGINDEX', 'GE_TRAILEFFECTNUM'):
         results.append(('dump/csqc-%s' % ge_name,
@@ -349,6 +353,22 @@ def write_mdl(path, grouped=False):
     os.replace(path + '.tmp', path)
 
 
+def write_tag_md3(path):
+    """Two poses, one triangle and a 90-degree tag moving along local X."""
+    frame = struct.pack('<10f16s', -1,-1,-1, 1,1,1, 0,0,0, 2, b'pose')
+    tags = b''.join(struct.pack('<64s12f', b'tag_test', x,2,3, 0,1,0, -1,0,0, 0,0,1)
+                    for x in (1, 3))
+    mesh = (struct.pack('<3i6f', 0,1,2, 0,0, 1,0, 0,1) +
+            struct.pack('<12h', 0,0,0,0, 64,0,0,0, 0,64,0,0)*2)
+    surface = struct.pack('<4s64s10i', b'IDP3', b'mesh', 0,2,0,3,1,
+                          108,120,120,144,108+len(mesh)) + mesh
+    offset = 108 + len(frame)*2 + len(tags)
+    header = struct.pack('<4si64s9i', b'IDP3', 15, b'test', 0,2,1,1,0,
+                         108,108+len(frame)*2,offset,offset+len(surface))
+    with open(path, 'wb') as f:
+        f.write(header + frame*2 + tags + surface)
+
+
 def stage_fixtures(gamedir):
     written = []
     for name, (w, h, fn) in FIXTURES.items():
@@ -359,6 +379,9 @@ def stage_fixtures(gamedir):
         p = os.path.join(gamedir, 'progs', name)
         write_mdl(p, grouped)
         written.append(p)
+    p = os.path.join(gamedir, 'progs', 'hq_tag.md3')
+    write_tag_md3(p)
+    written.append(p)
     for name, data in (('hq_truncated.mdl', b'IDPO'), ('hq_unsupported.md2', b'IDP2')):
         p = os.path.join(gamedir, 'progs', name)
         with open(p, 'wb') as f:
@@ -463,9 +486,9 @@ def main():
         b = run([os.path.join(srcdir, 'build.sh'), args.fteqcc], args.timeout,
                 os.path.join(art, 'build.log'), cwd=srcdir)
         results.append(('build/fteqcc-exit-zero', b.returncode == 0))
-        results.append(('build/all-five-progs-written',
-                        b.stdout.count('Compile finished') == 5))
-        results.append(('build/no-warnings', b.stdout.count('Done. 0 warnings') == 5))
+        results.append(('build/all-eight-progs-written',
+                        b.stdout.count('Compile finished') == 8))
+        results.append(('build/no-warnings', b.stdout.count('Done. 0 warnings') == 8))
         results.append(('build/no-errors', 'error' not in b.stdout.lower()))
     else:
         results.append(('build/progs-rebuilt-this-run (pass --fteqcc)', False))
@@ -574,6 +597,17 @@ def main():
     full_shots = []
     try:
         with open(cs_path, 'wb') as f:
+            f.write(open(os.path.join(gamedir, 'scores.dat'), 'rb').read())
+        r = engine(['+map', args.map], 'scores.log')
+        check_process('scores', r, results)
+        parse_selftest(r, 'scores', 'scores', results)
+        with open(cs_path, 'wb') as f:
+            f.write(open(os.path.join(gamedir, 'hashmaps.dat'), 'rb').read())
+        r = engine(['+set', 'hq_hash_stage', '0', '+set', 'hq_hash_reset', '0',
+                    '+set', 'hq_hash_persist', '0', '+map', args.map], 'hashmaps.log')
+        check_process('hashmaps', r, results)
+        parse_selftest(r, 'hashmaps', 'hashmaps', results)
+        with open(cs_path, 'wb') as f:
             f.write(open(full_path, 'rb').read())
         for scale in (1, 2):
             previous = {os.path.join(shots, name) for name in os.listdir(shots)
@@ -627,6 +661,12 @@ def main():
             results.append(('ssqc/received-' + opcode, r.stdout.count(':' + opcode + '/') == 1))
         results.append(('ssqc/no-renderer-callback-after-disconnect',
                         r.stdout.count('csqcharness: renderer callback') == 2))
+
+        with open(cs_path, 'wb') as f:
+            f.write(open(os.path.join(gamedir, 'legacy.dat'), 'rb').read())
+        r = engine(['+map', args.map], 'legacy.log')
+        check_process('legacy', r, results)
+        parse_selftest(r, 'sscsqc', 'legacy', results, prefix='sscl/')
 
         os.remove(cs_path)
         r = engine(['+cl_nopext', '1', '+cl_shownet', '2', '+set', 'hq_ss_quit_server', '1',
@@ -708,6 +748,9 @@ def main():
             'csprogs.dat': sha256(os.path.join(gamedir, 'csprogs.dat')),
             'csfull.dat': sha256(os.path.join(gamedir, 'csfull.dat')),
             'ssprogs.dat': sha256(os.path.join(gamedir, 'ssprogs.dat')),
+            'hashmaps.dat': sha256(os.path.join(gamedir, 'hashmaps.dat')),
+            'scores.dat': sha256(os.path.join(gamedir, 'scores.dat')),
+            'legacy.dat': sha256(os.path.join(gamedir, 'legacy.dat')),
             'cssv.dat': sha256(os.path.join(gamedir, 'cssv.dat')),
             'menu.dat': sha256(os.path.join(gamedir, 'menu.dat')),
         },

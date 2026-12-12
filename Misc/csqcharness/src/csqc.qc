@@ -83,8 +83,30 @@ void() cq_surfaces =
 		getsurfacenormal(world, 99999), '0 0 0');
 };
 
+void() cq_tag =
+{
+	local entity e = spawn();
+	e.modelindex = getmodelindex("progs/hq_tag.md3");
+	e.origin = '10 20 30';
+	e.frame2 = 1;
+	e.lerpfrac = 0.5;
+	e.scale = 2;
+	st_eqf("tag/index", gettagindex(e, "tag_test"), 1);
+	v_forward = '0 1 0';
+	v_right = '1 0 0';
+	v_up = '0 0 1';
+	st_eqv("tag/position", rotatevectorsbytag(e, 1), '6 24 36');
+	st_eqv("tag/forward", v_forward, '-2 0 0');
+	st_eqv("tag/right", v_right, '0 2 0');
+	st_eqv("tag/up", v_up, '0 0 2');
+	st_eqv("tag/missing", rotatevectorsbytag(e, 2), e.origin);
+	st_eqv("tag/unchanged", v_forward, '-2 0 0');
+	remove(e);
+};
+
 void() cq_selftest =
 {
+	cq_hash();
 	st_roundedrect();
 	st_bufstr_find();
 	cq_parity_models();
@@ -99,6 +121,14 @@ void() cq_selftest =
 	cq_pic_default_flags();
 	cq_pic_flag_reuse();
 	st_serverkeyfloat();
+	st_eqf("serverkey/maxplayers", serverkeyfloat("maxplayers", -1), maxclients);
+	st_eqf("serverkey/pausestate", serverkeyfloat("pausestate", -1), 0);
+	st_ok("serverkey/protocol", serverkey("protocol") != "");
+	st_eqs("instr/match", instr("a-b-c", "-", "b"), "-b-c");
+	st_eqs("instr/miss", instr("abc", "B"), "");
+	st_eqf("pad/unsupported", gp_getlayout(1), 0);
+	st_ok("pad/layout", gp_getlayout(0) >= 0 && gp_getlayout(0) <= 4);
+	cq_tag();
 	st_eqs("serverkey/constate-active", serverkey("constate"), "active");
 	st_getgamedirinfo();
 	st_setkeybind();

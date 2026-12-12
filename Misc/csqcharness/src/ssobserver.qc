@@ -158,6 +158,26 @@ void() StartFrame =
 		obs_startframes = obs_startframes + 1;
 };
 
+float obs_sounds;
+float(float channel, string sample, vector pos, float vol, float att, float flags, float offset) CSQC_ServerSound =
+{
+#ifdef LEGACY_SOUND
+	if (sample == "misc/menu1.wav" && self == obs_replacement && channel == 2 && offset == 0)
+		obs_sounds += 1;
+#else
+	st_ok("sscl/no-legacy-when-modern", FALSE);
+#endif
+	return TRUE;
+};
+#ifndef LEGACY_SOUND
+float(float number, float channel, string sample, float vol, float att, vector pos, float pitch, float flags) CSQC_Event_Sound =
+{
+	if (sample == "misc/menu1.wav" && self == obs_replacement && self.entnum == number && channel == 2 && pitch == 100)
+		obs_sounds += 1;
+	return TRUE;
+};
+#endif
+
 void() obs_report =
 {
 	st_eqf("sscl/all-markers-seen", obs_next, SS_STEPS);
@@ -173,6 +193,7 @@ void() obs_report =
 	st_eqf("sscl/rendererrestarted-total", obs_restart_calls, 2);
 	st_ok("sscl/rendererrestarted-description", obs_renderer_valid);
 	st_eqf("sscl/nehahra-with-light", obs_nehahra_light, 1);
+	st_eqf("sscl/sound-mapped-self", obs_sounds, 1);
 	st_eqf("sscl/entity-spawn-count", obs_spawns, 1);
 	st_eqf("sscl/entity-update-count", obs_updates, 2);
 	st_eqf("sscl/entity-remove-count", obs_removes, 1);

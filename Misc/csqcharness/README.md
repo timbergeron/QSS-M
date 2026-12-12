@@ -26,6 +26,10 @@ Misc/csqcharness/
     parity_tests.qc   model handles, entity tokens, buffer search and draw flags
     full.qc          server-approved CSQC_UpdateView tests
     csfull.src       -> ../csfull.dat (temporarily installed by the runner)
+    hash_tests.qc     table operations, ownership and callback mutation
+    hashmaps.src      typed accessors, changelevel and disconnect
+    scores.src        standalone CSQC_DrawScores with the native HUD
+    legacy.src        same observer with only the legacy sound callback
     ss_shared.qc      step table shared by the SSQC lane's two halves
     sstests.qc        test game progs (server half of the SSQC lane)
     ssobserver.qc     full CSQC that watches the server's messages
@@ -43,6 +47,38 @@ committed: `hq_direct.tga`, `hq_grid.tga`, `hq_defaultarg.tga`, and
 `hq_late.tga`, which is staged a few seconds into the recovery run. They are
 removed again afterwards. `write_tga()` in `run_harness.py` is the only place
 their sizes are defined, and `pic_tests.qc` asserts those same numbers.
+
+## CSQC hash tables
+
+QSS-M advertises `FTE_QC_HASHTABLES` in CSQC. Regenerate the CSQC header to
+use builtins 287 through 293. Compile with `-D_ACCESSORS` for the optional
+`table.s[key]`, `table.f[key]`, `table.v[key]` and `table[key]` syntax.
+
+```c
+local hashtable labels = hash_createtab(64, EV_STRING);
+if (labels)
+{
+    hash_add(labels, "team", "blue");
+    print((string)hash_get(labels, "team", "unknown"));
+    hash_destroytab(labels);
+}
+```
+
+* Check creation before storing anything. Zero selects `gamestate`, which
+  defaults to strings and survives level changes on the current connection.
+  Disconnecting or ending demo playback clears it. Ordinary tables last until
+  destruction or CSQC unload. Keep VM-specific references out of `gamestate`.
+* Created tables default to vectors. Use `EV_STRING` for an owned copy of a
+  temporary string. Keys are case sensitive. Writes replace the newest match.
+  `HASH_ADD` keeps duplicates, and `HASH_REPLACE` takes precedence. The optional
+  index in `hash_get` counts from zero within the requested type, newest first.
+* QSS-M allows 1,024 created tables, up to 65,536 buckets each, with 16 MiB
+  shared across tables. Empty keys, keys or strings over 1,023 bytes, and writes
+  exceeding the budget leave the table unchanged.
+* `hash_getcb(table, visitor, optional_key)` visits matching entries and stops
+  if the visitor modifies the same table. The [FTE implementation](https://github.com/fte-team/fteqw/blob/f09ac7cccd2d713ddf881d3f1324703082c2cfe4/engine/common/pr_bgcmd.c#L2283-L2304)
+  leaves this callback empty. The differential suite compares the other six
+  operations. Local tests cover the visitor, including destruction and reuse.
 
 ## Install and build
 
@@ -99,6 +135,13 @@ generated headers, and both compiled progs -- so a result can be tied back to
 the exact inputs that produced it.
 
 ## What it checks
+
+The scores-only program exercises the native HUD with Tab released and pressed.
+The HUD suite checks server keys, string matching, controller layout bounds and
+a generated two-frame MD3 with a rotated tag. The server suite sends a sound
+from a mapped entity after QC has replaced it. The observer runs twice to check
+that the modern callback takes priority and that the legacy fallback receives
+the same entity as self.
 
 Three layers:
 
