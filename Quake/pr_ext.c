@@ -4813,6 +4813,281 @@ static void PF_whichpack(void)
 	G_INT(OFS_RETURN) = gamedir ? PR_MakeTempString(gamedir) : 0;
 }
 
+// CSQC associative arrays. Table zero belongs to the connection, all other
+// tables to the current client program. // woods #csqchash
+#define QC_HASH_REPLACE 256
+#define QC_HASH_ADD 512
+#define QC_HASH_BYTES (16u * 1024u * 1024u)
+
+typedef struct qc_hashentry_s
+{
+	struct qc_hashentry_s *next;
+	size_t bytes;
+	int type;
+	vec3_t value;
+	char key[]; // followed by the owned value for EV_STRING
+} qc_hashentry_t;
+
+typedef struct
+{
+	qc_hashentry_t **buckets;
+	int count, defaulttype;
+	unsigned revision;
+} qc_hashtable_t;
+
+static qc_hashtable_t csqc_tables[1025];
+static size_t csqc_hash_bytes;
+static qboolean csqc_hash_disconnected;
+
+static void PR_HashFreeEntry(qc_hashentry_t *entry)
+{
+	csqc_hash_bytes -= entry->bytes;
+	free(entry);
+}
+
+static void PR_HashClear(qc_hashtable_t *table)
+{
+	int i;
+	for (i = 0; i < table->count; ++i)
+	{
+		qc_hashentry_t *entry = table->buckets[i];
+		while (entry)
+		{
+			qc_hashentry_t *next = entry->next;
+			PR_HashFreeEntry(entry);
+			entry = next;
+		}
+	}
+	csqc_hash_bytes -= table->count * sizeof(*table->buckets);
+	free(table->buckets);
+	table->buckets = NULL;
+	table->count = 0;
+	table->revision++;
+}
+
+void PR_CSQC_EndGame(void)
+{
+	// A late CSQC_Shutdown must not repopulate the next server's table.
+	csqc_hash_disconnected = true;
+	PR_HashClear(&csqc_tables[0]);
+}
+
+static qboolean PR_HashInit(qc_hashtable_t *table, int count, int type)
+{
+	size_t bytes = count * sizeof(*table->buckets);
+	if (bytes > QC_HASH_BYTES - csqc_hash_bytes)
+		return false;
+	table->buckets = calloc(count, sizeof(*table->buckets));
+	if (!table->buckets)
+		return false;
+	csqc_hash_bytes += bytes;
+	table->count = count;
+	table->defaulttype = type;
+	return true;
+}
+
+static qc_hashtable_t *PR_HashTable(void)
+{
+	int id;
+	float handle = G_FLOAT(OFS_PARM0);
+	if (!qcvm->argc || !PR_IndexFromFloat(handle, countof(csqc_tables), &id) || handle != id)
+		return NULL;
+	if (!id && !csqc_hash_disconnected && !csqc_tables[0].buckets)
+		PR_HashInit(&csqc_tables[0], 256, ev_string);
+	return csqc_tables[id].buckets ? &csqc_tables[id] : NULL;
+}
+
+static qc_hashentry_t **PR_HashBucket(qc_hashtable_t *table, const char *key)
+{
+	// Match FTE's bucket order for hash_getkey.
+	unsigned hash = 0;
+	while (*key)
+		hash += (hash << 3) + (hash >> 28) + *key++;
+	return &table->buckets[hash % table->count];
+}
+
+static qc_hashentry_t **PR_HashFind(qc_hashentry_t **link, const char *key, int type, int index)
+{
+	for (; *link; link = &(*link)->next)
+		if ((!type || type == (*link)->type) && !strcmp((*link)->key, key) && !index--)
+			break;
+	return link;
+}
+
+static void PR_HashValue(const qc_hashentry_t *entry, int dest)
+{
+	if (entry->type == ev_string)
+	{
+		VectorClear(G_VECTOR(dest));
+		G_INT(dest) = PR_MakeTempString(entry->key + strlen(entry->key) + 1);
+	}
+	else
+		memcpy(G_VECTOR(dest), entry->value, sizeof(entry->value));
+}
+
+static void PF_hash_createtab(void)
+{
+	int id, count, type = ev_vector;
+	G_FLOAT(OFS_RETURN) = 0;
+	if (!PR_IndexFromFloat(G_FLOAT(OFS_PARM0), 65537, &count) ||
+		(qcvm->argc > 1 && !PR_IndexFromFloat(G_FLOAT(OFS_PARM1), 256, &type)))
+		return;
+	for (id = 1; id < (int)countof(csqc_tables); ++id)
+		if (!csqc_tables[id].buckets)
+		{
+			if (PR_HashInit(&csqc_tables[id], count < 4 ? 64 : count, type ? type : ev_vector))
+				G_FLOAT(OFS_RETURN) = id;
+			return;
+		}
+}
+
+static void PF_hash_destroytab(void)
+{
+	qc_hashtable_t *table = PR_HashTable();
+	if (table && table != &csqc_tables[0])
+		PR_HashClear(table);
+}
+
+static void PF_hash_add(void)
+{
+	qc_hashtable_t *table = PR_HashTable();
+	const char *key, *str = NULL;
+	size_t keylen, len = 0, bytes;
+	qc_hashentry_t **head, **replace = NULL, *entry;
+	int flags = 0, type;
+
+	if (!table || qcvm->argc < 3 ||
+		(qcvm->argc > 3 && !PR_IndexFromFloat(G_FLOAT(OFS_PARM3), 1024, &flags)))
+		return;
+	key = G_STRING(OFS_PARM1);
+	keylen = strlen(key) + 1;
+	if (keylen == 1 || keylen > STRINGTEMP_LENGTH)
+		return;
+	type = flags & 255;
+	if (!type)
+		type = table->defaulttype;
+	if (type == ev_string)
+	{
+		str = G_STRING(OFS_PARM2);
+		len = strlen(str) + 1;
+		if (len > STRINGTEMP_LENGTH)
+			return;
+	}
+
+	head = PR_HashBucket(table, key);
+	if (!(flags & QC_HASH_ADD) || (flags & QC_HASH_REPLACE))
+		replace = PR_HashFind(head, key, 0, 0);
+	bytes = sizeof(*entry) + keylen + len;
+	if (bytes > QC_HASH_BYTES - csqc_hash_bytes + (replace && *replace ? (*replace)->bytes : 0))
+		return;
+	entry = malloc(bytes);
+	if (!entry)
+		return;
+	entry->type = type;
+	entry->bytes = bytes;
+	memcpy(entry->key, key, keylen);
+	if (str)
+		memcpy(entry->key + keylen, str, len);
+	else
+		memcpy(entry->value, G_VECTOR(OFS_PARM2), sizeof(entry->value));
+	if (replace && *replace)
+	{
+		qc_hashentry_t *old = *replace;
+		*replace = old->next;
+		PR_HashFreeEntry(old);
+	}
+	csqc_hash_bytes += bytes;
+	entry->next = *head;
+	*head = entry;
+	table->revision++;
+}
+
+static void PF_hash_get(void)
+{
+	qc_hashtable_t *table = PR_HashTable();
+	int type = 0, index = 0;
+	if (qcvm->argc > 2)
+		memcpy(G_VECTOR(OFS_RETURN), G_VECTOR(OFS_PARM2), sizeof(vec3_t));
+	else
+		VectorClear(G_VECTOR(OFS_RETURN));
+	if (table && qcvm->argc >= 2 &&
+		(qcvm->argc < 4 || PR_IndexFromFloat(G_FLOAT(OFS_PARM3), 256, &type)) &&
+		(qcvm->argc < 5 || PR_IndexFromFloat(G_FLOAT(OFS_PARM4), INT_MAX, &index)))
+	{
+		const char *key = G_STRING(OFS_PARM1);
+		qc_hashentry_t *entry = *PR_HashFind(PR_HashBucket(table, key), key, type, index);
+		if (entry)
+			PR_HashValue(entry, OFS_RETURN);
+	}
+}
+
+static void PF_hash_delete(void)
+{
+	qc_hashtable_t *table = PR_HashTable();
+	VectorClear(G_VECTOR(OFS_RETURN));
+	if (table && qcvm->argc >= 2)
+	{
+		const char *key = G_STRING(OFS_PARM1);
+		qc_hashentry_t **link = PR_HashFind(PR_HashBucket(table, key), key, 0, 0);
+		qc_hashentry_t *entry = *link;
+		if (entry)
+		{
+			PR_HashValue(entry, OFS_RETURN);
+			*link = entry->next;
+			PR_HashFreeEntry(entry);
+			table->revision++;
+		}
+	}
+}
+
+static void PF_hash_getkey(void)
+{
+	qc_hashtable_t *table = PR_HashTable();
+	int i, index;
+	G_INT(OFS_RETURN) = 0;
+	if (!table || qcvm->argc < 2 || !PR_IndexFromFloat(G_FLOAT(OFS_PARM1), INT_MAX, &index))
+		return;
+	for (i = 0; i < table->count; ++i)
+		for (qc_hashentry_t *entry = table->buckets[i]; entry; entry = entry->next)
+			if (!index--)
+			{
+				G_INT(OFS_RETURN) = PR_MakeTempString(entry->key);
+				return;
+			}
+}
+
+static void PF_hash_getcb(void)
+{
+	qc_hashtable_t *table = PR_HashTable();
+	func_t callback = G_FUNCTION(OFS_PARM1);
+	char filter[STRINGTEMP_LENGTH];
+	int argc = qcvm->argc, oldself = pr_global_struct->self;
+	unsigned revision;
+
+	if (!table || argc < 2 || !callback || callback >= (unsigned)qcvm->progs->numfunctions ||
+		qcvm->functions[callback].first_statement <= 0)
+		return;
+	// A callback can overwrite all QC parameters and rotate the temp string pool.
+	if (argc > 2 && q_strlcpy(filter, G_STRING(OFS_PARM2), sizeof(filter)) >= sizeof(filter))
+		return;
+	revision = table->revision;
+	for (int i = 0; i < table->count; ++i)
+		for (qc_hashentry_t *entry = table->buckets[i]; entry; entry = entry->next)
+		{
+			if (argc > 2 && strcmp(entry->key, filter))
+				continue;
+			G_INT(OFS_PARM0) = PR_MakeTempString(entry->key);
+			PR_HashValue(entry, OFS_PARM1);
+			qcvm->argc = 2;
+			PR_ExecuteProgram(callback);
+			qcvm->argc = argc;
+			pr_global_struct->self = oldself;
+			// Even destroying and recreating the same slot invalidates entry.
+			if (revision != table->revision)
+				return;
+		}
+}
+
 //string buffers
 
 struct strbuf {
@@ -12910,13 +13185,13 @@ static struct
 	{"frametoname",		PF_frametoname,		PF_frametoname,		284,	PF_frametoname,0, "string(float modidx, float framenum)"},
 //	{"skintoname",		PF_skintoname,		PF_skintoname,		285,	PF_NoMenu, "string(float modidx, float skin)"},
 //	{"resourcestatus",	PF_NoSSQC,			PF_resourcestatus,	286,	PF_NoMenu, D("float(float resourcetype, float tryload, string resourcename)", "resourcetype must be one of the RESTYPE_ constants. Returns one of the RESSTATE_ constants. Tryload 0 is a query only. Tryload 1 will attempt to reload the content if it was flushed.")},
-//	{"hash_createtab",	PF_hash_createtab,	PF_hash_createtab,	287,	PF_NoMenu, D("hashtable(float tabsize, optional float defaulttype)", "Creates a hash table object with at least 'tabsize' slots. hash table with index 0 is a game-persistant table and will NEVER be returned by this builtin (except as an error return).")},
-//	{"hash_destroytab",	PF_hash_destroytab,	PF_hash_destroytab,	288,	PF_NoMenu, D("void(hashtable table)", "Destroys a hash table object.")},
-//	{"hash_add",		PF_hash_add,		PF_hash_add,		289,	PF_NoMenu, D("void(hashtable table, string name, __variant value, optional float typeandflags)", "Adds the given key with the given value to the table.\nIf flags&HASH_REPLACE, the old value will be removed, if not set then multiple values may be added for a single key, they won't overwrite.\nThe type argument describes how the value should be stored and saved to files. While you can claim that all variables are just vectors, being more precise can result in less issues with tempstrings or saved games.")},
-//	{"hash_get",		PF_hash_get,		PF_hash_get,		290,	PF_NoMenu, D("__variant(hashtable table, string name, optional __variant deflt, optional float requiretype, optional float index)", "looks up the specified key name in the hash table. returns deflt if key was not found. If stringsonly=1, the return value will be in the form of a tempstring, otherwise it'll be the original value argument exactly as it was. If requiretype is specified, then values not of the specified type will be ignored. Hurrah for multiple types with the same name.")},
-//	{"hash_delete",		PF_hash_delete,		PF_hash_delete,		291,	PF_NoMenu, D("__variant(hashtable table, string name)", "removes the named key. returns the value of the object that was destroyed, or 0 on error.")},
-//	{"hash_getkey",		PF_hash_getkey,		PF_hash_getkey,		292,	PF_NoMenu, D("string(hashtable table, float idx)", "gets some random key name. add+delete can change return values of this, so don't blindly increment the key index if you're removing all.")},
-//	{"hash_getcb",		PF_hash_getcb,		PF_hash_getcb,		293,	PF_NoMenu, D("void(hashtable table, void(string keyname, __variant val) callback, optional string name)", "For each item in the table that matches the name, call the callback. if name is omitted, will enumerate ALL keys."), true},
+	{"hash_createtab", PF_NoSSQC, PF_hash_createtab, 287, PF_NoMenu, D("hashtable(float tabsize, optional float defaulttype)", "Create a table with up to 65536 buckets. Defaults to EV_VECTOR. Up to 1024 tables share 16 MiB. Check for zero on failure before writing, since zero selects gamestate.")},
+	{"hash_destroytab", PF_NoSSQC, PF_hash_destroytab, 288, PF_NoMenu, D("void(hashtable table)", "Free a created table. Table zero persists across maps on this connection.")},
+	{"hash_add", PF_NoSSQC, PF_hash_add, 289, PF_NoMenu, D("void(hashtable table, string name, __variant value, optional float typeandflags)", "Replace the newest match unless HASH_ADD is set. HASH_REPLACE takes precedence. EV_STRING copies the text. Empty keys, keys or strings over 1023 bytes and writes exceeding the memory budget are ignored.")},
+	{"hash_get", PF_NoSSQC, PF_hash_get, 290, PF_NoMenu, D("__variant(hashtable table, string name, optional __variant deflt, optional float requiretype, optional float index)", "Return the zero-based matching value, newest first, or the default. Type zero matches all types.")},
+	{"hash_delete", PF_NoSSQC, PF_hash_delete, 291, PF_NoMenu, D("__variant(hashtable table, string name)", "Remove and return the newest match, or zero.")},
+	{"hash_getkey", PF_NoSSQC, PF_hash_getkey, 292, PF_NoMenu, D("string(hashtable table, float idx)", "Return a key by zero-based index. Changes may reorder keys.")},
+	{"hash_getcb", PF_NoSSQC, PF_hash_getcb, 293, PF_NoMenu, D("void(hashtable table, void(string keyname, __variant val) callback, optional string name)", "Visit all entries or those with the given key. Enumeration stops if the callback modifies this table.")},
 	{"checkcommand",	PF_checkcommand,	PF_checkcommand,	294,	PF_checkcommand,294, D("float(string name)", "Checks to see if the supplied name is a valid command, cvar, or alias. Returns 0 if it does not exist.")},
 	{"argescape",		PF_argescape,		PF_argescape,		295,	PF_argescape,295, D("string(string s)", "Quotes one console argument. Returns null if it contains a quote or a line break, or exceeds the temp-string limit.")},
 //	{"clusterevent",	PF_clusterevent,	PF_NoCSQC,			0,		PF_NoMenu, D("void(string dest, string from, string cmd, string info)", "Only functions in mapcluster mode. Sends an event to whichever server the named player is on. The destination server can then dispatch the event to the client or handle it itself via the SV_ParseClusterEvent entrypoint. If dest is empty, the event is broadcast to ALL servers. If the named player can't be found, the event will be returned to this server with the cmd prefixed with 'error:'.")},
@@ -13423,6 +13698,7 @@ static const qcextension_t qcextensions[] =
 	{"FTE_QC_DIGEST_SHA512"},
 	{"FTE_QC_FS_SEARCH_SIZEMTIME"},
 	{"FTE_QC_HARDWARECURSORS"},
+	{"FTE_QC_HASHTABLES", NULL, NULL, QCEVM_CS},
 	{"FTE_QC_INFOKEY",			PR_NotQEX},
 	{"FTE_QC_INTCONV"},
 	{"FTE_QC_MULTICAST",		PR_NotQEX},
@@ -13699,6 +13975,9 @@ void PR_ShutdownExtensions(void)
 	tokenize_flush();
 	if (qcvm == &cl.qcvm)
 	{
+		for (int i = 1; i < (int)countof(csqc_tables); ++i)
+			if (csqc_tables[i].buckets)
+				PR_HashClear(&csqc_tables[i]);
 		free(csqcmapentitystring);
 		csqcmapentitystring = NULL;
 		csqcmapentitydata = NULL;
@@ -13840,6 +14119,7 @@ void PR_EnableExtensions(ddef_t *pr_globaldefs)
 	//replace standard builtins with new replacement extended ones and selectively populate references to module-specific entrypoints.
 	if (qcvm == &cl.qcvm)
 	{	//csqc
+		csqc_hash_disconnected = false;
 		for (i = 0; i < sizeof(extensionbuiltins) / sizeof(extensionbuiltins[0]); i++)
 		{
 			int num = (extensionbuiltins[i].documentednumber);
@@ -14185,7 +14465,7 @@ void PR_DumpPlatform_f(void)
 		fprintf(f, "#endif\n");
 	}
 
-	fprintf(f, "\n\n//Some custom types (that might be redefined as accessors by fteextensions.qc, although we don't define any methods here)\n");
+	fprintf(f, "\n\n//Custom types and optional FTEQCC accessors\n");
 	fprintf(f, "#ifdef _ACCESSORS\n");
 	fprintf(f, "accessor strbuf:float;\n");
 	fprintf(f, "accessor searchhandle:float;\n");
@@ -14582,6 +14862,12 @@ void PR_DumpPlatform_f(void)
 		fprintf(f, "const float VIEWPVS_IGNOREPVS = %i;	/* send this client every entity regardless of visibility. */\n", VIEWPVS_IGNOREPVS);
 	}
 	//these can be used for both custom stats and for reflection
+	if (targs & CS)
+	{
+		fprintf(f, "hashtable gamestate; // table 0, persists across maps on this connection\n");
+		fprintf(f, "const float HASH_ADD = %i;\n", QC_HASH_ADD);
+		fprintf(f, "const float HASH_REPLACE = %i;\n", QC_HASH_REPLACE);
+	}
 	fprintf(f, "const float EV_VOID = %i;\n", ev_void);
 	fprintf(f, "const float EV_STRING = %i;\n", ev_string);
 	fprintf(f, "const float EV_FLOAT = %i;\n", ev_float);
@@ -14805,6 +15091,18 @@ void PR_DumpPlatform_f(void)
 		if (j)
 			fprintf(f, "*/\n");
 	}
+
+	if (targs & CS)
+		fprintf(f, "\n#ifdef _ACCESSORS\naccessor hashtable : float\n{\n"
+			"	inline get vector v[string key] = {return hash_get(this, key, '0 0 0', EV_VECTOR);};\n"
+			"	inline set vector v[string key] = {hash_add(this, key, value, HASH_REPLACE|EV_VECTOR);};\n"
+			"	inline get string s[string key] = {return hash_get(this, key, \"\", EV_STRING);};\n"
+			"	inline set string s[string key] = {hash_add(this, key, value, HASH_REPLACE|EV_STRING);};\n"
+			"	inline get float f[string key] = {return hash_get(this, key, 0.0, EV_FLOAT);};\n"
+			"	inline set float f[string key] = {hash_add(this, key, value, HASH_REPLACE|EV_FLOAT);};\n"
+			"	inline get __variant[string key] = {return hash_get(this, key, __NULL__);};\n"
+			"	inline set __variant[string key] = {hash_add(this, key, value, HASH_REPLACE);};\n"
+			"};\n#endif\n");
 
 	if (targs & 2)
 	{

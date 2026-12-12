@@ -2387,6 +2387,7 @@ void CL_StopPlayback (void)
 		return;
 	}
 
+	PR_CSQC_EndGame();
 	// Also reached from CL_Disconnect; restore is idempotent.
 	Cvar_MapLock_RestoreAll ();
 	V_MapScoped_RestoreServerStuff ();

@@ -922,6 +922,7 @@ static void CL_WriteTransferAnnouncement(const char *host)
 
 static void CL_DisconnectInternal(const char *transferhost)
 {
+	PR_CSQC_EndGame();
 	cl.sysinfo_reply.pending = false;
 	CL_Translate_Reset();
 	CL_ConnectTimingCancel();
