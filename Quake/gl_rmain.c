@@ -120,7 +120,7 @@ cvar_t	gl_caustics = {"gl_caustics", ".5", CVAR_ARCHIVE}; // woods #caustics
 cvar_t	r_grass = {"r_grass", "0", CVAR_ARCHIVE}; // woods #grass
 cvar_t	r_grass_tex = {"r_grass_tex", "ground1_1,ground1_6,wgrnd1_6,wgrass1_1", CVAR_ARCHIVE}; // woods #grass
 cvar_t	gl_overbright_models = {"gl_overbright_models", "1", CVAR_ARCHIVE};
-cvar_t	r_lightmap_extra4 = {"r_lightmap_extra4", "0", CVAR_ARCHIVE}; // approximate ericw light -extra4 sampling clientside
+cvar_t	r_lightmap_extra4 = {"r_lightmap_extra4", "0", CVAR_ARCHIVE}; // approximate ericw light -extra4 sampling clientside; 1 = auto (skip decoupled or fine-scale lightmaps), 2 = always
 cvar_t	r_textureless_dither = {"r_textureless_dither", "0", CVAR_ARCHIVE}; // dither textureless world lighting to hide 8-bit bands
 cvar_t    r_aliaslightcache = {"r_aliaslightcache", "1", CVAR_ARCHIVE}; // tb -- cache unmoving alias model lightpoint samples
 cvar_t	r_model_light_desat = {"r_model_light_desat", "-2", CVAR_ARCHIVE}; // woods #dedat

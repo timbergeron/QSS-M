@@ -3520,7 +3520,7 @@
   {
    "name": "r_lightmap_extra4",
    "short": "Smooths legacy lightmaps like ericw-tools -extra4, while bounding samples to each surface to prevent bleeding",
-   "long": "Enables bounded multi-sample filtering that approximates ericw-tools -extra4 smoothing for legacy lightmaps, defaulting to 0. Sampling is clamped to each surface's lightmap bounds to avoid bleeding from neighboring atlas regions"
+   "long": "Enables bounded multi-sample filtering that approximates ericw-tools -extra4 smoothing for legacy lightmaps, defaulting to 0. 1 applies it automatically except on maps with decoupled lightmaps or lightmaps finer than 16 texels per luxel, which don't need it, and 2 always applies it. Sampling is clamped to each surface's lightmap bounds to avoid bleeding from neighboring atlas regions"
   },
   {
    "name": "r_lightmap_format",

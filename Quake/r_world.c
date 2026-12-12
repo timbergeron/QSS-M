@@ -1008,6 +1008,9 @@ static qboolean GLWater_EnsureShader (int mode);
 
 static qboolean R_LightmapExtra4BoundsEnabled (void)
 {
+	// 1 = auto: skip maps whose lightmaps are already decoupled or finer than 16 texels per luxel; 2 = always
+	if (r_lightmap_extra4.value == 1.0f && (!cl.worldmodel || cl.worldmodel->lightmap_modern))
+		return false;
 	return r_lightmap_extra4.value != 0.0f && gl_bmodel_lmbounds_vbo != 0 && !R_LightmapBandingActive ();
 }
 

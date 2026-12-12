@@ -3762,6 +3762,8 @@ static void Mod_LoadFaces (lump_t *l, qboolean bsp2)
 		Con_DWarning ("%i faces exceeds standard limit of 32767.\n", count);
 	//johnfitz
 
+	loadmodel->lightmap_modern = false;
+
 	if (!mod_ignorelmscale.value && count > 0)
 	{
 		decoupledlm = Q1BSPX_FindLump("DECOUPLED_LM", &lumpsize); //RGB packed data
@@ -3899,9 +3901,14 @@ static void Mod_LoadFaces (lump_t *l, qboolean bsp2)
 		{
 			Mod_ApplyDecoupledLM(out, decoupledlm, loadmodel->name, &lofs);
 			decoupledlm++;
+			loadmodel->lightmap_modern = true;
 		}
 		else
+		{
 			CalcSurfaceExtents (out, shift);
+			if (shift < 4 && lofs != -1)
+				loadmodel->lightmap_modern = true;
+		}
 
 		is_world_surface = world_count > 0 && surfnum >= world_first && surfnum < world_end;
 		calc_surface_area = is_world_surface && out->plane && out->texinfo && out->texinfo->texture;
