@@ -476,6 +476,8 @@ qboolean Host_AppendDownloadData(client_t *client, sizebuf_t *buf);
 int Host_DistributeChunkDownloadAllowance(int *allowances, int maxclients);
 void Host_DownloadAck(client_t *client);
 void CL_ClearIgnoredChats(void);
+const char *CL_IgnoredChatName(int index);
+qboolean CL_IsChatIgnored(int slot, const char *name);
 void CL_UpdateIgnoredChatSlot(int slot, const char *name);
 qboolean CL_ShouldIgnoreChatPrint(const char *text);
 

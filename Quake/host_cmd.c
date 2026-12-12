@@ -281,24 +281,14 @@ static int CL_FindIgnoredNameSlot(const char *arg, char *resolved_name, size_t r
 
 static qboolean CL_AddIgnoredName(const char *name, int player_slot)
 {
-	int free_slot = -1;
-	int i;
+	int free_slot;
 
-	for (i = 0; i < MAX_SCOREBOARD; i++)
-	{
-		if (!cl_chat_ignored_active[i])
-		{
-			if (free_slot < 0)
-				free_slot = i;
-			continue;
-		}
-
-		if ((player_slot >= 0 && cl_chat_ignored_slots[i] == player_slot) ||
-			!q_strcasecmp(cl_chat_ignored_names[i], name))
-			return false;
-	}
-
-	if (free_slot < 0)
+	if (CL_IsChatIgnored(player_slot, name))
+		return false;
+	for (free_slot = 0; free_slot < MAX_SCOREBOARD; free_slot++)
+		if (!cl_chat_ignored_active[free_slot])
+			break;
+	if (free_slot == MAX_SCOREBOARD)
 		return false;
 
 	q_strlcpy(cl_chat_ignored_names[free_slot], name, sizeof(cl_chat_ignored_names[free_slot]));
@@ -326,6 +316,22 @@ static qboolean CL_RemoveIgnoredName(const char *name)
 		return true;
 	}
 
+	return false;
+}
+
+const char *CL_IgnoredChatName(int index)
+{
+	return index >= 0 && index < MAX_SCOREBOARD && cl_chat_ignored_active[index]
+		? cl_chat_ignored_names[index] : "";
+}
+
+qboolean CL_IsChatIgnored(int slot, const char *name)
+{
+	int i;
+	for (i = 0; i < MAX_SCOREBOARD; i++)
+		if (cl_chat_ignored_active[i] && ((slot >= 0 && cl_chat_ignored_slots[i] == slot) ||
+			!q_strcasecmp(cl_chat_ignored_names[i], name)))
+			return true;
 	return false;
 }
 
@@ -12707,7 +12713,7 @@ qboolean CompleteMapSize (const char *partial, void *unused)
 	return false;
 }
 
-static edict_t	*FindViewthing (void)
+static edict_t	*FindViewthing (qboolean quiet)
 {
 	int		i;
 	edict_t	*e = NULL;
@@ -12738,7 +12744,8 @@ static edict_t	*FindViewthing (void)
 	if (i == qcvm->num_edicts)
 	{
 		e = NULL;
-		Con_Printf ("No viewthing on map\n");
+		if (!quiet)
+			Con_Printf ("No viewthing on map\n");
 	}
 
 	PR_SwitchQCVM(NULL);
@@ -12755,7 +12762,7 @@ static void Host_Viewmodel_f (void)
 	edict_t	*e;
 	qmodel_t	*m;
 
-	e = FindViewthing ();
+	e = FindViewthing (false);
 	if (!e)
 		return;
 
@@ -12779,6 +12786,40 @@ static void Host_Viewmodel_f (void)
 	PR_SwitchQCVM(NULL);
 }
 
+// Match cached frame labels without loading a model while the user types.
+static void Host_Viewframe_Completion (const char *partial)
+{
+	edict_t *e;
+	qmodel_t *model;
+	aliashdr_t *hdr;
+	int i, index;
+
+	if (Cmd_Argc() != 2 || !sv.active || isDedicated || qcvm)
+		return;
+	e = FindViewthing(true);
+	if (!e || !(e->v.modelindex > 0 && e->v.modelindex < MAX_MODELS))
+		return;
+	index = (int)e->v.modelindex;
+	model = cl.model_precache[index];
+	if (!model)
+		return;
+	hdr = model->type == mod_alias ? (aliashdr_t *)model->cache.data : NULL;
+	for (i = 0; i < model->numframes; i++)
+	{
+		char name[sizeof(hdr->frames[0].name) + 1] = {0};
+		const char *num = va("%d", i);
+		if (hdr && i < hdr->numframes)
+			memcpy(name, hdr->frames[i].name, sizeof(name) - 1);
+		if (Con_Match(num, partial))
+			Con_AddToTabList(num, partial, *name ? name : NULL, NULL);
+		else if (*name && Con_Match(name, partial))
+		{
+			Con_SetTabHintDisplayOnly();
+			Con_AddToTabListMatched(num, partial, name, NULL, name);
+		}
+	}
+}
+
 /*
 ==================
 Host_Viewframe_f
@@ -12790,7 +12831,7 @@ static void Host_Viewframe_f (void)
 	int		f;
 	qmodel_t	*m;
 
-	e = FindViewthing ();
+	e = FindViewthing (false);
 	if (!e)
 		return;
 	m = cl.model_precache[(int)e->v.modelindex];
@@ -12833,7 +12874,7 @@ static void Host_Viewnext_f (void)
 	edict_t	*e;
 	qmodel_t	*m;
 
-	e = FindViewthing ();
+	e = FindViewthing (false);
 	if (!e)
 		return;
 	m = cl.model_precache[(int)e->v.modelindex];
@@ -12857,7 +12898,7 @@ static void Host_Viewprev_f (void)
 	edict_t	*e;
 	qmodel_t	*m;
 
-	e = FindViewthing ();
+	e = FindViewthing (false);
 	if (!e)
 		return;
 
@@ -13942,6 +13983,11 @@ void Host_InitCommands (void)
 
 	Cmd_AddCommand ("viewmodel", Host_Viewmodel_f);
 	Cmd_AddCommand ("viewframe", Host_Viewframe_f);
+	{
+		cmd_function_t *cmd = Cmd_FindCommand("viewframe");
+		if (cmd)
+			cmd->completion = Host_Viewframe_Completion;
+	}
 	Cmd_AddCommand ("viewnext", Host_Viewnext_f);
 	Cmd_AddCommand ("viewprev", Host_Viewprev_f);
 

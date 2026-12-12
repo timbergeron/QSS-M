@@ -4001,6 +4001,16 @@ static qboolean Con_OpenQuoteIsCvarValue(const char* command_start, const char* 
 
 	while (*p && q_isspace((unsigned char)*p))
 		p++;
+	if (*p && (!q_strcasecmp(name, "set") || !q_strcasecmp(name, "seta")))
+	{
+		name = p;
+		while (*p && !q_isspace((unsigned char)*p))
+			p++;
+		if (*p)
+			*p++ = '\0';
+		while (*p && q_isspace((unsigned char)*p))
+			p++;
+	}
 	if (*p)
 		return false;
 
@@ -4112,6 +4122,11 @@ static const char* ParseCommand (void)
 	}
 
 	Cmd_TokenizeString (buf);
+	// Let the cvar's own handler see the same arguments as a direct assignment.
+	if ((Cmd_Argc() >= 3 || (Cmd_Argc() == 2 && end != buf && end[-1] == ' ')) &&
+		(!q_strcasecmp(Cmd_Argv(0), "set") || !q_strcasecmp(Cmd_Argv(0), "seta")) &&
+		Cvar_FindVar(Cmd_Argv(1)))
+		Cmd_TokenizeString(Cmd_Args());
 	// last arg should always be the one we're trying to complete,
 	// so we add a new empty one if the command ends with a space
 	if (end != buf && end[-1] == ' ' && !open_quote_cvar_value)
@@ -4401,6 +4416,9 @@ static qboolean CompleteFileListDemo (const char* partial, void* param) // woods
 	filelist_item_t* completed_demos = NULL;
 	char currentDateStr[80];
 
+	qboolean loop = !q_strcasecmp(Cmd_Argv(0), "startdemos");
+	if (loop && Cmd_Argc() > MAX_DEMOS + 1)
+		return true;
 	ContentList_EnsureInit(list);
 
 	// Get current date/time for the last demo aliases
@@ -4425,7 +4443,7 @@ static qboolean CompleteFileListDemo (const char* partial, void* param) // woods
 	for (file = *list; file; file = file->next)
 	{
 		const char *name = CompleteDemo_StripDemosPrefix(file->name);
-		if (!CompleteDemo_ListContains(completed_demos, name))
+		if ((!loop || strlen(name) < MAX_DEMONAME) && !CompleteDemo_ListContains(completed_demos, name))
 		{
 			Con_AddToTabList(name, partial, NULL, file->data);
 			FileList_Add(name, NULL, &completed_demos);
@@ -4435,7 +4453,7 @@ static qboolean CompleteFileListDemo (const char* partial, void* param) // woods
 	CompleteDemo_BuildSubdirList(&subdir_demos);
 	for (file = subdir_demos; file; file = file->next)
 	{
-		if (!CompleteDemo_ListContains(completed_demos, file->name))
+		if ((!loop || strlen(file->name) < MAX_DEMONAME) && !CompleteDemo_ListContains(completed_demos, file->name))
 		{
 			Con_AddToTabList(file->name, partial, NULL, file->data);
 			FileList_Add(file->name, NULL, &completed_demos);
@@ -4607,9 +4625,13 @@ static qboolean CompleteAliasEditList(const char* partial, void* unused) // wood
 	if (Cmd_Argc() != 2)
 		return false;
 
-	// Start from the first alias in the linked list
 	for (alias = cmd_alias; alias; alias = alias->next)
-		Con_AddToTabList(alias->name, partial, "alias", NULL); // #demolistsort add arg
+	{
+		char definition[96];
+		q_strlcpy(definition, alias->value, sizeof(definition));
+		definition[strcspn(definition, "\r\n")] = 0;
+		Con_AddToTabList(alias->name, partial, *definition ? definition : "alias", NULL);
+	}
 
 	return true;
 }
@@ -4714,23 +4736,6 @@ static qboolean CompleteIfExists (const char* partial, void* unused) // woods #i
 		return true;
 	}
 	return false;
-}
-
-static qboolean CompleteCvarArcList(const char* partial, void* unused) // woods #iwtabcomplete
-{
-	cvar_t* cvar;
-
-	if (Cmd_Argc() != 2)
-		return false;
-
-	cvar = Cvar_FindVarAfter("", CVAR_NONE);
-	for (; cvar; cvar = cvar->next)
-	{
-		if (!(cvar->flags & CVAR_ARCHIVE))
-			Con_AddToTabList(cvar->name, partial, "cvar", NULL);
-	}
-
-	return true;
 }
 
 static qboolean CompleteCommandList (const char* partial, void* unused) // woods #iwtabcomplete
@@ -6156,26 +6161,25 @@ static qboolean CompleteIP(const char* partial, void* unused) // woods
 	return true;
 }
 
-static qboolean CompleteClients(const char* partial, void* unused) // woods
+static qboolean CompletePlayerNames(const char *partial, qboolean forwarded)
 {
 	char unfun_partial[32];
 	const char *match_partial;
 	int i;
 
-	if (Cmd_Argc() != 2)
-		return false;
+	qboolean ignore = !forwarded && !q_strcasecmp(Cmd_Argv(0), "ignore");
+	qboolean unignore = !forwarded && !q_strcasecmp(Cmd_Argv(0), "unignore");
 
-	// Only suggest names if we're connected to a server
-	if (cls.state != ca_connected && cl.maxclients < 1)
+	if (Cmd_Argc() != (forwarded ? 3 : 2))
 		return false;
+	if (cls.state != ca_connected || !cl.scores)
+		return true;
 
 	match_partial = Con_DequakePartial (partial, unfun_partial, sizeof(unfun_partial));
 
-	// Loop through all possible players
-	for (i = 0; i < cl.maxclients; i++)
+	for (i = 0; i < (unignore ? MAX_SCOREBOARD : cl.maxclients); i++)
 	{
-		scoreboard_t* s = &cl.scores[i];
-		const char* colored_name = s->name;
+		const char* colored_name = unignore ? CL_IgnoredChatName(i) : cl.scores[i].name;
 		char trimmed_name[16];
 		int true_end = 0;
 		int last_char = 0;
@@ -6184,8 +6188,10 @@ static qboolean CompleteClients(const char* partial, void* unused) // woods
 		int trim_len;
 		int j;
 
-		// Skip empty slots
 		if (!colored_name[0])
+			continue;
+		if (ignore && (i == (cl.realviewentity > 0 ? cl.realviewentity : cl.viewentity) - 1 ||
+			CL_IsChatIgnored(i, colored_name)))
 			continue;
 
 		// Scan the entire name first to find the true last character
@@ -6223,14 +6229,28 @@ static qboolean CompleteClients(const char* partial, void* unused) // woods
 	return true;
 }
 
+static qboolean CompleteClients(const char *partial, void *unused)
+{
+	return CompletePlayerNames(partial, false);
+}
+
 static qboolean CompleteCmd(const char* partial, void* unused)
 {
 	if (Cmd_Argc() == 2)
 		return CompleteGeneralList(partial, unused);
 
-	if (Cmd_Argc() == 3 &&
-		(!q_strcasecmp(Cmd_Argv(1), "ignore") || !q_strcasecmp(Cmd_Argv(1), "unignore")))
-		return CompleteClients(partial, NULL);
+	if (Cmd_Argc() == 3)
+	{
+		const char *cmd = Cmd_Argv(1);
+		if (!q_strcasecmp(cmd, "ignore") || !q_strcasecmp(cmd, "unignore") ||
+			!q_strcasecmp(cmd, "tell") || !q_strcasecmp(cmd, "kick"))
+			return CompletePlayerNames(partial, true);
+		if (!q_strcasecmp(cmd, "map") || !q_strcasecmp(cmd, "changelevel"))
+		{
+			Con_MapName_Completion_f(NULL, partial);
+			return true;
+		}
+	}
 
 	return false;
 }
@@ -6260,6 +6280,11 @@ CompleteRecord
 */
 static qboolean CompleteRecord(const char* partial, void* unused)
 {
+	if (Cmd_Argc() == 3)
+	{
+		Con_MapName_Completion_f(NULL, partial);
+		return true;
+	}
 	if (Cmd_Argc() != 2)
 		return false;
 
@@ -6832,6 +6857,14 @@ static void Con_AddPathTreeToTabList (const char *partial, const char *root,
 		Con_AddToTabList (tree->names[i], partial, type, NULL); // tab list drops duplicates
 }
 
+static qboolean CompleteLoadLoc (const char *partial, void *unused)
+{
+	static const char *const exts[] = { "loc", NULL };
+	if (Cmd_Argc() == 2)
+		Con_AddPathTreeToTabList(partial, "locs", exts, false, NULL);
+	return true;
+}
+
 static const char *const *Con_MusicExts (void)
 {
 	static const char *exts[16];
@@ -6892,8 +6925,19 @@ static void Con_AddPlayerSlotsToTabList (const char *partial)
 {
 	int i;
 
-	if (cls.state != ca_connected)
+	const client_t *local = NULL;
+	char decoded[64];
+	const char *match = Con_DequakePartial(partial, decoded, sizeof(decoded));
+
+	if (cls.state != ca_connected || !cl.scores)
 		return;
+	if (sv.active && !q_strcasecmp(Cmd_Argv(0), "vignore"))
+		for (i = 0; i < svs.maxclients; i++)
+			if (svs.clients[i].active && SV_IsLocalClient(&svs.clients[i]))
+			{
+				local = &svs.clients[i];
+				break;
+			}
 	for (i = 0; i < cl.maxclients && i < MAX_SCOREBOARD; i++)
 	{
 		char num[8];
@@ -6901,7 +6945,18 @@ static void Con_AddPlayerSlotsToTabList (const char *partial)
 		if (!cl.scores[i].name[0])
 			continue;
 		q_snprintf (num, sizeof (num), "%d", i);
-		Con_AddToTabList (num, partial, cl.scores[i].name, NULL);
+		const char *name = cl.scores[i].name;
+		char plain[64], label[96];
+		const char *search = Con_DequakePartial(name, plain, sizeof(plain));
+		q_snprintf(label, sizeof(label), "%s%s", name, !local ? "" :
+			(local->voip.mute[i >> 3] & (1 << (i & 7))) ? " (muted)" : " (unmuted)");
+		if (Con_Match(num, partial))
+			Con_AddToTabList(num, partial, label, NULL);
+		else if (Con_Match(search, match))
+		{
+			Con_SetTabHintDisplayOnly();
+			Con_AddToTabListMatched(num, match, label, NULL, search);
+		}
 	}
 }
 
@@ -7113,11 +7168,12 @@ static const arg_completion_type_t arg_completion_types[] =
 	{ "map",					CompleteFileList,		&extralevels },
 	{ "maps",					CompleteFileList,		&extralevels },
 	{ "changelevel",			CompleteFileList,		&extralevels },
-	{ "loadloc",				CompleteFileList,		&extralevels },
+	{ "loadloc",				CompleteLoadLoc,		NULL },
 	{ "entdump",				CompleteFileList,		&extralevels },
 	{ "game",					CompleteFileList,		&modlist },
 	{ "gamedir",				CompleteFileList,		&modlist },
 	{ "modvote",				CompleteFileList,		&modlist },
+	{ "startdemos",				CompleteFileListDemo,	&demolist },
 	{ "playdemo",				CompleteFileListDemo,	&demolist },
 	{ "timedemo",				CompleteFileListDemo,	&demolist },
 	{ "jumpdemo",				CompleteJumpDemo,		NULL },
@@ -7145,8 +7201,8 @@ static const arg_completion_type_t arg_completion_types[] =
 	{ "reset",					CompleteCvarList,		NULL },
 	{ "toggle",					CompleteCvarList,		NULL },
 	{ "cycle",					CompleteCvarList,		NULL },
-	{ "set",					CompleteCvarArcList,	NULL },
-	{ "seta",					CompleteCvarArcList,	NULL },
+	{ "set",					CompleteCvarList,		NULL },
+	{ "seta",					CompleteCvarList,		NULL },
 	{ "cmdtoggle",				CompleteCommandList,	NULL },
 	{ "cmdcycle",				CompleteCommandList,	NULL },
 	{ "if",						CompleteIf,				NULL },
@@ -7161,6 +7217,7 @@ static const arg_completion_type_t arg_completion_types[] =
 	{ "sv_protocol",			CompleteProtocols,		NULL },
 	{ "saveloc",				CompleteCurrentMap,		NULL },
 	{ "addloc",					CompleteAddLoc,			NULL },
+	{ "alias",					CompleteAliasEditList,	NULL },
 	{ "aliasedit",				CompleteAliasEditList,	NULL },
 	{ "qwmaplist",				CompleteQWMapList,		NULL },
 	{ "download",				CompleteDownload,		NULL },

@@ -2550,7 +2550,7 @@ void SV_VoiceReadPacket(client_t *client)
 		}
 		else if (vt == VT_NONMUTED)
 		{
-			if (client->voip.mute[j>>3] & (1<<(j&3)))
+			if (client->voip.mute[j>>3] & (1<<(j&7)))
 				continue;
 		}
 		else if (vt >= VT_PLAYERSLOT0)
@@ -2559,7 +2559,7 @@ void SV_VoiceReadPacket(client_t *client)
 				continue;
 		}
 
-		ring->receiver[j>>3] |= 1<<(j&3);
+		ring->receiver[j>>3] |= 1<<(j&7);
 	}
 }
 void SV_VoiceInitClient(client_t *client)
@@ -2595,10 +2595,10 @@ void SV_VoiceSendPacket(client_t *client, sizebuf_t *buf)
 
 		/*figure out if it was for us*/
 		send = false;
-		if (ring->receiver[clno>>3] & (1<<(clno&3)))
+		if (ring->receiver[clno>>3] & (1<<(clno&7)))
 			send = true;
 
-		if (client->voip.mute[ring->sender>>3] & (1<<(ring->sender&3)))
+		if (client->voip.mute[ring->sender>>3] & (1<<(ring->sender&7)))
 			send = false;
 
 		if (ring->sender == clno && !sv_voip_echo.value)
@@ -2651,13 +2651,13 @@ static void SV_Voice_Ignore_f(void)
 		switch(type)
 		{
 		case -1:
-			host_client->voip.mute[other>>3] &= ~(1<<(other&3));
+			host_client->voip.mute[other>>3] &= ~(1<<(other&7));
 			break;
 		case 0:	
-			host_client->voip.mute[other>>3] ^= (1<<(other&3));
+			host_client->voip.mute[other>>3] ^= (1<<(other&7));
 			break;
 		case 1:
-			host_client->voip.mute[other>>3] |= (1<<(other&3));
+			host_client->voip.mute[other>>3] |= (1<<(other&7));
 		}
 	}
 }

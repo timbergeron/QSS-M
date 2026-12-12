@@ -1548,13 +1548,92 @@ usage:
 
 /*
 =============
-ED_PrintEdict_Completion_f -- woods #iwtabcomplete (ironwail-style)
-
-edict <num> [field [value]]: numbers are tagged with their classname; the
-field form only works in single player, matching ED_PrintEdict_f.
+Local server command completion -- woods #iwtabcomplete
 =============
 */
-static void ED_PrintEdict_Completion_f (const char *partial)
+static void ED_CompleteFields(const char *partial)
+{
+	int i;
+	for (i = 1; i < qcvm->progs->numfielddefs; i++)
+	{
+		const char *name = PR_GetString (qcvm->fielddefs[i].s_name);
+		size_t len = strlen (name);
+
+		// skip the _x/_y/_z component aliases of vector fields
+		if (len > 2 && name[len - 2] == '_' && (name[len - 1] == 'x' || name[len - 1] == 'y' || name[len - 1] == 'z'))
+			continue;
+		Con_AddToTabList (name, partial, "field", NULL);
+	}
+}
+
+static void ED_CompleteNames(const char *partial, qboolean targets)
+{
+	int i;
+	for (i = 0; i < qcvm->num_edicts; i++)
+	{
+		edict_t *ed = EDICT_NUM(i);
+		const char *name;
+		if (ed->free)
+			continue;
+		name = PR_GetString(targets ? ed->v.targetname : ed->v.classname);
+		if (*name && !strpbrk(name, " \t\r\n;\""))
+			Con_AddToTabList(name, partial, "#", NULL);
+	}
+}
+
+static void ED_CompleteFind(const char *partial)
+{
+	int i, last = Cmd_Argc() - 1;
+	qboolean have_class = false, have_field = false, have_near = false;
+
+	for (i = 1; i < last;)
+	{
+		const char *option = Cmd_Argv(i++);
+		if (!strcmp(option, "class") && !have_class)
+		{
+			have_class = true;
+			if (i == last)
+			{
+				ED_CompleteNames(partial, false);
+				return;
+			}
+			i++;
+		}
+		else if (!strcmp(option, "field") && !have_field)
+		{
+			have_field = true;
+			if (i == last)
+			{
+				ED_CompleteFields(partial);
+				return;
+			}
+			if (i + 1 == last)
+			{
+				if (!strcmp(Cmd_Argv(i), "targetname"))
+					ED_CompleteNames(partial, true);
+				return;
+			}
+			i += 2;
+		}
+		else if (!strcmp(option, "near") && !have_near)
+		{
+			have_near = true;
+			i++;
+		}
+		else
+			return;
+	}
+	if (i != last)
+		return;
+	if (!have_class)
+		Con_AddToTabList("class", partial, NULL, NULL);
+	if (!have_field)
+		Con_AddToTabList("field", partial, NULL, NULL);
+	if (!have_near && !isDedicated)
+		Con_AddToTabList("near", partial, NULL, NULL);
+}
+
+static void ED_Command_Completion_f (const char *partial)
 {
 	int i;
 
@@ -1562,8 +1641,23 @@ static void ED_PrintEdict_Completion_f (const char *partial)
 		return;
 
 	PR_SwitchQCVM (&sv.qcvm);
-	if (Cmd_Argc () == 2)
+	if (!q_strcasecmp(Cmd_Argv(0), "edictfind"))
+		ED_CompleteFind(partial);
+	else if (!q_strcasecmp(Cmd_Argv(0), "disassemble"))
 	{
+		if (Cmd_Argc() == 2)
+			for (i = 1; i < qcvm->progs->numfunctions; i++)
+			{
+				const dfunction_t *fn = &qcvm->functions[i];
+				const char *name = PR_GetString(fn->s_name);
+				if (*name && !strpbrk(name, " \t\r\n;\""))
+					Con_AddToTabList(name, partial, fn->first_statement <= 0 ? "builtin" : "function", NULL);
+			}
+	}
+	else if (Cmd_Argc () == 2)
+	{
+		if (!q_strcasecmp(Cmd_Argv(0), "edictlinks"))
+			Con_AddToTabList("look", partial, "focused entity", NULL);
 		for (i = 0; i < qcvm->num_edicts; i++)
 		{
 			edict_t *ed = EDICT_NUM (i);
@@ -1575,18 +1669,14 @@ static void ED_PrintEdict_Completion_f (const char *partial)
 			Con_AddToTabList (va ("%d", i), partial, (classname && *classname) ? classname : NULL, NULL);
 		}
 	}
+	else if (Cmd_Argc() == 3 && !q_strcasecmp(Cmd_Argv(0), "edictlinks"))
+	{
+		Con_AddToTabList("in", partial, NULL, NULL);
+		Con_AddToTabList("out", partial, NULL, NULL);
+	}
 	else if (Cmd_Argc () == 3 && svs.maxclients == 1)
 	{
-		for (i = 1; i < qcvm->progs->numfielddefs; i++)
-		{
-			const char *name = PR_GetString (qcvm->fielddefs[i].s_name);
-			size_t len = strlen (name);
-
-			// skip the _x/_y/_z component aliases of vector fields
-			if (len > 2 && name[len - 2] == '_' && (name[len - 1] == 'x' || name[len - 1] == 'y' || name[len - 1] == 'z'))
-				continue;
-			Con_AddToTabList (name, partial, "field", NULL);
-		}
+		ED_CompleteFields(partial);
 	}
 	PR_SwitchQCVM (NULL);
 }
@@ -2865,13 +2955,22 @@ void PR_Init (void)
 	Cmd_AddCommand ("edict", ED_PrintEdict_f);
 	cmd = Cmd_FindCommand ("edict"); // boot-time Cmd_AddCommand returns NULL
 	if (cmd)
-		cmd->completion = ED_PrintEdict_Completion_f; // woods #iwtabcomplete
+		cmd->completion = ED_Command_Completion_f; // woods #iwtabcomplete
 	Cmd_AddCommand ("edicts", ED_PrintEdicts);
 	Cmd_AddCommand ("edictcount", ED_Count);
 	Cmd_AddCommand ("edictfind", ED_FindEdicts_f);
 	Cmd_AddCommand ("edictlinks", ED_EntityLinks_f);
 	Cmd_AddCommand ("profile", PR_Profile_f);
 	Cmd_AddCommand ("disassemble", PR_Disassemble_f);
+	cmd = Cmd_FindCommand("edictfind");
+	if (cmd)
+		cmd->completion = ED_Command_Completion_f;
+	cmd = Cmd_FindCommand("edictlinks");
+	if (cmd)
+		cmd->completion = ED_Command_Completion_f;
+	cmd = Cmd_FindCommand("disassemble");
+	if (cmd)
+		cmd->completion = ED_Command_Completion_f;
 	Cmd_AddCommand ("pr_dumpplatform", PR_DumpPlatform_f);
 	Cvar_RegisterVariable (&nomonsters);
 	Cvar_SetCallback (&nomonsters, ED_Nomonsters_f); // woods #nomonsters (ironwail)
