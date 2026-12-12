@@ -2787,7 +2787,7 @@ static qpic_t* Sbar_FacePic(void)
 Sbar_Draw
 ===============
 */
-void Sbar_Draw (void)
+static void Sbar_DrawInternal (qboolean standalone_scores)
 {
 	float w; //johnfitz
 	int armor, invuln;
@@ -3130,7 +3130,7 @@ void Sbar_Draw (void)
 	else
 		GL_SetCanvas(CANVAS_SBAR); //johnfitz
 
-	if (sb_showscores/* || cl.stats[STAT_HEALTH] <= 0*/) // woods mimic qrack not showing scores on death
+	if (sb_showscores && !standalone_scores) // woods mimic qrack not showing scores on death
 	{
 		Sbar_DrawPicAlpha(0, 0, sb_scorebar, scr_sbaralpha.value); //johnfitz -- scr_sbaralpha
 		Sbar_DrawScoreboard();
@@ -3673,6 +3673,44 @@ void Sbar_MiniDeathmatchOverlay (void)
 	}
 }
 
+static void Sbar_DrawCSQCScores (void)
+{
+	float s = CLAMP (1.0, scr_sbarscale.value, (float)glwidth / 320.0);
+	GL_SetCanvas (CANVAS_CSQC);
+	glEnable (GL_BLEND);
+	glDisable (GL_ALPHA_TEST);
+	glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	PR_SwitchQCVM(&cl.qcvm);
+	PR_CSQC_SyncGlobals();
+	pr_global_struct->time = cl.time;
+	pr_global_struct->frametime = host_frametime;
+	Sbar_SortFrags (false);
+	G_VECTORSET(OFS_PARM0, vid.width/s, vid.height/s, 0);
+	G_FLOAT(OFS_PARM1) = sb_showscores;
+	PR_ExecuteProgram(cl.qcvm.extfuncs.CSQC_DrawScores);
+	PR_SwitchQCVM(NULL);
+	glDisable (GL_BLEND);
+	glEnable (GL_ALPHA_TEST);
+	glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	glDisable(GL_SCISSOR_TEST);
+	glColor3f (1,1,1);
+}
+
+// A scores-only module keeps the native HUD, including its redraw cache. // woods #csqc
+void Sbar_Draw (void)
+{
+	qboolean standalone = !qcvm && !cl.qcvm.extfuncs.CSQC_DrawHud &&
+		!cl.qcvm.extfuncs.CSQC_UpdateView && cl.qcvm.extfuncs.CSQC_DrawScores;
+
+	Sbar_DrawInternal (standalone);
+	if (standalone && !cl.intermission && key_dest == key_game && scr_con_current != vid.height)
+	{
+		Sbar_DrawCSQCScores ();
+		if (sb_showscores)
+			Sbar_Changed ();
+	}
+}
+
 /*
 ==================
 Sbar_IntermissionOverlay
@@ -3689,25 +3727,7 @@ void Sbar_IntermissionOverlay (void)
 
 	if (cl.qcvm.extfuncs.CSQC_DrawScores && !qcvm)
 	{
-		float s = CLAMP (1.0, scr_sbarscale.value, (float)glwidth / 320.0);
-		GL_SetCanvas (CANVAS_CSQC);
-		glEnable (GL_BLEND);
-		glDisable (GL_ALPHA_TEST);
-		glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
-		PR_SwitchQCVM(&cl.qcvm);
-		PR_CSQC_SyncGlobals();
-		pr_global_struct->time = cl.time;
-		pr_global_struct->frametime = host_frametime;
-		Sbar_SortFrags (false);
-		G_VECTORSET(OFS_PARM0, vid.width/s, vid.height/s, 0);
-		G_FLOAT(OFS_PARM1) = sb_showscores;
-		PR_ExecuteProgram(cl.qcvm.extfuncs.CSQC_DrawScores);
-		PR_SwitchQCVM(NULL);
-		glDisable (GL_BLEND);
-		glEnable (GL_ALPHA_TEST);
-		glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
-		glDisable(GL_SCISSOR_TEST);
-		glColor3f (1,1,1);
+		Sbar_DrawCSQCScores ();
 		return;
 	}
 

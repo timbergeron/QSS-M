@@ -3642,7 +3642,7 @@ static qboolean CL_LoadCSProgs(void)
 		val = Info_GetKey(cl.serverinfo, "*csprogsname", specifiedname, sizeof(specifiedname));
 
 		//try csprogs.dat first, then fall back on progs.dat in case someone tried merging the two.
-		//we only care about it if it actually contains a CSQC_DrawHud, otherwise its either just a (misnamed) ssqc progs or a full csqc progs that would just crash us on 3d stuff.
+		// Require a client drawing entry point before accepting a module.
 		const char *candidates[4];
 		const char *loadedname = NULL, *rejectedname = NULL;
 		int c;
@@ -3695,10 +3695,10 @@ static qboolean CL_LoadCSProgs(void)
 				fullcsqc = true;
 			else
 			{	//okay, it doesn't match. full csqc is disallowed to prevent cheats, but we still allow simplecsqc...
-				if (!qcvm->extfuncs.CSQC_DrawHud)
+				if (!qcvm->extfuncs.CSQC_DrawHud && !qcvm->extfuncs.CSQC_DrawScores)
 				{	//no simplecsqc entry points... abort entirely!
 					q_snprintf(cl_csqcstatus.state, sizeof(cl_csqcstatus.state),
-						"not loaded (%s doesn't match the server and has no CSQC_DrawHud)", loadedname);
+						"not loaded (%s doesn't match the server and has no simple CSQC callbacks)", loadedname);
 					cl_csqcstatus.file[0] = '\0';
 					cl_csqcstatus.announce = !!*versionedname;
 					PR_ClearProgs(qcvm);
