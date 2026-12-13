@@ -2892,14 +2892,50 @@ static void PF_getsurfacetexture(void)
 		G_INT(OFS_RETURN) = 0;
 }
 
+#define NEARSURFACE_MAXDIST		16	//units. the cutoff explained in PF_getsurfacenearpoint
+#define NEARSURFACE_BOUNDSPAD	1	//units of rounding slack around a face's bounds
+#define NEARSURFACE_CACHEDIST	384
+#define NEARSURFACE_CACHEHIT	320
+#define NEARSURFACE_CACHESIZE	16384
+#define NEARSURFACE_CACHES		4
+
+//checks whether p lies within a face's bounding box expanded by pad (rejects NaNs)
+static qboolean getsurface_inbounds(const vec3_t p, const msurface_t *s, float pad)
+{
+	return p[0] >= s->mins[0] - pad && p[0] <= s->maxs[0] + pad &&
+		p[1] >= s->mins[1] - pad && p[1] <= s->maxs[1] + pad &&
+		p[2] >= s->mins[2] - pad && p[2] <= s->maxs[2] + pad;
+}
+
+//squared distance from a point to a face's bounding box
+static float getsurface_boxdist2(const vec3_t p, const msurface_t *s)
+{
+	float d, total = 0;
+	int k;
+
+	for (k = 0; k < 3; k++)
+	{
+		d = s->mins[k] - p[k];
+		if (d < 0)
+			d = p[k] - s->maxs[k];
+		if (d > 0)
+			total += d * d;
+	}
+	return total;
+}
+
 static float getsurface_clippointpoly(qmodel_t *model, msurface_t *surf, vec3_t point, vec3_t bestcpoint, float bestdist)
 {
 	int e, edge;
 	vec3_t edgedir, rel, cross, cpoint, onplane, edgepoint, temp;
 	mvertex_t *v1, *v2;
-	float dist = DotProduct(point, surf->plane->normal) - surf->plane->dist;
-	float side, t, len2, edist, bestedge;
+	float dist, side, t, len2, edist, bestedge;
 	qboolean pos = false, neg = false;
+
+	if (surf->numedges <= 0)
+		return bestdist;
+
+	dist = DotProduct(point, surf->plane->normal) - surf->plane->dist;
 
 	//the plane distance never exceeds the face distance, so this rejects safely
 	if (dist*dist < bestdist)
@@ -2947,8 +2983,10 @@ static float getsurface_clippointpoly(qmodel_t *model, msurface_t *surf, vec3_t 
 				VectorCopy(temp, edgepoint);
 			}
 		}
-		//on both sides of some edges = outside the (convex) face
-		if (pos && neg)
+		//on both sides of some edges (or collinear with all of them on a zero-area face)
+		//= outside the face. clamping out-of-bounds projections to the nearest edge also
+		//guards against malformed faces and keeps every result within mins/maxs +/- BOUNDSPAD.
+		if (pos == neg || !getsurface_inbounds(onplane, surf, NEARSURFACE_BOUNDSPAD))
 			VectorCopy(edgepoint, cpoint);
 		else
 			VectorCopy(onplane, cpoint);
@@ -2964,18 +3002,43 @@ static float getsurface_clippointpoly(qmodel_t *model, msurface_t *surf, vec3_t 
 	return bestdist;
 }
 
+//getsurfacenearpoint cache, adapted from temx's vkQuake change (6eab949, 023d6e5).
+//mods like arcane dimensions query the surface under every pellet and projectile
+//impact; on large maps without no_surfacecheck, scanning every world face spikes
+//server frame times. each cached list records world faces whose plane and bounds
+//lie within CACHEDIST of its center. since getsurface_clippointpoly always returns
+//a point within mins/maxs +/- BOUNDSPAD, any face within MAXDIST of a query within
+//CACHEHIT of the center has plane and box distance < CACHEHIT + MAXDIST + sqrt(3)*BOUNDSPAD
+//(~337.7 < 384), so cached lookups match a full scan in order, ties included.
+typedef struct
+{
+	qmodel_t		*model;		//null when empty. only ever the world model
+	int				modgen;		//mod_generation when filled, so reloads invalidate it
+	unsigned int	lastused;
+	vec3_t			point;
+	int				numfaces;
+	int				faces[NEARSURFACE_CACHESIZE];
+} nearsurfacecache_t;
+static nearsurfacecache_t nearsurface_cache[NEARSURFACE_CACHES];
+static unsigned int nearsurface_cachetick;
+
+//uncomment to check every cached lookup against a full scan, warning on any mismatch
+//#define NEARSURFACE_CACHE_VERIFY
+
 // #438 float(entity e, vector p) getsurfacenearpoint (DP_QC_GETSURFACE)
 static void PF_getsurfacenearpoint(void)
 {
 	qmodel_t *model;
 	edict_t *ent;
-	msurface_t *surf;
+	msurface_t *surf, *s;
+	nearsurfacecache_t *cache = NULL;
 	int i;
 	float *point;
 
-	vec3_t cpoint = {0,0,0};
-	float bestdist = 0x7fffffff, dist;
+	vec3_t cpoint = {0,0,0}, delta;
+	float bestdist, dist, planedist, hitpad, scanpad;
 	int bestsurf = -1;
+	qboolean cacheable;
 
 	ent = G_EDICT(OFS_PARM0);
 	point = G_VECTOR(OFS_PARM1);
@@ -2987,22 +3050,137 @@ static void PF_getsurfacenearpoint(void)
 	if (!model || model->type != mod_brush || model->needload)
 		return;
 
-	//squared distance. the 16-unit cutoff lets the cheap plane-distance test skip the
-	//edge work on most faces of huge maps (eg ad_tears); faces with none strictly
+	//squared distance. the 16-unit cutoff lets the bounds and plane tests skip the
+	//edge work on most faces of huge maps (eg ad_azad); faces with none strictly
 	//closer return -1. an unrestricted query would want a bsp node walk instead.
-	bestdist = 16.f * 16.f;
+	bestdist = NEARSURFACE_MAXDIST * NEARSURFACE_MAXDIST;
+	hitpad = NEARSURFACE_MAXDIST + NEARSURFACE_BOUNDSPAD + 1;
+
+	//world only: brush submodels are small and shouldn't evict the world's cached lists.
+	cacheable = (model == qcvm->worldmodel);
 
 	//all polies, we can skip parts. special case.
 	surf = model->surfaces + model->firstmodelsurface;
-	for (i = 0; i < model->nummodelsurfaces; i++, surf++)
+
+	if (cacheable)
 	{
-		dist = getsurface_clippointpoly(model, surf, point, cpoint, bestdist);
-		if (dist < bestdist)
+		for (i = 0; i < NEARSURFACE_CACHES; i++)
 		{
-			bestdist = dist;
-			bestsurf = i;
+			if (nearsurface_cache[i].model != model || nearsurface_cache[i].modgen != mod_generation)
+				continue;
+			VectorSubtract(point, nearsurface_cache[i].point, delta);
+			if (DotProduct(delta, delta) < NEARSURFACE_CACHEHIT * NEARSURFACE_CACHEHIT)
+			{
+				cache = &nearsurface_cache[i];
+				cache->lastused = ++nearsurface_cachetick;
+				break;
+			}
 		}
 	}
+
+	if (cache)
+	{
+		for (i = 0; i < cache->numfaces; i++)
+		{
+			s = surf + cache->faces[i];
+			if (!getsurface_inbounds(point, s, hitpad))
+				continue;
+			planedist = DotProduct(point, s->plane->normal) - s->plane->dist;
+			if (planedist*planedist < bestdist)
+			{
+				dist = getsurface_clippointpoly(model, s, point, cpoint, bestdist);
+				if (dist < bestdist)
+				{
+					bestdist = dist;
+					bestsurf = cache->faces[i];
+				}
+			}
+		}
+	}
+	else
+	{
+		if (cacheable)
+		{
+			unsigned int bestage = 0;
+			int slot = 0;
+
+			for (i = 0; i < NEARSURFACE_CACHES; i++)
+			{
+				unsigned int age;
+				if (nearsurface_cache[i].model != model || nearsurface_cache[i].modgen != mod_generation)
+				{
+					slot = i;
+					break;
+				}
+				age = nearsurface_cachetick - nearsurface_cache[i].lastused;
+				if (age >= bestage)
+				{
+					bestage = age;
+					slot = i;
+				}
+			}
+			cache = &nearsurface_cache[slot];
+			cache->model = model;
+			cache->modgen = mod_generation;
+			cache->lastused = ++nearsurface_cachetick;
+			VectorCopy(point, cache->point);
+			cache->numfaces = 0;
+		}
+		scanpad = cache ? NEARSURFACE_CACHEDIST : hitpad;
+		for (i = 0; i < model->nummodelsurfaces; i++, surf++)
+		{
+			if (!getsurface_inbounds(point, surf, scanpad))
+				continue;
+			//the same plane test getsurface_clippointpoly starts with, done here so most
+			//faces cost no call, and so the cache can keep the faces near this point
+			planedist = DotProduct(point, surf->plane->normal) - surf->plane->dist;
+			planedist *= planedist;
+			if (planedist < bestdist && getsurface_inbounds(point, surf, hitpad))
+			{
+				dist = getsurface_clippointpoly(model, surf, point, cpoint, bestdist);
+				if (dist < bestdist)
+				{
+					bestdist = dist;
+					bestsurf = i;
+				}
+			}
+			if (cache && planedist < NEARSURFACE_CACHEDIST * NEARSURFACE_CACHEDIST &&
+				getsurface_boxdist2(point, surf) < NEARSURFACE_CACHEDIST * NEARSURFACE_CACHEDIST)
+			{
+				if (cache->numfaces == NEARSURFACE_CACHESIZE)
+				{	//too much nearby to be worth it. leave this slot empty
+					cache->model = NULL;
+					cache = NULL;
+					scanpad = hitpad;
+				}
+				else
+					cache->faces[cache->numfaces++] = i;
+			}
+		}
+		cache = NULL;	//nothing for the check below to compare
+	}
+#ifdef NEARSURFACE_CACHE_VERIFY
+	if (cache)
+	{
+		int cachedsurf = bestsurf;
+		float cacheddist = bestdist;
+
+		bestsurf = -1;
+		bestdist = NEARSURFACE_MAXDIST * NEARSURFACE_MAXDIST;
+		s = model->surfaces + model->firstmodelsurface;
+		for (i = 0; i < model->nummodelsurfaces; i++, s++)
+		{
+			dist = getsurface_clippointpoly(model, s, point, cpoint, bestdist);
+			if (dist < bestdist)
+			{
+				bestdist = dist;
+				bestsurf = i;
+			}
+		}
+		if (bestsurf != cachedsurf || bestdist != cacheddist)
+			Con_Warning("getsurfacenearpoint cache mismatch: %d != %d, %f != %f\n", bestsurf, cachedsurf, bestdist, cacheddist);
+	}
+#endif
 	G_FLOAT(OFS_RETURN) = bestsurf;
 }
 
