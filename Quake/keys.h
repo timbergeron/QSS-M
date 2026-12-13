@@ -285,6 +285,7 @@ qboolean Key_GetGamepadAltModifierState (void);
 const char *Key_KeynumToString (int keynum);
 const char *Key_KeynumToFriendlyString (int keynum);
 int Key_StringToKeynum (const char *str);
+int Key_StringToBindmap (const char *str);
 int Key_NativeToQC(int code);
 int Key_QCToNative(int code);	//warning: will return negative values for unknown qc keys.
 void Key_WriteBindings (FILE *f);

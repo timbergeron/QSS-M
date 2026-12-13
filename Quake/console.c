@@ -4241,6 +4241,7 @@ static qboolean CompleteCfgConvert (const char *partial, void *unused)
 	Con_AddToTabList ("ezquake", partial, NULL, NULL);
 	Con_AddToTabList ("qrack", partial, NULL, NULL);
 	Con_AddToTabList ("fte", partial, NULL, NULL);
+	Con_AddToTabList ("dp", partial, NULL, NULL);
 	if (Cmd_Argc () == 2)
 		CompleteFileList (partial, &execlist);
 	return true;

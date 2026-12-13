@@ -280,9 +280,9 @@ int CFG_OpenConfig (const char *cfg_name)
 
 FOREIGN CONFIG CONVERSION -- woods #cfgconvert
 
-cfg_convert <file> [ezquake|qrack|fte]
+cfg_convert <file> [ezquake|qrack|fte|dp]
 
-Reads an ezQuake, Qrack or FTE config and writes configs/<name>_<client>.cfg
+Reads an ezQuake, Qrack, FTE or DarkPlaces config and writes configs/<name>_<client>.cfg
 (in the game directory root on shareware)
 with the settings QSS-M shares: cvars that exist under the same name,
 renamed cvars (with value conversion where the scales differ), binds and
@@ -297,8 +297,10 @@ Passwords are left out of both.
 #define CFGCONV_SRC_EZQUAKE	1
 #define CFGCONV_SRC_QRACK	2
 #define CFGCONV_SRC_FTE		4
+#define CFGCONV_SRC_DP		8
 #define CFGCONV_SRC_QW		(CFGCONV_SRC_EZQUAKE | CFGCONV_SRC_FTE)
-#define CFGCONV_SRC_ANY		(CFGCONV_SRC_EZQUAKE | CFGCONV_SRC_QRACK | CFGCONV_SRC_FTE)
+#define CFGCONV_SRC_ANY		(CFGCONV_SRC_QW | CFGCONV_SRC_QRACK | CFGCONV_SRC_DP)
+#define CFGCONV_AMBIGUOUS	"differs between clients: give ezquake, qrack, fte or dp"
 
 #define CFGCONV_MAX_ARGS	4	// command, optional set prefix, key or name, value
 #define CFGCONV_MAX_TOKEN	1024
@@ -312,8 +314,12 @@ typedef enum
 	CFGXF_PERCENT,	// 0..1 fraction -> 0..100 percent
 	CFGXF_COLOR,	// "r g b" (bytes), "#rrggbb" or a palette index -> 0xRRGGBB
 	CFGXF_CROSSHAIR,	// translate the clients' shared shape numbering
-	CFGXF_PACKED_COLOR,	// Qrack stores the two player colors in one cvar
+	CFGXF_PACKED_COLOR,	// both player colors in one cvar
 	CFGXF_CROSSHAIR_FTE,	// FTE shares only off and the charset plus
+	CFGXF_CROSSHAIR_DP,	// DarkPlaces built-in image numbers
+	CFGXF_DP_CHANNEL,	// one of three normalized crosshair color components
+	CFGXF_DP_CLOCK,	// local time on/off
+	CFGXF_DP_SAMPLES,	// one sample means no MSAA
 	CFGXF_PIXELS8,	// FTE crosshair size in pixels -> scale (8 pixels = 1)
 	CFGXF_TEXMODE,	// FTE n/l letter codes -> GL_ filter name
 	CFGXF_SKYCOLOR,	// FTE r_fastskycolour: a constant colour, so 0 is black (empty here means the sky's average)
@@ -328,7 +334,7 @@ typedef enum
 	CFGXF_INVERT,	// a "no" switch -> the QSS-M "yes" switch
 	CFGXF_NONZERO,	// 0 means "automatic" or "desktop size" there, so it is not copied
 	CFGXF_EZCLOCK,	// ezQuake clock mode -> scr_clock mode
-	CFGXF_RENDERSCALE,	// FTE fractional render scale -> r_scale divisor
+	CFGXF_RENDERSCALE,	// fractional render scale -> r_scale divisor
 	CFGXF_BACKSPEED,	// FTE: an empty backward speed follows the forward speed
 	CFGXF_DIFFERENT	// same name, different meaning: not copied
 } cfgconv_xform_t;
@@ -342,11 +348,11 @@ typedef struct
 } cfgconv_rename_t;
 
 #define CFGCONV_SRC_NQ	(CFGCONV_SRC_EZQUAKE | CFGCONV_SRC_QRACK)	// Quake-style gamma and crosshair numbering
-#define CFGCONV_SRC_EZFTE	(CFGCONV_SRC_EZQUAKE | CFGCONV_SRC_FTE)
+#define CFGCONV_SRC_FTEDP	(CFGCONV_SRC_FTE | CFGCONV_SRC_DP)
 #define CFGCONV_SRC_QRFTE	(CFGCONV_SRC_QRACK | CFGCONV_SRC_FTE)
 
-/* checked against each client's own source: ezQuake (src/), Qrack and FTE
- * (engine/, including its alias names). source-specific entries come before
+/* checked against each client's own source: ezQuake (src/), Qrack, DarkPlaces
+ * and FTE (engine/, including its alias names). source-specific entries come before
  * shared ones of the same name */
 static const cfgconv_rename_t cfgconv_renames[] =
 {
@@ -364,7 +370,7 @@ static const cfgconv_rename_t cfgconv_renames[] =
 	{ "r_clear",				"gl_clear",					CFGCONV_SRC_FTE,		CFGXF_NONE },
 	{ "vid_triplebuffer",		"gl_triplebuffer",			CFGCONV_SRC_FTE,		CFGXF_NONE },
 	{ "vid_multisample",		"vid_fsaa",					CFGCONV_SRC_FTE,		CFGXF_NONE },
-	{ "r_fxaa",					"vid_fxaa",					CFGCONV_SRC_FTE,		CFGXF_BOOL },
+	{ "r_fxaa",					"vid_fxaa",					CFGCONV_SRC_FTEDP,		CFGXF_BOOL },
 	{ "r_renderscale",			"r_scale",					CFGCONV_SRC_FTE,		CFGXF_RENDERSCALE },
 	{ "vid_conautoscale",		"scr_conscale",				CFGCONV_SRC_FTE,		CFGXF_NONZERO },
 	{ "cl_sbaralpha",			"scr_sbaralpha",			CFGCONV_SRC_FTE,		CFGXF_NONE },
@@ -374,6 +380,31 @@ static const cfgconv_rename_t cfgconv_renames[] =
 	{ "gl_conback",				"scr_conback",				CFGCONV_SRC_FTE,		CFGXF_NONE },	// both an image name
 	{ "s_precache",				"precache",					CFGCONV_SRC_FTE,		CFGXF_NONE },
 	{ "s_show",					"snd_show",					CFGCONV_SRC_FTE,		CFGXF_NONE },
+
+	// DarkPlaces
+	{ "cl_maxidlefps",			"cl_idlefps",				CFGCONV_SRC_DP,			CFGXF_NONE },
+	{ "cl_showfps",				"scr_showfps",				CFGCONV_SRC_DP,			CFGXF_BOOL },
+	{ "cl_showspeed",			"scr_showspeed",			CFGCONV_SRC_DP,			CFGXF_BOOL },	// units there, display style here
+	{ "cl_showtime",			"scr_clock",				CFGCONV_SRC_DP,			CFGXF_DP_CLOCK },
+	{ "cl_showdate",			"scr_clock",				CFGCONV_SRC_DP,			CFGXF_DP_CLOCK },
+	{ "con_notify",			"con_notifylines",			CFGCONV_SRC_DP,			CFGXF_NONE },
+	{ "con_notify",				"con_notify",				CFGCONV_SRC_EZQUAKE,	CFGXF_DIFFERENT },	// a switch there
+	{ "scr_conheight",			"scr_consize",				CFGCONV_SRC_DP,			CFGXF_NONE },
+	{ "sbar_alpha_bg",			"scr_sbaralpha",			CFGCONV_SRC_DP,			CFGXF_NONE },
+	{ "crosshair",				"crosshair",				CFGCONV_SRC_DP,			CFGXF_CROSSHAIR_DP },
+	{ "crosshair_size",			"scr_crosshairscale",		CFGCONV_SRC_DP,			CFGXF_NONE },
+	{ "crosshair_color_alpha",	"scr_crosshairalpha",		CFGCONV_SRC_DP,			CFGXF_NONE },
+	{ "crosshair_color_red",	"scr_crosshaircolor",		CFGCONV_SRC_DP,			CFGXF_DP_CHANNEL },
+	{ "crosshair_color_green",	"scr_crosshaircolor",		CFGCONV_SRC_DP,			CFGXF_DP_CHANNEL },
+	{ "crosshair_color_blue",	"scr_crosshaircolor",		CFGCONV_SRC_DP,			CFGXF_DP_CHANNEL },
+	{ "vid_samples",			"vid_fsaa",					CFGCONV_SRC_DP,			CFGXF_DP_SAMPLES },
+	{ "vid_refreshrate",		"vid_refreshrate",			CFGCONV_SRC_DP,			CFGXF_NONZERO },
+	{ "r_viewscale",			"r_scale",					CFGCONV_SRC_DP,			CFGXF_RENDERSCALE },
+	{ "r_fullbrights",			"gl_fullbrights",			CFGCONV_SRC_DP,			CFGXF_NONE },
+	{ "r_shadows",				"r_shadows",				CFGCONV_SRC_DP,			CFGXF_BOOL },	// 2 selects a direction there
+	{ "r_shadows",				"r_shadows",				CFGCONV_SRC_NQ | CFGCONV_SRC_FTE, CFGXF_NONE },
+	{ "cl_particles",			"r_particles",				CFGCONV_SRC_DP,			CFGXF_BOOL },
+	{ "snd_speed",				"snd_mixspeed",				CFGCONV_SRC_DP,			CFGXF_KHZ },
 
 	// ezQuake's own names
 	{ "gl_turbalpha",			"r_wateralpha",				CFGCONV_SRC_EZQUAKE,	CFGXF_NONE },
@@ -397,13 +428,13 @@ static const cfgconv_rename_t cfgconv_renames[] =
 	{ "scr_drawautoids",		"scr_autoid",				CFGCONV_SRC_QRACK,		CFGXF_BOOL },
 
 	// brightness: ezQuake, Qrack and the QSS-M GLSL path compute
-	// pow (x * contrast, gamma); FTE computes pow (x, 1 / gamma) * contrast
+	// pow (x * contrast, gamma); FTE and DP compute pow (x, 1 / gamma) * contrast
 	{ "gl_gamma",				"gamma",					CFGCONV_SRC_NQ,			CFGXF_GAMMA },
 	{ "gamma",					"gamma",					CFGCONV_SRC_ANY,		CFGXF_GAMMA },
-	{ "v_gamma",				"gamma",					CFGCONV_SRC_FTE,		CFGXF_GAMMA },
+	{ "v_gamma",				"gamma",					CFGCONV_SRC_FTEDP,		CFGXF_GAMMA },
 	{ "gl_contrast",			"contrast",					CFGCONV_SRC_NQ,			CFGXF_CONTRAST },
 	{ "contrast",				"contrast",					CFGCONV_SRC_ANY,		CFGXF_CONTRAST },
-	{ "v_contrast",				"contrast",					CFGCONV_SRC_FTE,		CFGXF_CONTRAST },
+	{ "v_contrast",				"contrast",					CFGCONV_SRC_FTEDP,		CFGXF_CONTRAST },
 
 	// frame rate and display
 	{ "cl_maxfps",				"host_maxfps",				CFGCONV_SRC_ANY,		CFGXF_NONE },
@@ -448,11 +479,11 @@ static const cfgconv_rename_t cfgconv_renames[] =
 	{ "r_skybox",				"sky",						CFGCONV_SRC_ANY,		CFGXF_SKY },
 	{ "r_teamskincolor",		"gl_teamcolor",				CFGCONV_SRC_EZQUAKE,	CFGXF_COLOR },
 	{ "r_enemyskincolor",		"gl_enemycolor",			CFGCONV_SRC_EZQUAKE,	CFGXF_COLOR },
-	{ "_cl_color",				"_cl_color",				CFGCONV_SRC_QRACK,		CFGXF_PACKED_COLOR },
+	{ "_cl_color",				"_cl_color",				CFGCONV_SRC_QRACK | CFGCONV_SRC_DP,	CFGXF_PACKED_COLOR },
 	{ "cl_rocket2grenade",		"cl_r2g",					CFGCONV_SRC_ANY,		CFGXF_NONE },
 
 	// input
-	{ "freelook",				"+mlook",					CFGCONV_SRC_QW,			CFGXF_MLOOK },
+	{ "freelook",				"+mlook",					CFGCONV_SRC_QW | CFGCONV_SRC_DP,	CFGXF_MLOOK },
 	{ "m_look",					"+mlook",					CFGCONV_SRC_QRACK,		CFGXF_MLOOK },
 
 	// sound
@@ -519,10 +550,9 @@ static const char *const cfgconv_keymap[][2] =
 	{ "LSHIFT", "SHIFT" },	{ "RSHIFT", "SHIFT" },
 };
 
-/* FTE gamepad names (engine/client/keys.c) for the buttons QSS-M can bind.
- * its PlayStation names are the same buttons. Start, Back and Guide stay
- * fixed here, and its thumbstick directions have no key */
-static const char *const cfgconv_padmap[][2] =
+/* FTE (engine/client/keys.c) and DarkPlaces (keys.c) key aliases.
+ * Start, Back and Guide stay fixed here, and thumbstick directions have no key. */
+static const char *const cfgconv_key_aliases[][2] =
 {
 	{ "GP_A", "ABUTTON" },				{ "GP_B", "BBUTTON" },
 	{ "GP_X", "XBUTTON" },				{ "GP_Y", "YBUTTON" },
@@ -537,6 +567,16 @@ static const char *const cfgconv_padmap[][2] =
 	{ "GP_PADDLE1", "PADDLE1" },		{ "GP_PADDLE2", "PADDLE2" },
 	{ "GP_PADDLE3", "PADDLE3" },		{ "GP_PADDLE4", "PADDLE4" },
 	{ "GP_TOUCHPAD", "TOUCHPAD" },
+
+	{ "KP_MULTIPLY", "KP_STAR" },		{ "KP_DIVIDE", "KP_SLASH" },
+	{ "APOSTROPHE", "'" },				{ "BACKSLASH", "\\" },
+	{ "X360_A", "ABUTTON" },			{ "X360_B", "BBUTTON" },
+	{ "X360_X", "XBUTTON" },			{ "X360_Y", "YBUTTON" },
+	{ "X360_LEFT_SHOULDER", "LSHOULDER" }, { "X360_RIGHT_SHOULDER", "RSHOULDER" },
+	{ "X360_LEFT_TRIGGER", "LTRIGGER" }, { "X360_RIGHT_TRIGGER", "RTRIGGER" },
+	{ "X360_LEFT_THUMB", "LTHUMB" },	{ "X360_RIGHT_THUMB", "RTHUMB" },
+	{ "X360_DPAD_UP", "DPAD_UP" },		{ "X360_DPAD_DOWN", "DPAD_DOWN" },
+	{ "X360_DPAD_LEFT", "DPAD_LEFT" },	{ "X360_DPAD_RIGHT", "DPAD_RIGHT" },
 };
 
 typedef struct
@@ -545,7 +585,7 @@ typedef struct
 	char		aliases[CFGCONV_MAX_ALIASES][MAX_ALIAS_NAME];
 	int			numaliases;
 	qboolean	probing_aliases;
-	signed char	key_owner[MAX_KEYS];	// 0 free, -1 bound by name, else 1 + cfgconv_keymap index
+	signed char	key_owner[MAX_BINDMAPS][MAX_KEYS];	// 0 free, -1 bound by name, else 1 + cfgconv_keymap index
 
 	char		defined[CFGCONV_MAX_ALIASES][MAX_ALIAS_NAME];	// every alias the file defines
 	int			numdefined;
@@ -559,9 +599,15 @@ typedef struct
 	qboolean	output_full;
 	int			kept, renamed, partial;
 	int			review, unused, redacted, omitted[2];
-	int			ez_hits, qr_hits, fte_hits;
+	int			ez_hits, qr_hits, fte_hits, dp_hits;
+	qboolean	saw_command, starts_unbindall, dp_saved;
 
 	// final values of settings that change how others convert
+	int			dp_rgb[3], dp_channels;
+	int			dp_clock[2], dp_clock_lines;	// cl_showtime, cl_showdate
+	qboolean	dp_clock_12h;		// cl_showtime_format uses a 12-hour clock
+	qboolean	dp_seen_sbaralpha, dp_seen_conalpha;
+	double		dp_crosshair;
 	double		gamma;			// < 0 when the file has none
 	qboolean	gamma_inverted;	// FTE v_gammainverted
 	char		forwardspeed[32];
@@ -684,8 +730,9 @@ static void CFGConv_Report (cfgconv_t *ctx, const char *line, const char *why, q
 
 /* the text after the first n tokens, as written: COM_Parse splits on
  * punctuation such as ' and :, which a rebuilt line would space apart.
- * a value that is one quoted string loses its quotes. */
-static void CFGConv_RawArgs (const char *text, int n, char *out, size_t outsize)
+ * A value that is one quoted string loses its quotes. DP bind and alias
+ * bodies can contain decoded inner quotes, which CFGConv_Script still needs. */
+static void CFGConv_RawArgs (const char *text, int n, char *out, size_t outsize, qboolean dp_body)
 {
 	size_t len;
 
@@ -702,7 +749,7 @@ static void CFGConv_RawArgs (const char *text, int n, char *out, size_t outsize)
 	len = strlen (out);
 	while (len && (unsigned char) out[len - 1] <= ' ')
 		out[--len] = 0;
-	if (len >= 2 && out[0] == '"' && out[len - 1] == '"' && !memchr (out + 1, '"', len - 2))
+	if (len >= 2 && out[0] == '"' && out[len - 1] == '"' && (dp_body || !memchr (out + 1, '"', len - 2)))
 	{
 		memmove (out, out + 1, len - 2);
 		out[len - 2] = 0;
@@ -927,7 +974,7 @@ static const cfgconv_rename_t *CFGConv_FindRename (const cfgconv_t *ctx, const c
 	return found;
 }
 
-static qboolean CFGConv_Rename (const cfgconv_t *ctx, const cfgconv_rename_t *r, const cfgconv_args_t *args,
+static qboolean CFGConv_Rename (cfgconv_t *ctx, const cfgconv_rename_t *r, const cfgconv_args_t *args,
 								qboolean nested, char *out, size_t outsize, const char **why)
 {
 	const char *value = args->rest1;
@@ -1019,6 +1066,76 @@ static qboolean CFGConv_Rename (const cfgconv_t *ctx, const cfgconv_rename_t *r,
 			return false;
 		}
 		return CFGConv_Value (r->to, number ? "1" : "0", nested, out, outsize, why);
+	case CFGXF_CROSSHAIR_DP:
+	{
+		// DP image.c: 3 is a plus with a gap, 5 an 8x8 dotted plus, 6 a 2x2 dot.
+		// The others are X, bracket and ring shapes QSS-M doesn't draw.
+		static const char *const styles[] = {"0", NULL, NULL, "3", NULL, "1", "2", NULL};
+		if (!CFGConv_Number (value, &number) || number < 0 || number >= Q_COUNTOF(styles) ||
+			number != floor (number) || !styles[(int) number])
+		{
+			*why = "no equivalent crosshair style";
+			return false;
+		}
+		return CFGConv_Value (r->to, styles[(int) number], nested, out, outsize, why);
+	}
+	case CFGXF_DP_CLOCK:
+	{
+		qboolean date = !q_strcasecmp (r->from, "cl_showdate");
+		int time_on, date_on;
+
+		if (!CFGConv_Number (value, &number))
+		{
+			*why = "invalid clock setting";
+			return false;
+		}
+		if (nested || !ctx->dp_clock_lines)
+		{
+			// in a binding the other half is unknown, so it reads as off
+			time_on = !date && number;
+			date_on = date && number;
+		}
+		else
+		{
+			// cl_showtime and cl_showdate share scr_clock: emit it once, at the last one
+			if (--ctx->dp_clock_lines > 0)
+			{
+				*why = "empty";
+				return false;
+			}
+			time_on = ctx->dp_clock[0];
+			date_on = ctx->dp_clock[1];
+		}
+		q_strlcpy (conv, !time_on ? (date_on ? "4" : "0") :
+					   date_on ? (ctx->dp_clock_12h ? "5" : "6") : (ctx->dp_clock_12h ? "2" : "3"), sizeof(conv));
+		break;
+	}
+	case CFGXF_DP_CHANNEL:
+		if (nested || ctx->source != CFGCONV_SRC_DP)
+		{
+			*why = "needs a full DarkPlaces crosshair color";
+			return false;
+		}
+		// Emit one combined color at the last component, never in a bind.
+		if (--ctx->dp_channels > 0)
+		{
+			*why = "empty";
+			return false;
+		}
+		if (ctx->dp_rgb[0] < 0 || ctx->dp_rgb[1] < 0 || ctx->dp_rgb[2] < 0)
+		{
+			*why = "invalid crosshair color component";
+			return false;
+		}
+		q_snprintf (conv, sizeof(conv), "0x%02x%02x%02x", ctx->dp_rgb[0], ctx->dp_rgb[1], ctx->dp_rgb[2]);
+		break;
+	case CFGXF_DP_SAMPLES:
+		if (!CFGConv_Number (value, &number) || number < 0 || number != floor (number))
+		{
+			*why = "invalid sample count";
+			return false;
+		}
+		return CFGConv_Value (r->to, number <= 1 ? "0" : value, nested, out, outsize, why);
 	case CFGXF_PIXELS8:
 		if (!CFGConv_Number (value, &number) || number <= 0)
 		{
@@ -1063,11 +1180,11 @@ static qboolean CFGConv_Rename (const cfgconv_t *ctx, const cfgconv_rename_t *r,
 		}
 		if (ctx->source == CFGCONV_SRC_ANY && number != 1)
 		{
-			*why = "differs between clients: give ezquake, qrack or fte";
+			*why = CFGCONV_AMBIGUOUS;
 			return false;
 		}
-		if (ctx->source == CFGCONV_SRC_FTE)
-			number = ctx->gamma_inverted ? number : 1.0 / number;	// FTE raises to 1 / gamma
+		if (ctx->source & CFGCONV_SRC_FTEDP)
+			number = ctx->gamma_inverted ? number : 1.0 / number;
 		else
 			number = CLAMP (0.3, number, 3.0);
 		q_snprintf (conv, sizeof(conv), "%.3g", number);
@@ -1078,14 +1195,14 @@ static qboolean CFGConv_Rename (const cfgconv_t *ctx, const cfgconv_rename_t *r,
 			*why = "invalid contrast";
 			return false;
 		}
-		if (ctx->source == CFGCONV_SRC_FTE || ctx->source == CFGCONV_SRC_ANY)
+		if (ctx->source & CFGCONV_SRC_FTEDP)
 		{
-			// FTE scales after its curve: pow (x, e) * c == pow (x * pow (c, 1 / e), e)
+			// FTE and DP scale after the curve: pow (x, e) * c == pow (x * pow (c, 1 / e), e)
 			gamma = ctx->gamma > 0 ? ctx->gamma : 1.0;
 			gamma = ctx->gamma_inverted ? gamma : 1.0 / gamma;
 			if (ctx->source == CFGCONV_SRC_ANY && number != 1 && gamma != 1)
 			{
-				*why = "differs between clients: give ezquake, qrack or fte";
+				*why = CFGCONV_AMBIGUOUS;
 				return false;
 			}
 			number = pow (number, 1.0 / gamma);
@@ -1181,32 +1298,49 @@ static int CFGConv_Key (const char **name, int *owner)
 		}
 	}
 	// one name per button, so no left/right sharing to track
-	for (i = 0; i < (int) Q_COUNTOF(cfgconv_padmap); i++)
+	for (i = 0; i < (int) Q_COUNTOF(cfgconv_key_aliases); i++)
 	{
-		if (!q_strcasecmp (*name, cfgconv_padmap[i][0]))
+		if (!q_strcasecmp (*name, cfgconv_key_aliases[i][0]))
 		{
-			*name = cfgconv_padmap[i][1];
+			*name = cfgconv_key_aliases[i][1];
 			break;
 		}
 	}
 	return Key_StringToKeynum (*name);
 }
 
-static qboolean CFGConv_Bind (cfgconv_t *ctx, const cfgconv_args_t *args, qboolean unbind,
+static qboolean CFGConv_IsMapBind (const char *name)
+{
+	return !q_strcasecmp (name, "in_bind") || !q_strcasecmp (name, "in_unbind");
+}
+
+static qboolean CFGConv_Bind (cfgconv_t *ctx, const char *text, cfgconv_args_t *args,
 							 char *out, size_t outsize, const char **why)
 {
-	const char *key = args->argv[1];
+	const char *name = args->argv[0];
+	int keyarg = CFGConv_IsMapBind (name) ? 2 : 1;
+	qboolean unbind = !q_strcasecmp (name, "unbind") || !q_strcasecmp (name, "in_unbind");
+	const char *key = args->argv[keyarg];
 	char body[CMD_EXEC_LINE_SIZE];
 	qboolean partial;
-	int len, keynum, owner;
+	int len, keynum, owner, bindmap;
+	signed char *current;
 
-	if (args->argc < 2 || (!unbind && args->argc < 3))
+	if (args->argc <= keyarg || (!unbind && args->argc == keyarg + 1))
 	{
 		*why = "query";
 		return false;
 	}
-	if (!unbind && !args->rest2[0])
-		unbind = true;	// bind KEY "" clears the key, as FTE writes unused keys
+	bindmap = keyarg == 2 ? Key_StringToBindmap (args->argv[1]) : 0;
+	if (bindmap < 0)
+	{
+		*why = "invalid bindmap";
+		return false;
+	}
+	CFGConv_RawArgs (text, keyarg + 1, args->rest2, sizeof(args->rest2), ctx->source == CFGCONV_SRC_DP);
+	// An empty DP binding removes the override so the fallback map can take over.
+	if (!args->rest2[0])
+		unbind = true;
 	keynum = CFGConv_Key (&key, &owner);
 	if (keynum < 0 || keynum >= MAX_KEYS || strchr (key, '"'))
 	{
@@ -1215,26 +1349,33 @@ static qboolean CFGConv_Bind (cfgconv_t *ctx, const cfgconv_args_t *args, qboole
 	}
 	// LCTRL and RCTRL share CTRL: the first side bound keeps it, and the
 	// other side's bind or unbind must not change it
-	if (owner > 0 && ctx->key_owner[keynum] && ctx->key_owner[keynum] != owner)
+	current = &ctx->key_owner[bindmap][keynum];
+	if (owner > 0 && *current && *current != owner)
 	{
 		*why = unbind ? "other left/right key still bound" : "left/right key already bound";
 		return false;
 	}
 	if (unbind)
 	{
-		q_snprintf (out, outsize, "unbind \"%s\"", key);
-		ctx->key_owner[keynum] = 0;
+		if (bindmap)
+			q_snprintf (out, outsize, "in_unbind %d \"%s\"", bindmap, key);
+		else
+			q_snprintf (out, outsize, "unbind \"%s\"", key);
+		*current = 0;
 		return true;
 	}
 	if (!CFGConv_Script (ctx, args->rest2, body, sizeof(body), &partial, why))
 		return false;
-	len = q_snprintf (out, outsize, "bind \"%s\" \"%s\"", key, body);
+	if (bindmap)
+		len = q_snprintf (out, outsize, "in_bind %d \"%s\" \"%s\"", bindmap, key, body);
+	else
+		len = q_snprintf (out, outsize, "bind \"%s\" \"%s\"", key, body);
 	if (len < 0 || (size_t) len >= outsize)
 	{
 		*why = "binding too long";
 		return false;
 	}
-	ctx->key_owner[keynum] = (signed char) owner;
+	*current = (signed char) owner;
 	if (!ctx->probing_aliases)
 		ctx->partial += partial;
 	return true;
@@ -1330,7 +1471,7 @@ static qboolean CFGConv_CvarCommand (cfgconv_t *ctx, const char *text, const cfg
 		return false;
 	if (ambiguous)
 	{
-		*why = "differs between clients: give ezquake, qrack or fte";
+		*why = CFGCONV_AMBIGUOUS;
 		return false;
 	}
 	if (r)
@@ -1349,7 +1490,7 @@ static qboolean CFGConv_CvarCommand (cfgconv_t *ctx, const char *text, const cfg
 		return false;
 	}
 	to = var->name;
-	CFGConv_RawArgs (text, 2, rest, sizeof(rest));
+	CFGConv_RawArgs (text, 2, rest, sizeof(rest), false);
 	len = q_snprintf (out, outsize, "%s %s%s%s", args->argv[0], to, rest[0] ? " " : "", rest);
 	if (len < 0 || (size_t) len >= outsize)
 	{
@@ -1558,7 +1699,7 @@ static qboolean CFGConv_Command (cfgconv_t *ctx, const char *text, qboolean nest
 		return false;
 	if (ambiguous)
 	{
-		*why = "differs between clients: give ezquake, qrack or fte";
+		*why = CFGCONV_AMBIGUOUS;
 		return false;
 	}
 	if (setting && !var && !r)
@@ -1567,14 +1708,12 @@ static qboolean CFGConv_Command (cfgconv_t *ctx, const char *text, qboolean nest
 		return false;
 	}
 
-	if (!setting && !nested && (!q_strcasecmp (name, "bind") || !q_strcasecmp (name, "unbind")))
-	{
-		CFGConv_RawArgs (text, 2, args.rest2, sizeof(args.rest2));
-		return CFGConv_Bind (ctx, &args, !q_strcasecmp (name, "unbind"), out, outsize, why);
-	}
+	if (!setting && !nested && (!q_strcasecmp (name, "bind") || !q_strcasecmp (name, "unbind") ||
+		(ctx->source == CFGCONV_SRC_DP && CFGConv_IsMapBind (name))))
+		return CFGConv_Bind (ctx, text, &args, out, outsize, why);
 	if (!setting && !nested && !q_strcasecmp (name, "alias"))
 	{
-		CFGConv_RawArgs (text, 2, args.rest2, sizeof(args.rest2));
+		CFGConv_RawArgs (text, 2, args.rest2, sizeof(args.rest2), ctx->source == CFGCONV_SRC_DP);
 		return CFGConv_Alias (ctx, &args, out, outsize, why);
 	}
 
@@ -1584,7 +1723,19 @@ static qboolean CFGConv_Command (cfgconv_t *ctx, const char *text, qboolean nest
 		return false;
 	}
 
-	CFGConv_RawArgs (text, setting ? 2 : 1, args.rest1, sizeof(args.rest1));
+	CFGConv_RawArgs (text, setting ? 2 : 1, args.rest1, sizeof(args.rest1), false);
+	// DP doubles dollar signs in saved cvar values, but not in bindings.
+	if (ctx->source == CFGCONV_SRC_DP && !nested && (var || r))
+	{
+		char *src = args.rest1, *dst = args.rest1;
+		while (*src)
+		{
+			if (src[0] == '$' && src[1] == '$')
+				src++;
+			*dst++ = *src++;
+		}
+		*dst = 0;
+	}
 	// "name = 5": FTE stores "= 5", which reads as the number, so keep the number
 	if (!setting && (var || r) && args.argc == 3 && !strcmp (args.argv[1], "=") && CFGConv_Number (args.argv[2], &number))
 	{
@@ -1715,7 +1866,11 @@ static int CFGConv_ForEachCommand (const char *data, void (*fn) (cfgconv_t *, co
 				break;
 			continue;
 		}
-		if (c == '"')
+		// DP quotes backslashes and double quotes. A semicolon within
+		// escaped quotes still belongs to the binding, never the top level.
+		if (ctx->source == CFGCONV_SRC_DP && quoted && c == '\\' && (data[1] == '\\' || data[1] == '"'))
+			c = *++data;
+		else if (c == '"')
 			quoted = !quoted;
 		if (len < sizeof(line) - 1)
 			line[len++] = c;
@@ -1742,7 +1897,7 @@ static void CFGConv_CollectAlias (cfgconv_t *ctx, const char *text)
 	// one already defined here still counts, for its +/- other half
 	if (CFGConv_NameIn (ctx->aliases, ctx->numaliases, name))
 		return;
-	CFGConv_RawArgs (text, 2, args.rest2, sizeof(args.rest2));
+	CFGConv_RawArgs (text, 2, args.rest2, sizeof(args.rest2), ctx->source == CFGCONV_SRC_DP);
 	if (CFGConv_Alias (ctx, &args, out, sizeof(out), &why))
 		q_strlcpy (ctx->aliases[ctx->numaliases++], name, sizeof(ctx->aliases[0]));
 }
@@ -1788,12 +1943,53 @@ static void CFGConv_Prescan (cfgconv_t *ctx, const char *text)
 		return;
 	else if (args.argc == 3 && !strcmp (args.argv[1], "="))
 		value = args.argv[2];	// FTE's "name = value", as CFGConv_Command reads it
+	if (ctx->source == CFGCONV_SRC_DP && !q_strncasecmp (name, "crosshair_color_", 16))
+	{
+		static const char *const channels[] = { "red", "green", "blue" };
+		int i;
+
+		for (i = 0; i < (int) Q_COUNTOF(channels); i++)
+			if (!q_strcasecmp (name + 16, channels[i]))
+			{
+				// DP uses the value as is, so out of range reads as fully off or on
+				ctx->dp_rgb[i] = CFGConv_Number (value, &number) ? (int) (CLAMP (0.0, number, 1.0) * 255 + 0.5) : -1;
+				ctx->dp_channels++;
+			}
+		return;
+	}
+	if (ctx->source & CFGCONV_SRC_DP)
+	{
+		int clock = !q_strcasecmp (name, "cl_showtime") ? 0 : !q_strcasecmp (name, "cl_showdate") ? 1 : -1;
+
+		if (clock >= 0)
+		{
+			// Only valid lines consume the clock counter in CFGConv_Rename.
+			if (CFGConv_Number (value, &number))
+			{
+				ctx->dp_clock[clock] = number != 0;
+				ctx->dp_clock_lines++;
+			}
+			return;
+		}
+		if (!q_strcasecmp (name, "cl_showtime_format"))
+		{
+			// strftime: %I and %l are 12-hour, %p and %r add AM/PM
+			ctx->dp_clock_12h = strstr (value, "%I") || strstr (value, "%l") || strstr (value, "%p") || strstr (value, "%r");
+			return;
+		}
+		if (!q_strcasecmp (name, "crosshair"))
+			ctx->dp_crosshair = CFGConv_Number (value, &number) ? number : 0;
+		else if (!q_strcasecmp (name, "sbar_alpha_bg"))
+			ctx->dp_seen_sbaralpha = true;
+		else if (!q_strcasecmp (name, "scr_conalpha"))
+			ctx->dp_seen_conalpha = true;
+	}
 	if (!CFGConv_InList (name, cfgconv_prescan_names, Q_COUNTOF(cfgconv_prescan_names)))
 		return;
 	if (!q_strcasecmp (name, "cl_forwardspeed"))
 		q_strlcpy (ctx->forwardspeed, CFGConv_Number (value, &number) ? value : "", sizeof(ctx->forwardspeed));
 	else if (!q_strcasecmp (name, "v_gammainverted"))
-		ctx->gamma_inverted = CFGConv_Number (value, &number) && number;
+		ctx->gamma_inverted = ctx->source == CFGCONV_SRC_FTE && CFGConv_Number (value, &number) && number;
 	else if (CFGConv_Number (value, &number) && number > 0)
 		ctx->gamma = number;
 }
@@ -1806,7 +2002,7 @@ static void CFGConv_Score (cfgconv_t *ctx, const char *text)
 		"cl_fakeshaft", "vid_vsync_lag_fix", "teamforceskins", "r_lerpframes", "vid_framebuffer",
 		"cl_savehistory", "vid_win_", "gl_turbalpha", "r_chaticons",
 	};
-	// each name below is checked to be absent from the other two clients
+	// each name below is checked to be absent from the other clients
 	// (s_khz, in_raw, cl_sbar, sb_ and cfg_save_ are not)
 	static const char *const qr[] =
 	{
@@ -1817,15 +2013,44 @@ static void CFGConv_Score (cfgconv_t *ctx, const char *text)
 	// is loaded, so these names outrank the ezQuake ones (see CFG_Convert_f)
 	static const char *const fte[] =
 	{
-		"cfg_save_name", "r_fastskycolour", "r_particlesystem", "gl_texturemode2d", "r_shadow_realtime",
+		"cfg_save_name", "r_fastskycolour", "r_particlesystem", "gl_texturemode2d",
 		"in_xinput", "m_preset_chosen", "scr_sshot_compression", "scr_sshot_prefix", "con_textfont", "vid_conautoscale",
-		"r_texturemode", "gl_picmip_world",
+		"r_texturemode",
+	};
+	// r_shadow_realtime* and gl_picmip_world occur in both DP and FTE.
+	static const char *const dp[] =
+	{
+		"crosshair_color_", "crosshair_size", "cl_maxfps_alwayssleep", "cl_showfps", "cl_showspeed",
+		"cl_showtime", "cl_showdate", "cl_capturevideo_", "cl_particles_", "cl_movement_", "cl_decals_",
+		"r_glsl_saturation", "r_shadow_bouncegrid", "r_viewscale", "sbar_alpha_bg", "sbar_alpha_fg",
+		"vid_conwidthauto", "v_glslgamma", "snd_speed",
 	};
 	size_t i;
+	qboolean quoted = *text == '"';
 
+	// DP saves unbindall first, then bindings and quoted cvar names and values.
+	// A later unbindall in a script is no reason to supply missing HUD defaults.
+	if (!ctx->saw_command)
+	{
+		ctx->starts_unbindall = !q_strcasecmp (text, "unbindall");
+		ctx->saw_command = true;
+	}
 	text = COM_Parse (text);
+	if (CFGConv_IsMapBind (com_token) || !q_strcasecmp (com_token, "bind") || !q_strcasecmp (com_token, "unbind"))
+	{
+		if (CFGConv_IsMapBind (com_token))
+			text = COM_Parse (text);	// skip the bindmap
+		if (COM_Parse (text) && !q_strncasecmp (com_token, "X360_", 5))
+			ctx->dp_hits++;
+		return;
+	}
 	if (!q_strcasecmp (com_token, "seta") || !q_strcasecmp (com_token, "set") || !q_strcasecmp (com_token, "setu"))
-		COM_Parse (text);
+	{
+		quoted = !q_strcasecmp (com_token, "seta") && text && text[strspn (text, " \t")] == '"';
+		text = COM_Parse (text);
+	}
+	if (ctx->starts_unbindall && quoted && text && text[strspn (text, " \t")] == '"')
+		ctx->dp_saved = true;
 	for (i = 0; i < Q_COUNTOF(ez); i++)
 		if (!q_strncasecmp (com_token, ez[i], strlen (ez[i])))
 			ctx->ez_hits++;
@@ -1835,6 +2060,9 @@ static void CFGConv_Score (cfgconv_t *ctx, const char *text)
 	for (i = 0; i < Q_COUNTOF(fte); i++)
 		if (!q_strncasecmp (com_token, fte[i], strlen (fte[i])))
 			ctx->fte_hits++;
+	for (i = 0; i < Q_COUNTOF(dp); i++)
+		if (!q_strncasecmp (com_token, dp[i], strlen (dp[i])))
+			ctx->dp_hits++;
 }
 
 static void CFGConv_ScoreHeader (cfgconv_t *ctx, const char *data)
@@ -1856,6 +2084,8 @@ static void CFGConv_ScoreHeader (cfgconv_t *ctx, const char *data)
 			ctx->qr_hits += 4;
 		if (q_strcasestr (line, "fteqw") || q_strcasestr (line, "fte quake") || q_strcasestr (line, "fte qw"))
 			ctx->fte_hits += 4;
+		if (q_strcasestr (line, "darkplaces"))
+			ctx->dp_hits += 4;
 		data += len;
 	}
 }
@@ -1914,6 +2144,38 @@ static void CFGConv_Line (cfgconv_t *ctx, const char *text)
 		else
 			ctx->unused++;
 	}
+}
+
+/* DP's saveconfig writes only what differs from its own defaults. Where a
+ * DP default differs from the QSS-M one, add it so the HUD looks the same. */
+static void CFGConv_DPDefaults (cfgconv_t *ctx, qboolean had_channels)
+{
+	static const char header[] = "\n// DarkPlaces defaults, which its config leaves out\n";
+	int crosshair = (int) ctx->dp_crosshair;
+	size_t start = ctx->converted_len;
+	int count = ctx->kept + ctx->renamed;
+
+	if (ctx->converted_len + sizeof(header) >= sizeof(ctx->converted))
+	{
+		ctx->output_full = true;
+		return;
+	}
+	memcpy (ctx->converted + ctx->converted_len, header, sizeof(header) - 1);
+	ctx->converted_len += sizeof(header) - 1;
+	if (!ctx->dp_seen_sbaralpha)
+		CFGConv_Line (ctx, "sbar_alpha_bg 0.4");
+	if (!ctx->dp_seen_conalpha)
+		CFGConv_Line (ctx, "scr_conalpha 0.9");
+	// the red crosshair, if the file picks one QSS-M draws
+	if (!had_channels && ctx->dp_crosshair == crosshair && (crosshair == 3 || crosshair == 5 || crosshair == 6))
+	{
+		ctx->dp_rgb[0] = 255;
+		ctx->dp_rgb[1] = ctx->dp_rgb[2] = 0;
+		ctx->dp_channels = 1;
+		CFGConv_Line (ctx, "crosshair_color_red 1");
+	}
+	if (ctx->kept + ctx->renamed == count)
+		ctx->converted_len = start;	// nothing to add
 }
 
 static char *CFGConv_Load (const char *path, char *found, size_t foundsize, const char **why)
@@ -2017,6 +2279,19 @@ static FILE *CFGConv_OpenOutput (const char *srcname, const char *clientname, ch
 	return NULL;
 }
 
+static int CFGConv_Format (const char *name)
+{
+	if (!q_strcasecmp (name, "ezquake"))
+		return CFGCONV_SRC_EZQUAKE;
+	if (!q_strcasecmp (name, "qrack"))
+		return CFGCONV_SRC_QRACK;
+	if (!q_strcasecmp (name, "fte"))
+		return CFGCONV_SRC_FTE;
+	if (!q_strcasecmp (name, "dp") || !q_strcasecmp (name, "darkplaces"))
+		return CFGCONV_SRC_DP;
+	return 0;
+}
+
 void CFG_Convert_f (void)
 {
 	static const char *const ezquake_paths[] =
@@ -2032,6 +2307,11 @@ void CFG_Convert_f (void)
 	{
 		"id1/fte.cfg", "fte/fte.cfg", "qw/fte.cfg", NULL
 	};
+	// Prefer a separate DarkPlaces install over the shared id1/config.cfg.
+	static const char *const dp_paths[] =
+	{
+		"darkplaces/id1/config.cfg", "darkplaces/config.cfg", "dp/id1/config.cfg", "dp/config.cfg", NULL
+	};
 	const char *const *paths = NULL;
 	char found[MAX_OSPATH], outname[MAX_QPATH], outpath[MAX_OSPATH];
 	const char *srcpath, *clientname, *format = NULL, *why;
@@ -2039,8 +2319,8 @@ void CFG_Convert_f (void)
 	const char *script;
 	cfgconv_t *ctx;
 	FILE *out;
-	int i, forced = 0, lines;
-	qboolean written;
+	int i, forced = 0, lines, dp_channels;
+	qboolean written, shared_config = false;
 
 	if (Cmd_IsUntrusted ())
 	{
@@ -2049,39 +2329,36 @@ void CFG_Convert_f (void)
 	}
 
 	srcpath = Cmd_Argv (1);
-	if (Cmd_Argc () == 3)
-		format = Cmd_Argv (2);
-	else if (Cmd_Argc () == 2 && (!q_strcasecmp (srcpath, "ezquake") || !q_strcasecmp (srcpath, "qrack") ||
-		!q_strcasecmp (srcpath, "fte")))
+	if (Cmd_Argc () == 2 || Cmd_Argc () == 3)
 	{
-		format = srcpath;
-		srcpath = "";
+		format = Cmd_Argv (Cmd_Argc () - 1);
+		forced = CFGConv_Format (format);
+		if (Cmd_Argc () == 2 && forced)
+			srcpath = "";
 	}
-	if (format)
+	if (Cmd_Argc () > 3 || (Cmd_Argc () == 3 && !forced) || (!*srcpath && !forced))
 	{
-		if (!q_strcasecmp (format, "ezquake"))
-			forced = CFGCONV_SRC_EZQUAKE;
-		else if (!q_strcasecmp (format, "qrack"))
-			forced = CFGCONV_SRC_QRACK;
-		else if (!q_strcasecmp (format, "fte"))
-			forced = CFGCONV_SRC_FTE;
-	}
-	if (Cmd_Argc () > 3 || (format && !forced) || (!*srcpath && !forced))
-	{
-		Con_Printf ("usage: cfg_convert <file> [ezquake|qrack|fte]\n");
+		Con_Printf ("usage: cfg_convert <file> [ezquake|qrack|fte|dp]\n");
 		Con_Printf ("  searches the game dirs, then the Quake folder, and accepts absolute paths\n");
 		Con_Printf ("  cfg_convert ezquake searches ezquake/configs/, ezquake/ and qw/\n");
 		Con_Printf ("  cfg_convert qrack searches qrack/configs/ and qrack/\n");
 		Con_Printf ("  cfg_convert fte searches id1/, fte/ and qw/ for fte.cfg\n");
+		Con_Printf ("  cfg_convert dp searches darkplaces/, dp/ and id1/ for DarkPlaces config.cfg\n");
 		return;
 	}
 
 	if (!*srcpath)
-		paths = forced == CFGCONV_SRC_EZQUAKE ? ezquake_paths : forced == CFGCONV_SRC_QRACK ? qrack_paths : fte_paths;
+		paths = forced == CFGCONV_SRC_EZQUAKE ? ezquake_paths : forced == CFGCONV_SRC_QRACK ? qrack_paths :
+				forced == CFGCONV_SRC_DP ? dp_paths : fte_paths;
 	if (paths)
 	{
 		for (i = 0; paths[i] && !data; i++)
 			data = CFGConv_Load (paths[i], found, sizeof(found), &why);
+		if (!data && forced == CFGCONV_SRC_DP)
+		{
+			shared_config = true;
+			data = CFGConv_Load ("id1/config.cfg", found, sizeof(found), &why);
+		}
 	}
 	else if (strlen (srcpath) < sizeof(found))
 		data = CFGConv_Load (srcpath, found, sizeof(found), &why);
@@ -2114,29 +2391,43 @@ void CFG_Convert_f (void)
 	script = data;
 	if (!strncmp (script, "\xef\xbb\xbf", 3))
 		script += 3;
-	if (forced)
+	// Even an explicitly named DP file can be a partial, hand-written script.
+	if (!forced || forced == CFGCONV_SRC_DP)
+		CFGConv_ForEachCommand (script, CFGConv_Score, ctx, false);
+	if (forced && !shared_config)
 		ctx->source = forced;
 	else
 	{
 		CFGConv_ScoreHeader (ctx, script);
-		CFGConv_ForEachCommand (script, CFGConv_Score, ctx, false);
-		// FTE-only names win outright: FTE with ezhud also writes hud_ lines.
-		// A few FTE names beside other clients' names stay undetected, which
-		// skips the settings whose meaning differs between clients.
-		if (ctx->fte_hits >= 3 || (ctx->fte_hits && !ctx->ez_hits && !ctx->qr_hits))
+		// Mixed names stay undetected, except FTE with its ezhud plugin, and
+		// DP's saveconfig format: no other client quotes the cvar names.
+		if (ctx->dp_saved)
+			ctx->source = CFGCONV_SRC_DP;
+		else if (ctx->dp_hits)
+			ctx->source = (ctx->fte_hits || ctx->ez_hits || ctx->qr_hits) ? CFGCONV_SRC_ANY : CFGCONV_SRC_DP;
+		else if (ctx->fte_hits >= 3 || (ctx->fte_hits && !ctx->ez_hits && !ctx->qr_hits))
 			ctx->source = CFGCONV_SRC_FTE;
 		else if (ctx->fte_hits)
 			ctx->source = CFGCONV_SRC_ANY;
 		else
 			ctx->source = ctx->ez_hits > ctx->qr_hits ? CFGCONV_SRC_EZQUAKE :
 						  ctx->qr_hits > ctx->ez_hits ? CFGCONV_SRC_QRACK : CFGCONV_SRC_ANY;
+		if (shared_config && ctx->source != CFGCONV_SRC_DP)
+		{
+			Con_Printf ("cfg_convert: DarkPlaces not detected in id1/config.cfg. To force it, use cfg_convert id1/config.cfg dp\n");
+			free (data);
+			free (ctx);
+			return;
+		}
 	}
 	clientname = ctx->source == CFGCONV_SRC_EZQUAKE ? "ezquake" :
 				 ctx->source == CFGCONV_SRC_QRACK ? "qrack" :
+				 ctx->source == CFGCONV_SRC_DP ? "dp" :
 				 ctx->source == CFGCONV_SRC_FTE ? "fte" : "imported";
 
 	// A forward reference becomes usable once its target can be emitted.
 	ctx->gamma = -1;
+	ctx->dp_rgb[0] = 255;	// DP saves only changed channels. Its default is red.
 	CFGConv_ForEachCommand (script, CFGConv_Prescan, ctx, false);
 
 	ctx->probing_aliases = true;
@@ -2151,7 +2442,10 @@ void CFG_Convert_f (void)
 		} while (ctx->numaliases > i && ctx->numaliases < CFGCONV_MAX_ALIASES);
 	} while (CFGConv_BlockHalves (ctx));
 	ctx->probing_aliases = false;
+	dp_channels = ctx->dp_channels;
 	lines = CFGConv_ForEachCommand (script, CFGConv_Line, ctx, true);
+	if (ctx->source == CFGCONV_SRC_DP && ctx->dp_saved)
+		CFGConv_DPDefaults (ctx, dp_channels > 0);
 	free (data);
 
 	if (ctx->output_full)
@@ -2212,6 +2506,6 @@ void CFG_Convert_f (void)
 	Con_SafePrintf ("\nApply with: exec \"%s\"\n", outname);
 	if (ctx->source == CFGCONV_SRC_ANY)
 		Con_Printf ("Client not detected: settings that differ between clients were skipped.\n"
-					"Name the client to convert them: cfg_convert <file> ezquake|qrack|fte\n");
+					"Name the client to convert them: cfg_convert <file> ezquake|qrack|fte|dp\n");
 	free (ctx);
 }

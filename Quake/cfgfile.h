@@ -42,6 +42,6 @@ void CFG_ReadCvarOverrides (const char **vars, int num_vars);
 char* CFG_ReadCvarValue (const char* var_name); // woods #webdl
 
 void CFG_Convert_f (void); // woods #cfgconvert
-// cfg_convert: converts an ezQuake, Qrack or FTE config for review and manual exec.
+// cfg_convert: converts an ezQuake, Qrack, FTE or DarkPlaces config for review and manual exec.
 
 #endif	/* __CFGFILE_H */

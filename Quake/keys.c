@@ -2731,6 +2731,26 @@ const char *Key_GetUserBinding (int keynum, int bindmap)
 	return keybinding_untrusted[bindmap][keynum] ? keybinding_saved[bindmap][keynum] : keybindings[bindmap][keynum];
 }
 
+// An invalid map must never redirect a bind or unbind to map zero.
+int Key_StringToBindmap (const char *str)
+{
+	char *end;
+	long map;
+
+	if (!str || *str < '0' || *str > '9')
+		return -1;
+	map = strtol (str, &end, 10);
+	return *end || map >= MAX_BINDMAPS ? -1 : (int) map;
+}
+
+static int Key_CommandBindmap (int keyarg)
+{
+	int map = keyarg == 2 ? Key_StringToBindmap (Cmd_Argv (1)) : 0;
+	if (map < 0)
+		Con_Printf ("%s: invalid bindmap \"%s\" (expected 0-%d)\n", Cmd_Argv (0), Cmd_Argv (1), MAX_BINDMAPS - 1);
+	return map;
+}
+
 /*
 ===================
 Key_Unbind_f
@@ -2738,22 +2758,22 @@ Key_Unbind_f
 */
 void Key_Unbind_f (void)
 {
-	int	b;
-	int keyarg = !strcmp(Cmd_Argv(0), "in_bind")?2:1;
-	int bindmap = keyarg==2?atoi(Cmd_Argv(1)):0;
-	if (bindmap < 0 || bindmap >= MAX_BINDMAPS)
-		bindmap = 0;
+	int b, bindmap;
+	int keyarg = !q_strcasecmp (Cmd_Argv (0), "in_unbind") ? 2 : 1;
 
 	if (Cmd_Argc() != keyarg+1)
 	{
-		Con_Printf ("unbind <key> : remove commands from a key\n");
+		Con_Printf (keyarg == 2 ? "in_unbind <bindmap> <key> : remove commands from a key\n" : "unbind <key> : remove commands from a key\n");
 		return;
 	}
 
+	bindmap = Key_CommandBindmap (keyarg);
+	if (bindmap < 0)
+		return;
 	b = Key_StringToKeynum (Cmd_Argv(keyarg));
 	if (b == -1)
 	{
-		Con_Printf ("\"%s\" isn't a valid key\n", Cmd_Argv(1));
+		Con_Printf ("\"%s\" isn't a valid key\n", Cmd_Argv(keyarg));
 		return;
 	}
 
@@ -2849,12 +2869,9 @@ Key_Bind_f
 */
 void Key_Bind_f (void)
 {
-	int	i, c, b;
+	int	i, c, b, bindmap;
 	char	cmd[1024];
-	int keyarg = !strcmp(Cmd_Argv(0), "in_bind")?2:1;
-	int bindmap = keyarg==2?atoi(Cmd_Argv(1)):0;
-	if (bindmap < 0 || bindmap >= MAX_BINDMAPS)
-		bindmap = 0;
+	int keyarg = !q_strcasecmp (Cmd_Argv (0), "in_bind") ? 2 : 1;
 
 	c = Cmd_Argc();
 
@@ -2888,6 +2905,9 @@ void Key_Bind_f (void)
 		return;
 	}
 
+	bindmap = Key_CommandBindmap (keyarg);
+	if (bindmap < 0)
+		return;
 	b = Key_StringToKeynum (Cmd_Argv(keyarg));
 	if (b == -1)
 	{

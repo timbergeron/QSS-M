@@ -36,9 +36,11 @@ def check_shareware(engine, paks, base):
     game.mkdir(parents=True)
     shutil.copyfile(paks / "pak0.pak", game / "pak0.pak")
     (game / "shareware.cfg").write_text('fov "106"\n', encoding="ascii")
+    (game / "config.cfg").write_text('unbindall\nfov "90"\n', encoding="ascii")
     output = run_engine(engine, base,
-        'cfg_convert shareware.cfg ezquake\nexec shareware_ezquake.cfg\n'
+        'cfg_convert dp\ncfg_convert shareware.cfg ezquake\nexec shareware_ezquake.cfg\n'
         'fov\necho CFG_CONVERT_DONE\nquit\n')
+    assert not (game / "config_dp.cfg").exists(), "DP shortcut picked up a generic config.cfg"
     assert '"fov" is "106"' in output, "Shareware could not exec the converted config\n" + output[-2000:]
 
 
@@ -110,6 +112,7 @@ def run(engine, paks):
             'seta cfg_save_name "fte"\n'
             'seta r_particlesystem "script"\n'
             'seta gl_texturemode2d "l"\n'
+            'r_glsl_offsetmapping "1"\nv_contrastboost "1.25"\n'
             'hud_fps_show "1"\nhud_clock_show "1"\nhud_speed_show "1"\nhud_gun_show "0"\nhud_net_show "0"\n'
             'seta gl_texturemode "nll"\t//Specifies how world/model textures appear.\n'
             'crosshair "3"\n'
@@ -148,6 +151,54 @@ def run(engine, paks):
         (game / "fte3.cfg").write_text(
             'seta cfg_save_name "fte"\nseta r_particlesystem "script"\nseta gl_texturemode2d "l"\n'
             'gamma = 2\ncontrast = 1.5\ncl_backspeed ""\ncl_forwardspeed = 400\n', encoding="ascii")
+        # DarkPlaces writes unbindall, binds, then quoted names and values.
+        pad = {
+            "A": "ABUTTON", "B": "BBUTTON", "X": "XBUTTON", "Y": "YBUTTON",
+            "LEFT_SHOULDER": "LSHOULDER", "RIGHT_SHOULDER": "RSHOULDER",
+            "LEFT_TRIGGER": "LTRIGGER", "RIGHT_TRIGGER": "RTRIGGER",
+            "LEFT_THUMB": "LTHUMB", "RIGHT_THUMB": "RTHUMB",
+            "DPAD_UP": "DPAD_UP", "DPAD_DOWN": "DPAD_DOWN",
+            "DPAD_LEFT": "DPAD_LEFT", "DPAD_RIGHT": "DPAD_RIGHT",
+        }
+        fixed = ["START", "BACK"] + [
+            f"{side}_THUMB_{direction}" for side in ("LEFT", "RIGHT")
+            for direction in ("UP", "DOWN", "LEFT", "RIGHT")]
+        (game / "pad.cfg").write_text(
+            "".join(f'bind X360_{key} "echo CFG_{key}"\n' for key in [*pad, *fixed]) +
+            'unbind x360_left_trigger\n', encoding="ascii")
+        (game / "config.cfg").write_text(
+            'unbindall\nbind w "+forward"\n"_cl_color" "35"\n"_cl_name" "DP player"\n'
+            '"r_shadow_realtime_world" "1"\n"r_shadow_realtime_dlight" "0"\n"gl_picmip_world" "2"\n'
+            '"cl_maxfps" "180"\n"cl_maxidlefps" "30"\n"cl_showfps" "1"\n"cl_showspeed" "4"\n'
+            '"crosshair" "6"\n"crosshair_size" "1.25"\n"crosshair_color_alpha" "0.75"\n'
+            '"crosshair_color_green" "0.5"\nseta "crosshair_color_blue" "1"\n'
+            '"freelook" "0"\n"v_contrast" "1.5"\n"v_gamma" "2"\n'
+            '"vid_samples" "4"\n"r_viewscale" "0.5"\n"snd_speed" "48000"\n'
+            '"cl_showtime" "1"\n"cl_showtime_format" "%I:%M %p"\n"cl_showdate" "1"\n', encoding="ascii")
+        # Saved DP configs leave out defaults; an FTE-only name must not hide the format.
+        (game / "savedef.cfg").write_text(
+            'unbindall\nin_bind 1 MOUSE1 "+attack"\nin_bind 2 X360_A ""\nin_bind 9 MOUSE2 "+jump"\n'
+            '"crosshair" "5"\n"sbar_alpha_bg" "0.6"\n"cl_showtime" "1"\n"in_xinput" "1"\n', encoding="ascii")
+        (game / "maponly.cfg").write_text('in_bind 1 x360_a "+jump"\n', encoding="ascii")
+        (game / "fragment.cfg").write_text(
+            'bind w "+forward"\nunbindall\n"crosshair" "6"\n', encoding="ascii")
+        (game / "saved.cfg").write_text(
+            '// notes\n\nunbindall\nseta "custom_setting" "1"\n', encoding="ascii")
+        (game / "mapped.cfg").write_text(
+            'in_bind 0 X360_B "+jump"\nin_bind 7 X360_X "echo MAP7"\nin_unbind 7 X360_Y\n',
+            encoding="ascii")
+        (game / "clock.cfg").write_text('cl_showtime 1\ncl_showdate invalid\n', encoding="ascii")
+        (game / "clamp.cfg").write_text(
+            'unbindall\n"crosshair" "3"\n"crosshair_color_red" "-1"\n"crosshair_color_blue" "2"\n'
+            '"cl_showdate" "1"\n', encoding="ascii")
+        (game / "manual.cfg").write_text(
+            'crosshair 1\ncrosshair 0\nv_gamma 2\nvid_samples 1\nvid_refreshrate 0\n', encoding="ascii")
+        (game / "header.cfg").write_text('// DarkPlaces-Quake\ncrosshair 6\n', encoding="ascii")
+        (game / "quoted.cfg").write_text(
+            'unbindall\nbind KP_MULTIPLY "+jump"\nbind j "say \\"one; fov 47; two\\"; echo CFG_AFTER_CHAT"\n'
+            '"_cl_name" "Pla$$er"\n"v_gamma" "2"\n', encoding="ascii")
+        (game / "overlap.cfg").write_text(
+            'r_shadow_realtime_world 1\ngl_picmip_world 1\ncrosshair 1\n', encoding="ascii")
         output = run_engine(engine, base,
             'cfg_convert "configs/qrack notes.cfg" qrack\n'
             'cfg_convert "configs/qrack notes.cfg" qrack\n'
@@ -170,7 +221,19 @@ def run(engine, paks):
             'snd_mixspeed\ncl_alwaysrun\nhost_maxfps\n'
             'cfg_convert mixed.cfg\ncfg_convert short.cfg\ncfg_convert fte2.cfg\nexec configs/fte2.cfg\ngl_texturemode\n'
             'cfg_convert fte3.cfg\nbind w\nbind LSHOULDER\ncfg_save_aliases\n'
-            'cfg_if_test\necho CFG_CONVERT_DONE\nquit\n')
+            'cfg_if_test\ncfg_convert pad.cfg\ncfg_convert config.cfg\ncfg_convert dp\n'
+            'cfg_convert manual.cfg dp\ncfg_convert header.cfg\ncfg_convert quoted.cfg\ncfg_convert overlap.cfg\n'
+            'cfg_convert savedef.cfg\ncfg_convert clamp.cfg\ncfg_convert maponly.cfg\n'
+            'cfg_convert fragment.cfg dp\ncfg_convert fragment.cfg\ncfg_convert saved.cfg dp\ncfg_convert mapped.cfg dp\n'
+            'cfg_convert clock.cfg\n'
+            'exec configs/pad_dp.cfg\nbind RTHUMB\nbind LTRIGGER\n'
+            'exec configs/config_dp.cfg\ntopcolor\nbottomcolor\nscr_crosshaircolor\n'
+            'in_bind 2 ABUTTON "echo OLD_MAP2"\nexec configs/savedef_dp.cfg\nin_bind 2 ABUTTON\n'
+            'bind ABUTTON\nexec configs/maponly_dp.cfg\nin_bind 1 ABUTTON\n'
+            'bind F5 "echo MAP0"\nin_bind 1 F5 "echo MAP1"\nin_unbind 1junk F5\nin_bind 1 F5\n'
+            'in_unbind 1 F5\nin_bind 1 F5\nin_unbind 9 F5\nin_unbind bogus F5\nin_unbind -1 F5\n'
+            'in_bind 8 F5 "echo BAD_MAP"\nin_bind bogus F5 "echo BAD_MAP"\nbind F5\n'
+            'echo CFG_CONVERT_DONE\nquit\n')
 
         failures = []
 
@@ -321,6 +384,94 @@ def run(engine, paks):
         else:
             check(False, "fte3.cfg was not written")
         check('"host_maxfps" is "200"' in output, "FTE cl_maxfps")
+        pad_out = configs / "pad_dp.cfg"
+        check(pad_out.is_file(), "X360 bindings alone did not identify DarkPlaces")
+        if pad_out.is_file():
+            lines = pad_out.read_text(encoding="utf-8").splitlines()
+            for key, button in pad.items():
+                check(f'bind "{button}" "echo CFG_{key}"' in lines, "missing X360_" + key)
+            for key in fixed:
+                check(f'// bind X360_{key} (unknown key)' in lines, "missing review for X360_" + key)
+        check('"RTHUMB" = "echo CFG_RIGHT_THUMB"' in output and '"LTRIGGER" is not bound' in output,
+              "DarkPlaces gamepad bind or unbind did not apply")
+        for filename in ("config_dp.cfg", "config_dp_2.cfg"):
+            converted = configs / filename
+            check(converted.is_file(), "DarkPlaces detection or shortcut failed: " + filename)
+            if converted.is_file():
+                lines = converted.read_text(encoding="utf-8").splitlines()
+                for expected in ('// converted by cfg_convert (dp)', 'name "DP player"', 'host_maxfps "180"',
+                                 'cl_idlefps "30"', 'scr_showfps "1"', 'scr_showspeed "1"', 'crosshair "2"',
+                                 'scr_crosshairscale "1.25"', 'scr_crosshairalpha "0.75"', '-mlook',
+                                 'gamma "0.5"', 'contrast "2.25"', 'vid_fsaa "4"', 'r_scale "2"',
+                                 'snd_mixspeed "48000"'):
+                    check(expected in lines, "DarkPlaces mapping missing: " + expected)
+                check([line for line in lines if line.startswith("scr_crosshaircolor ")] ==
+                      ['scr_crosshaircolor "0xff80ff"'], "DarkPlaces RGB channels did not combine once")
+                check([line for line in lines if line.startswith("scr_clock ")] == ['scr_clock "5"'],
+                      "DarkPlaces 12-hour time and date did not combine once")
+                check('scr_sbaralpha "0.4"' in lines and 'scr_conalpha "0.9"' in lines,
+                      "DarkPlaces defaults left out of its config were not added")
+        check('"topcolor" is "2"' in output and '"bottomcolor" is "3"' in output,
+              "DarkPlaces player colors did not apply")
+        manual = configs / "manual_dp.cfg"
+        check(manual.is_file(), "explicit dp format not recognized")
+        if manual.is_file():
+            lines = manual.read_text(encoding="utf-8").splitlines()
+            check([line for line in lines if line.startswith("crosshair ")] == ['crosshair "0"'],
+                  "DP image 1 became a charset plus")
+            check('vid_fsaa "0"' in lines and 'vid_refreshrate "0"' not in lines,
+                  "DP default video values did not convert")
+            check(not any(line.startswith("scr_conalpha ") for line in lines),
+                  "DP defaults added to a config DarkPlaces did not save")
+        dpdef = configs / "savedef_dp.cfg"
+        check(dpdef.is_file(), "DP saved format lost to an FTE-only name")
+        if dpdef.is_file():
+            lines = dpdef.read_text(encoding="utf-8").splitlines()
+            for expected in ('in_bind 1 "MOUSE1" "+attack"', 'in_unbind 2 "ABUTTON"', 'crosshair "1"',
+                             'scr_crosshaircolor "0xff0000"', 'scr_sbaralpha "0.6"', 'scr_conalpha "0.9"',
+                             'scr_clock "3"'):
+                check(expected in lines, "DarkPlaces defaults or bindmaps missing: " + expected)
+            check('scr_sbaralpha "0.4"' not in lines and not any("MOUSE2" in line and not line.startswith("//")
+                  for line in lines), "DP default overrode a saved value, or a bad bindmap converted")
+        check('"ABUTTON" is not bound' in output and '"ABUTTON" = "echo CFG_A"' in output,
+              "clearing map 2 did not remove the binding and preserve map 0")
+        check((configs / "maponly_dp.cfg").is_file() and '"ABUTTON" = "+jump"' in output,
+              "in_bind with an X360 key alone did not identify DP or apply to map 1")
+        check('"F5" = "echo MAP1"' in output and '"F5" is not bound' in output and '"F5" = "echo MAP0"' in output,
+              "in_unbind failed or a malformed bindmap changed a valid binding")
+        for bad_map in ("1junk", "9", "bogus", "-1", "8"):
+            check(f'invalid bindmap "{bad_map}"' in output, "missing invalid map diagnostic for " + bad_map)
+        fragment = configs / "fragment_dp.cfg"
+        check(fragment.is_file() and not any(line.startswith(("scr_conalpha ", "scr_sbaralpha ",
+              "scr_crosshaircolor ")) for line in fragment.read_text(encoding="utf-8").splitlines()),
+              "a mid-script unbindall caused DP defaults to be appended")
+        check((configs / "fragment_imported.cfg").is_file(), "a mid-script unbindall identified a DP save")
+        saved = configs / "saved_dp.cfg"
+        check(saved.is_file() and 'scr_conalpha "0.9"' in saved.read_text(encoding="utf-8").splitlines(),
+              "explicit DP import missed saved defaults after a leading comment")
+        mapped = configs / "mapped_dp.cfg"
+        check(mapped.is_file() and {'bind "BBUTTON" "+jump"', 'in_bind 7 "XBUTTON" "echo MAP7"',
+              'in_unbind 7 "YBUTTON"'}.issubset(mapped.read_text(encoding="utf-8").splitlines()),
+              "DP map 0, map 7 or explicit in_unbind did not convert")
+        clock = configs / "clock_dp.cfg"
+        check(clock.is_file() and {'scr_clock "3"', '// cl_showdate invalid (invalid clock setting)'}.issubset(
+              clock.read_text(encoding="utf-8").splitlines()), "an invalid DP date lost a valid clock setting")
+        dpclamp = configs / "clamp_dp.cfg"
+        check(dpclamp.is_file(), "clamp.cfg was not written")
+        if dpclamp.is_file():
+            lines = dpclamp.read_text(encoding="utf-8").splitlines()
+            check('crosshair "3"' in lines and 'scr_crosshaircolor "0x0000ff"' in lines and 'scr_clock "4"' in lines,
+                  "DP gapped crosshair, clamped channels or date-only clock did not convert")
+        check((configs / "header_dp.cfg").is_file(), "DarkPlaces header not recognized")
+        check((configs / "overlap_imported.cfg").is_file(), "shared FTE/DP names identified a client")
+        quoted = configs / "quoted_dp.cfg"
+        check(quoted.is_file(), "DarkPlaces saved cvar syntax not detected")
+        if quoted.is_file():
+            lines = quoted.read_text(encoding="utf-8").splitlines()
+            check('name "Pla$er"' in lines and 'bind "KP_STAR" "+jump"' in lines,
+                  "DP literal dollar or keypad binding lost")
+            check('bind "j" "echo CFG_AFTER_CHAT"' in lines and not any(line.startswith("fov ") for line in lines),
+                  "DP quoted text became a command or swallowed the rest of a binding")
         if failures:
             raise AssertionError("\n".join(failures) + "\n" + output[-3200:])
         check_shareware(engine, paks, Path(directory) / "shareware")
