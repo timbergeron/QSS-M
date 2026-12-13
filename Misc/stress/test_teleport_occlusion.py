@@ -198,6 +198,17 @@ static void hidden_decisions(void) {
     /* current-view queries are never read back early */
     p = fresh_plane(); teleport_frame = 80; issue(p, 1, 0, 1); R_TeleportResolveQueries();
     CHECK(!p->resolvedframe, "the current view's queries must not be read");
+    /* pre-jump in-flight queries drain their slot but never mark a plane hidden */
+    p = fresh_plane(); teleport_frame = 90; p->imageframe[0] = 90;
+    issue(p, 1, 0, 0);
+    teleport_frame = 91; p->minqueryframe = 91; p->resolvedframe = 0;
+    avail_of[p->query[90 % TELEPORT_QUERY_RING][0]] = 1;
+    teleport_frame = 92; R_TeleportResolveQueries();
+    CHECK(p->queryresolved[90 % TELEPORT_QUERY_RING], "pre-jump query slot must drain");
+    CHECK(!p->resolvedframe && !R_TeleportQueryHidden(p), "pre-jump query must not hide plane");
+    issue(p, 1, 0, 1);
+    teleport_frame = 93; R_TeleportResolveQueries();
+    CHECK(p->resolvedframe == 92 && R_TeleportQueryHidden(p), "post-jump zero query must hide plane");
 }
 static void slots(void) {
     int i, idx;

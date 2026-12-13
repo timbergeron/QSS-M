@@ -211,7 +211,7 @@ void DrawWaterPoly (glpoly_t *p)
  */
 cvar_t r_telestyle = {"r_telestyle", "1", CVAR_ARCHIVE};
 
-qboolean r_teleport_view, r_teleport_reflection;
+qboolean r_teleport_view, r_teleport_reflection, r_teleport_restoring;
 byte *r_teleport_pvs;
 unsigned int r_teleport_visframe;
 
@@ -228,9 +228,10 @@ unsigned int r_teleport_visframe;
  * subviews and shows its last image, but is still re-rendered every
  * TELEPORT_HIDDEN_REFRESH views so that image is at most that old if the plane
  * comes into view. Results are read only once available, never waited for. */
-#define TELEPORT_QUERY_RING 3
+#define TELEPORT_QUERY_RING 8
 #define TELEPORT_FACE_QUERIES 4
-#define TELEPORT_HIDDEN_REFRESH 16
+#define TELEPORT_HIDDEN_REFRESH 64
+#define TELEPORT_HIDDEN_REFRESH_TIME 0.125 /* max 125 ms stale image on hidden planes */
 /* Shared refraction: a teleporter is a thin slab, so both of its faces point at
  * the eye, one just behind the other, and the farther is only seen through the
  * nearer (r_telealpha) or past its edge. Up to this far apart, the farther
@@ -251,12 +252,23 @@ typedef struct
 	GLuint image[2]; /* refraction, reflection */
 	mleaf_t *pvsleaf[2]; /* last merged leaf per pass; reset on collection each view */
 	mleaf_t *pvsfarleaf; /* leaf beyond the liquid when pvsleaf[0] was merged, or NULL */
+	mleaf_t *frontleaf, *backleaf; /* raw leaves on +normal / -normal sides for opaque slab culling */
+	const msurface_t *cached_surf; /* single static world face cached in this slot, or NULL */
+	mleaf_t *vis_viewleaf; /* r_viewleaf used when vis_used_viewleaf is set */
+	unsigned int vis_gen; /* teleport_vis_gen when cached PVS was computed, 0 = uncached */
+	qboolean vis_dirty; /* true after R_TeleportSharePlanes merged into working PVS */
+	qboolean vis_used_viewleaf; /* true if PVS depended on r_viewleaf */
+	qboolean all_world; /* every face collected this view was a static world face */
+	qboolean slab_ambiguous; /* coplanar faces disagreed on front/back leaf */
+	qboolean slab_occluded; /* inner back face of an opaque teleporter slab, unseen from outside */
 	qboolean ready;
 	qboolean opaque; /* every face backs onto solid: nothing to refract */
 	/* Slots persist across views so a plane keeps its images and queries. */
 	unsigned int seenframe; /* view that last collected it; only those are drawn */
 	unsigned int imageframe[2]; /* view that last rendered each image, 0 = never */
+	double imagetime[2]; /* realtime when each image was last rendered */
 	unsigned int visibleframe, resolvedframe; /* newest query view with pixels / resolved at all */
+	unsigned int minqueryframe; /* ignore queries issued before a camera jump/teleport */
 	GLuint query[TELEPORT_QUERY_RING][TELEPORT_FACE_QUERIES];
 	unsigned int queryframe[TELEPORT_QUERY_RING];
 	int numqueries[TELEPORT_QUERY_RING];
@@ -278,10 +290,15 @@ static mat4_t teleport_screenmatrix;
 static entity_t **teleport_savedents;
 static size_t teleport_maxents;
 static byte *teleport_vis;
+static byte *teleport_base_vis; /* immutable per-plane cached base PVS before sharing */
 static size_t teleport_visbytes;
+static vec3_t teleport_last_vieworg, teleport_last_vpn;
+static qboolean teleport_have_last_view;
+static int teleport_hidden_cursor;
 static GLint teleport_time, teleport_eye, teleport_normal, teleport_strength;
 static GLint teleport_reflect, teleport_fogmode, teleport_alpha, teleport_opaque;
 static int teleport_pvsbytes;
+static unsigned int teleport_vis_gen; /* 0 in standalone tests -> caching disabled */
 
 extern float r_fovx, r_fovy;
 extern cvar_t gl_load24bit;
@@ -472,6 +489,8 @@ static void R_TeleportDeleteTargets (void)
 		GL_DeleteRenderbuffersFunc(1, &teleport_depth);
 	teleport_depth = 0;
 	teleport_width = teleport_height = teleport_numplanes = 0;
+	teleport_have_last_view = false;
+	teleport_hidden_cursor = 0;
 	GL_ClearBindings();
 }
 
@@ -480,8 +499,10 @@ void R_TeleportShutdownGL (void)
 	R_TeleportDeleteTargets();
 	free(teleport_savedents);
 	free(teleport_vis);
+	free(teleport_base_vis);
 	teleport_savedents = NULL;
 	teleport_vis = NULL;
+	teleport_base_vis = NULL;
 	teleport_maxents = teleport_visbytes = 0;
 	teleport_program = 0; /* owned by R_DeleteShaders */
 	teleport_failed = r_teleport_view = r_teleport_reflection = false;
@@ -658,29 +679,49 @@ static mleaf_t *R_TeleportFarLeaf (const vec3_t center, const vec3_t normal)
 static void R_TeleportMergePVS (int index, const vec3_t center)
 {
 	int pass, j;
+	teleport_plane_t *plane = &teleport_planes[index];
 	for (pass = 0; pass < 2; pass++)
 	{
 		vec3_t origin;
-		mleaf_t *leaf, *farleaf = NULL;
+		mleaf_t *rawleaf, *leaf, *farleaf = NULL;
 		byte *src, *dst = teleport_vis + (index * 2 + pass) * (size_t)teleport_pvsbytes;
-		VectorMA(center, pass ? 0.1f : -0.1f, teleport_planes[index].normal, origin);
-		leaf = Mod_PointInLeaf(origin, cl.worldmodel);
+		VectorMA(center, pass ? 0.1f : -0.1f, plane->normal, origin);
+		rawleaf = Mod_PointInLeaf(origin, cl.worldmodel);
+		if (pass == 0)
+		{
+			if (!plane->backleaf)
+				plane->backleaf = rawleaf;
+			else if (plane->backleaf != rawleaf)
+				plane->slab_ambiguous = true;
+		}
+		else
+		{
+			if (!plane->frontleaf)
+				plane->frontleaf = rawleaf;
+			else if (plane->frontleaf != rawleaf)
+				plane->slab_ambiguous = true;
+		}
+		leaf = rawleaf;
 		if (leaf->contents == CONTENTS_SOLID || leaf->contents == CONTENTS_SKY)
+		{
 			leaf = r_viewleaf;
+			plane->vis_used_viewleaf = true;
+			plane->vis_viewleaf = r_viewleaf;
+		}
 		else if (!pass && leaf->contents <= CONTENTS_WATER && leaf->contents >= CONTENTS_LAVA)
-			farleaf = R_TeleportFarLeaf(center, teleport_planes[index].normal);
+			farleaf = R_TeleportFarLeaf(center, plane->normal);
 		// Adjacent faces normally probe the same leaf. The union belongs to a
 		// specific plane and pass; sharing this memo across planes loses vis.
-		if (teleport_planes[index].pvsleaf[pass] == leaf &&
-			(pass || teleport_planes[index].pvsfarleaf == farleaf))
+		if (plane->pvsleaf[pass] == leaf &&
+			(pass || plane->pvsfarleaf == farleaf))
 			continue;
 		src = r_novis.value ? Mod_NoVisPVS(cl.worldmodel) : Mod_LeafPVS(leaf, cl.worldmodel);
 		for (j = 0; j < teleport_pvsbytes; j++)
 			dst[j] |= src[j];
-		teleport_planes[index].pvsleaf[pass] = leaf;
+		plane->pvsleaf[pass] = leaf;
 		if (pass)
 			continue;
-		teleport_planes[index].pvsfarleaf = farleaf;
+		plane->pvsfarleaf = farleaf;
 		// Maps vised with opaque liquids (jndm6) can't see out of the slab, which
 		// left the refraction black. Look from beyond it and from the eye instead.
 		if (!farleaf)
@@ -688,6 +729,8 @@ static void R_TeleportMergePVS (int index, const vec3_t center)
 		j = (int)(farleaf - cl.worldmodel->leafs) - 1;
 		if (!(src[j >> 3] & (1 << (j & 7))))
 		{
+			plane->vis_used_viewleaf = true;
+			plane->vis_viewleaf = r_viewleaf;
 			src = Mod_LeafPVS(farleaf, cl.worldmodel);
 			for (j = 0; j < teleport_pvsbytes; j++)
 				dst[j] |= src[j];
@@ -753,6 +796,8 @@ static void R_TeleportResolveQueries (void)
 				total += samples;
 			}
 			plane->queryresolved[r] = true;
+			if (plane->queryframe[r] < plane->minqueryframe)
+				continue; /* issued before a camera jump; drain slot but ignore result */
 			if (plane->queryframe[r] > plane->resolvedframe)
 				plane->resolvedframe = plane->queryframe[r];
 			/* Faces drawn without a query count as visible. */
@@ -767,7 +812,8 @@ static qboolean R_TeleportQueryHidden (const teleport_plane_t *plane)
 {
 	if (!gl_occlusion_able)
 		return false;
-	return plane->resolvedframe > plane->visibleframe &&
+	return plane->resolvedframe >= plane->minqueryframe &&
+		plane->resolvedframe > plane->visibleframe &&
 		teleport_frame - plane->resolvedframe <= TELEPORT_QUERY_RING + 1;
 }
 
@@ -793,6 +839,8 @@ static GLuint R_TeleportFaceQuery (teleport_plane_t *plane)
 		return 0;
 	if (plane->queryframe[ring] != teleport_frame)
 	{
+		if (plane->queryframe[ring] && !plane->queryresolved[ring])
+			return 0; /* still in flight; never stall by overwriting an active query */
 		plane->queryframe[ring] = teleport_frame;
 		plane->numqueries[ring] = 0;
 		plane->queryoverflow[ring] = false;
@@ -863,6 +911,7 @@ static void R_TeleportSharePlanes (void)
 		while (teleport_planes[plane->shareof].shareof >= 0 && guard--)
 			plane->shareof = teleport_planes[plane->shareof].shareof;
 		root = &teleport_planes[plane->shareof];
+		root->vis_dirty = true;
 		for (k = 0; k < 2; k++)
 		{
 			root->screenmins[k] = q_min(root->screenmins[k], plane->screenmins[k]);
@@ -887,7 +936,7 @@ static qboolean R_TeleportGroupHidden (int index, int style)
 		return false;
 	for (i = 0; i < teleport_numplanes; i++)
 		if (teleport_planes[i].seenframe == teleport_frame && teleport_planes[i].shareof == index &&
-			!R_TeleportQueryHidden(&teleport_planes[i]))
+			!teleport_planes[i].slab_occluded && !R_TeleportQueryHidden(&teleport_planes[i]))
 			return false;
 	return true;
 }
@@ -902,6 +951,39 @@ static void R_TeleportCollect (msurface_t *surf, const float *matrix)
 	teleport_plane_t *plane;
 	if (!(surf->flags & SURF_DRAWTELE) || !surf->polys || !surf->texinfo->texture->tele_normal)
 		return;
+	/* Fast path for a static world face already cached in a persistent plane slot:
+	 * skip centroid/plane recomputation, BSP leaf probes, and PVS decompression. */
+	if (!matrix && teleport_vis_gen)
+	{
+		for (index = 0; index < teleport_numplanes; index++)
+		{
+			plane = &teleport_planes[index];
+			if (plane->cached_surf != surf || plane->vis_gen != teleport_vis_gen)
+				continue;
+			if (plane->vis_used_viewleaf && plane->vis_viewleaf != r_viewleaf)
+				break;
+			if (plane->seenframe == teleport_frame)
+				break;
+			if (DotProduct(r_refdef.vieworg, plane->normal) - plane->dist < 0)
+				return;
+			if (!R_TeleportScreenBounds(surf, NULL, mins, maxs))
+				return;
+			if (plane->vis_dirty && teleport_base_vis)
+			{
+				memcpy(teleport_vis + (size_t)(index * 2) * (size_t)teleport_pvsbytes,
+					teleport_base_vis + (size_t)(index * 2) * (size_t)teleport_pvsbytes,
+					(size_t)teleport_pvsbytes * 2);
+				plane->vis_dirty = false;
+			}
+			memcpy(plane->screenmins, mins, sizeof(mins));
+			memcpy(plane->screenmaxs, maxs, sizeof(maxs));
+			plane->ready = false;
+			plane->slab_occluded = false;
+			plane->all_world = true;
+			plane->seenframe = teleport_frame;
+			return;
+		}
+	}
 	R_TeleportPlane(surf, matrix, normal, &dist, center);
 	if (DotProduct(r_refdef.vieworg, normal) - dist < 0)
 		return;
@@ -914,6 +996,10 @@ static void R_TeleportCollect (msurface_t *surf, const float *matrix)
 	if (index >= 0 && teleport_planes[index].seenframe == teleport_frame)
 	{
 		plane = &teleport_planes[index];
+		/* Multiple coplanar faces share this plane; disable single-face caching. */
+		plane->cached_surf = NULL;
+		plane->vis_gen = 0;
+		plane->all_world = plane->all_world && !matrix;
 		plane->opaque = plane->opaque && opaque;
 		for (i = 0; i < 2; i++)
 		{
@@ -934,14 +1020,36 @@ static void R_TeleportCollect (msurface_t *surf, const float *matrix)
 		plane->dist = dist;
 	}
 	plane = &teleport_planes[index];
+	if (teleport_vis_gen)
+		memset(teleport_vis + (size_t)(index * 2) * (size_t)teleport_pvsbytes, 0, (size_t)teleport_pvsbytes * 2);
 	VectorCopy(center, plane->center);
 	memcpy(plane->screenmins, mins, sizeof(mins));
 	memcpy(plane->screenmaxs, maxs, sizeof(maxs));
 	plane->pvsleaf[0] = plane->pvsleaf[1] = plane->pvsfarleaf = NULL;
+	plane->frontleaf = plane->backleaf = NULL;
+	plane->slab_ambiguous = false;
+	plane->slab_occluded = false;
+	plane->vis_used_viewleaf = false;
+	plane->vis_viewleaf = NULL;
+	plane->vis_dirty = false;
+	plane->all_world = !matrix;
 	plane->ready = false;
 	plane->opaque = opaque;
 	plane->seenframe = teleport_frame;
 	R_TeleportMergePVS(index, center);
+	if (!matrix && teleport_vis_gen && teleport_base_vis)
+	{
+		memcpy(teleport_base_vis + (size_t)(index * 2) * (size_t)teleport_pvsbytes,
+			teleport_vis + (size_t)(index * 2) * (size_t)teleport_pvsbytes,
+			(size_t)teleport_pvsbytes * 2);
+		plane->cached_surf = surf;
+		plane->vis_gen = teleport_vis_gen;
+	}
+	else
+	{
+		plane->cached_surf = NULL;
+		plane->vis_gen = 0;
+	}
 }
 
 /* The shader samples at most 0.1 * abs(strength) away from the projected face:
@@ -1123,11 +1231,99 @@ static qboolean R_TeleportReserveStorage (size_t ents, size_t visbytes)
 	}
 	if (visbytes > teleport_visbytes)
 	{
-		byte *grown = realloc(teleport_vis, visbytes);
-		if (!grown)
+		byte *grown_vis = realloc(teleport_vis, visbytes);
+		byte *grown_base;
+		if (!grown_vis)
 			return false;
-		teleport_vis = grown;
+		teleport_vis = grown_vis;
+		grown_base = realloc(teleport_base_vis, visbytes);
+		if (!grown_base)
+			return false;
+		teleport_base_vis = grown_base;
 		teleport_visbytes = visbytes;
+	}
+	return true;
+}
+
+/* True only when front_surf is strictly past the GPU near clip plane, projects
+ * to a strictly convex 2D NDC polygon, and strictly encloses every projected
+ * vertex of back_surf (also strictly past the near plane). Used to prove an
+ * opaque slab's front face completely hides its inner back face. */
+static qboolean R_TeleportFaceCoversFace (const msurface_t *front_surf, const msurface_t *back_surf)
+{
+	float fx[64], fy[64], fex[64], fey[64], fmargin[64];
+	int nf, nb, i, j;
+	float area = 0.0f, sign;
+
+	if (!front_surf || !back_surf || !front_surf->polys || !back_surf->polys)
+		return false;
+	nf = front_surf->polys->numverts;
+	nb = back_surf->polys->numverts;
+	if (nf < 3 || nf > 64 || nb < 3 || nb > 64)
+		return false;
+
+	for (i = 0; i < nf; i++)
+	{
+		vec4_t pt, clip;
+		VectorCopy(front_surf->polys->verts[i], pt);
+		pt[3] = 1.0f;
+		Matrix4_Transform4(teleport_screenmatrix, pt, clip);
+		if (!isfinite(clip[0]) || !isfinite(clip[1]) || !isfinite(clip[2]) || !isfinite(clip[3]))
+			return false;
+		/* Reject if any vertex touches or crosses the GPU near clip plane (z <= -w). */
+		if (clip[3] <= 0.001f || clip[2] <= -0.999f * clip[3])
+			return false;
+		fx[i] = clip[0] / clip[3];
+		fy[i] = clip[1] / clip[3];
+	}
+
+	for (i = 0; i < nf; i++)
+	{
+		int next = (i + 1) % nf;
+		area += fx[i] * fy[next] - fx[next] * fy[i];
+	}
+	if (fabsf(area) < 1e-6f)
+		return false;
+	sign = area > 0.0f ? 1.0f : -1.0f;
+
+	/* Verify front polygon is convex with consistent winding in 2D NDC space
+	 * and precompute edge vectors and inward margins once. */
+	for (i = 0; i < nf; i++)
+	{
+		int next = (i + 1) % nf;
+		fex[i] = fx[next] - fx[i];
+		fey[i] = fy[next] - fy[i];
+		fmargin[i] = sqrtf(fex[i] * fex[i] + fey[i] * fey[i]) * 1e-4f;
+	}
+	for (i = 0; i < nf; i++)
+	{
+		int next = (i + 1) % nf;
+		float cross = (fex[i] * fey[next] - fey[i] * fex[next]) * sign;
+		if (cross < -1e-6f)
+			return false;
+	}
+
+	for (j = 0; j < nb; j++)
+	{
+		vec4_t pt, clip;
+		float bx, by;
+		VectorCopy(back_surf->polys->verts[j], pt);
+		pt[3] = 1.0f;
+		Matrix4_Transform4(teleport_screenmatrix, pt, clip);
+		if (!isfinite(clip[0]) || !isfinite(clip[1]) || !isfinite(clip[2]) || !isfinite(clip[3]))
+			return false;
+		if (clip[3] <= 0.001f || clip[2] <= -0.999f * clip[3])
+			return false;
+		bx = clip[0] / clip[3];
+		by = clip[1] / clip[3];
+		for (i = 0; i < nf; i++)
+		{
+			float cross = (fex[i] * (by - fy[i]) - fey[i] * (bx - fx[i])) * sign;
+			/* Require a small conservative inward margin in NDC space so
+			 * rasterization edge tie-breaking cannot expose a back-face pixel. */
+			if (cross <= fmargin[i])
+				return false;
+		}
 	}
 	return true;
 }
@@ -1196,6 +1392,7 @@ void R_TeleportAbort (void)
 	GL_UseProgramFunc(0);
 	GL_ClearBindings();
 	teleport_numplanes = 0;
+	r_teleport_restoring = false;
 	teleport_restore.active = false;
 }
 
@@ -1205,6 +1402,8 @@ void R_TeleportPrepare (void)
 	mat4_t mirror;
 	entity_t **savedents, reflectedplayer;
 	int i, j, k, pass, width, height, seen = 0, style = (int)r_telestyle.value;
+	int saved_visframe = r_visframecount;
+	qboolean used_legacy = false;
 
 	if (++teleport_frame == 0)
 	{	/* keep 0 meaning "never" on wraparound */
@@ -1226,17 +1425,81 @@ void R_TeleportPrepare (void)
 	if (!R_TeleportReserveStorage(q_max(1, teleport_restore.savedcount),
 		q_max(1, teleport_pvsbytes) * (size_t)(MAX_TELEPORT_PLANES * 2)))
 		return;
-	memset(teleport_vis, 0, teleport_visbytes);
-	R_TeleportResolveQueries();
-	Matrix4_Multiply(r_projection_matrix, r_world_matrix, teleport_screenmatrix);
-	teleport_screenframe = teleport_frame;
-	for (i = 0; i < cl.worldmodel->numtextures; i++)
 	{
-		texture_t *t = cl.worldmodel->textures[i];
-		msurface_t *s;
-		if (t && t->tele_normal)
-			for (s = t->texturechains[chain_world]; s; s = s->texturechain)
-				R_TeleportCollect(s, NULL);
+		static const qmodel_t *vis_model;
+		static int vis_modgen = -1;
+		static int vis_novis = -1;
+		static int vis_pvsbytes;
+		static int tele_tex_indices[64];
+		static int tele_tex_count;
+		static qboolean tele_tex_overflow;
+		int cur_novis = r_novis.value ? 1 : 0;
+		if (!teleport_vis_gen || vis_model != cl.worldmodel || vis_modgen != mod_generation ||
+			vis_novis != cur_novis || vis_pvsbytes != teleport_pvsbytes)
+		{
+			if (++teleport_vis_gen == 0)
+				teleport_vis_gen = 1;
+			vis_model = cl.worldmodel;
+			vis_modgen = mod_generation;
+			vis_novis = cur_novis;
+			vis_pvsbytes = teleport_pvsbytes;
+			tele_tex_count = 0;
+			tele_tex_overflow = false;
+			for (i = 0; i < cl.worldmodel->numtextures; i++)
+			{
+				texture_t *t = cl.worldmodel->textures[i];
+				if (t && t->tele_normal)
+				{
+					if (tele_tex_count < (int)(sizeof(tele_tex_indices) / sizeof(tele_tex_indices[0])))
+						tele_tex_indices[tele_tex_count++] = i;
+					else
+						tele_tex_overflow = true;
+				}
+			}
+		}
+		R_TeleportResolveQueries();
+		if (teleport_have_last_view)
+		{
+			vec3_t delta;
+			VectorSubtract(r_refdef.vieworg, teleport_last_vieworg, delta);
+			if (DotProduct(delta, delta) > 128.0f * 128.0f || DotProduct(vpn, teleport_last_vpn) < 0.7f)
+			{
+				/* Large camera jump (teleport/respawn/snap): invalidate prior
+				 * occlusion verdicts and ignore in-flight pre-jump queries. */
+				for (i = 0; i < teleport_numplanes; i++)
+				{
+					teleport_planes[i].minqueryframe = teleport_frame;
+					teleport_planes[i].resolvedframe = 0;
+				}
+			}
+		}
+		VectorCopy(r_refdef.vieworg, teleport_last_vieworg);
+		VectorCopy(vpn, teleport_last_vpn);
+		teleport_have_last_view = true;
+		Matrix4_Multiply(r_projection_matrix, r_world_matrix, teleport_screenmatrix);
+		teleport_screenframe = teleport_frame;
+		if (!tele_tex_overflow)
+		{
+			for (i = 0; i < tele_tex_count; i++)
+			{
+				texture_t *t = cl.worldmodel->textures[tele_tex_indices[i]];
+				msurface_t *s;
+				if (t && t->tele_normal)
+					for (s = t->texturechains[chain_world]; s; s = s->texturechain)
+						R_TeleportCollect(s, NULL);
+			}
+		}
+		else
+		{
+			for (i = 0; i < cl.worldmodel->numtextures; i++)
+			{
+				texture_t *t = cl.worldmodel->textures[i];
+				msurface_t *s;
+				if (t && t->tele_normal)
+					for (s = t->texturechains[chain_world]; s; s = s->texturechain)
+						R_TeleportCollect(s, NULL);
+			}
+		}
 	}
 	if (r_drawentities.value)
 	{
@@ -1270,18 +1533,60 @@ void R_TeleportPrepare (void)
 	if (!seen || !R_TeleportCreateShader())
 		return;
 	R_TeleportSharePlanes();
+	/* When teleporters are opaque and the eye is outside liquid, the inner back
+	 * wall of a teleporter slab shares the exact same liquid leaf as the front
+	 * wall's interior. Suppress it only when the front face is strictly past the
+	 * near clip plane and its 2D projection strictly covers the back face; leave
+	 * close-range or oblique cases to hardware occlusion queries. */
+	{
+		float tele_alpha = map_telealpha > 0 ? map_telealpha : map_fallbackalpha;
+		qboolean eye_in_liquid = (r_viewleaf && r_viewleaf->contents <= CONTENTS_WATER && r_viewleaf->contents >= CONTENTS_LAVA);
+		if (tele_alpha >= 1.0f && !eye_in_liquid)
+		{
+			for (i = 0; i < teleport_numplanes; i++)
+			{
+				teleport_plane_t *back = &teleport_planes[i];
+				teleport_plane_t *front;
+				float frontdist;
+				if (back->seenframe != teleport_frame || back->shareof < 0)
+					continue;
+				front = &teleport_planes[back->shareof];
+				frontdist = DotProduct(r_refdef.vieworg, front->normal) - front->dist;
+				if (frontdist > (float)NEARCLIP + 2.0f &&
+					back->all_world && front->all_world &&
+					!back->slab_ambiguous && !front->slab_ambiguous &&
+					back->cached_surf && front->cached_surf &&
+					back->frontleaf && back->frontleaf == front->backleaf &&
+					back->frontleaf->contents <= CONTENTS_WATER &&
+					back->frontleaf->contents >= CONTENTS_LAVA &&
+					r_viewleaf != back->frontleaf &&
+					R_TeleportFaceCoversFace(front->cached_surf, back->cached_surf))
+				{
+					back->slab_occluded = true;
+				}
+			}
+		}
+	}
 
 	savedents = teleport_savedents;
 	{
 		qboolean hidden_refreshed = false;
+		int step, start = teleport_numplanes > 0 ? teleport_hidden_cursor % teleport_numplanes : 0;
 
-		for (i = 0; i < teleport_numplanes && !teleport_failed; i++)
+		for (step = 0; step < teleport_numplanes && !teleport_failed; step++)
 		{
-			teleport_plane_t *plane = &teleport_planes[i];
+			teleport_plane_t *plane;
 			int firstpass = 0, lastpass = style == 3 ? 1 : 0;
 			qboolean has_images = true, query_hidden;
+			i = (start + step) % teleport_numplanes;
+			plane = &teleport_planes[i];
 			if (plane->seenframe != teleport_frame)
 				continue;
+			if (plane->slab_occluded)
+			{
+				plane->ready = true;
+				continue;
+			}
 			if (plane->opaque)
 			{	/* no refraction; only style 3 has a reflection to render */
 				if (style != 3)
@@ -1305,7 +1610,7 @@ void R_TeleportPrepare (void)
 			{
 				for (j = 0; j < teleport_numplanes; j++)
 					if (teleport_planes[j].seenframe == teleport_frame && teleport_planes[j].shareof == i &&
-						!R_TeleportQueryHidden(&teleport_planes[j]))
+						!teleport_planes[j].slab_occluded && !R_TeleportQueryHidden(&teleport_planes[j]))
 					{
 						query_hidden = false;
 						break;
@@ -1313,7 +1618,14 @@ void R_TeleportPrepare (void)
 			}
 			if (query_hidden && has_images)
 			{
-				if ((plane->shareof >= 0 || plane->opaque ? R_TeleportPlaneHidden(plane, 1, 1) : R_TeleportGroupHidden(i, style)) ||
+				qboolean time_fresh = true;
+				for (pass = firstpass; pass <= lastpass; pass++)
+				{
+					double age = realtime - plane->imagetime[pass];
+					if (age < 0.0 || age >= TELEPORT_HIDDEN_REFRESH_TIME)
+						time_fresh = false;
+				}
+				if ((time_fresh && (plane->shareof >= 0 || plane->opaque ? R_TeleportPlaneHidden(plane, 1, 1) : R_TeleportGroupHidden(i, style))) ||
 					hidden_refreshed)
 				{	/* hidden in the views just drawn: show its last images; stagger
 					 * periodic refreshes to at most one hidden plane per view. */
@@ -1321,6 +1633,7 @@ void R_TeleportPrepare (void)
 					continue;
 				}
 				hidden_refreshed = true;
+				teleport_hidden_cursor = (i + 1) % MAX_TELEPORT_PLANES;
 			}
 			if (!teleport_restore.active)
 			{
@@ -1402,10 +1715,6 @@ void R_TeleportPrepare (void)
 				teleport_restore.active = true;
 				skyroom_drawn = false;
 				r_teleport_view = true;
-#ifndef SDL_THREADS_DISABLED
-				if (style != 3)
-					RSceneCache_WaitForWorker();
-#endif
 			}
 			for (pass = firstpass; pass <= lastpass; pass++)
 			{
@@ -1456,8 +1765,18 @@ void R_TeleportPrepare (void)
 				R_TeleportFrustum(plane, pass);
 				cl_numvisedicts = 0;
 				for (j = 0; j < teleport_restore.savedcount; j++)
-					if (!savedents[j]->is_static)
-						cl_visedicts[cl_numvisedicts++] = savedents[j];
+				{
+					entity_t *e = savedents[j];
+					if (e->is_static || e == &cl.viewent || (e->eflags & EFLAGS_VIEWMODEL))
+						continue;
+					if (!e->model || e->model->needload)
+						continue;
+					if (e->model->type == mod_brush &&
+						!(e->csqc_renderflags & (CSQC_RENDER_DEPTHHACK | CSQC_RENDER_MIRRORED)) &&
+						R_CullModelForEntity(e))
+						continue;
+					cl_visedicts[cl_numvisedicts++] = e;
+				}
 				/* CL_RelinkEntities hides our body in the first-person view. */
 				/* Eyecam observers have no model; don't queue a modelless reflection. */
 				if (pass && cl.viewentity > 0 && cl.viewentity < cl.num_entities && cl.entities[cl.viewentity].model && cl_numvisedicts < cl_maxvisedicts)
@@ -1476,12 +1795,21 @@ void R_TeleportPrepare (void)
 				 * R_RenderScene leaves it NULL or stale. */
 				currententity = teleport_restore.savedentity;
 				R_MarkSurfaces();
+#ifndef SDL_THREADS_DISABLED
+				if (!RSceneCache_IsDrawing())
+					used_legacy = true;
+#else
+				used_legacy = true;
+#endif
 				R_RenderScene();
 			}
 			plane->ready = !teleport_failed;
 			if (plane->ready)
 				for (pass = firstpass; pass <= lastpass; pass++)
+				{
 					plane->imageframe[pass] = teleport_frame;
+					plane->imagetime[pass] = realtime;
+				}
 		}
 	}
 	for (i = 0; i < teleport_numplanes; i++)
@@ -1497,10 +1825,20 @@ void R_TeleportPrepare (void)
 	if (!teleport_restore.active)
 		return;
 	R_TeleportRestoreView();
-	/* Static entity stamps remain the main view's stamps. Rebuild chains with
-	 * an empty list, then restore exactly the original visible entities. */
-	cl_numvisedicts = 0;
-	R_MarkSurfaces();
+	/* Static entity stamps remain the main view's stamps. When every subview
+	 * drew from the scene cache, main-view texture/lightmap chains were never
+	 * clobbered, so skip rebuilding them. */
+#ifndef SDL_THREADS_DISABLED
+	if (!used_legacy && r_visframecount == saved_visframe)
+		RSceneCache_RestoreMainFromTeleport();
+	else
+#endif
+	{
+		cl_numvisedicts = 0;
+		r_teleport_restoring = true;
+		R_MarkSurfaces();
+		r_teleport_restoring = false;
+	}
 #ifndef SDL_THREADS_DISABLED
 	RSceneCache_FinishTeleport();
 #endif
@@ -1539,12 +1877,15 @@ qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 	}
 	VectorCopy(r_refdef.vieworg, worldeye); // includes the current stereo eye offset
 	worldeye[3] = 1;
+	alpha = GL_WaterAlphaForEntitySurface(ent, chain);
 	for (s = chain; s; s = s->texturechain)
 	{
 		R_TeleportPlane(s, matrix, normal, &dist, center);
 		index = R_TeleportFindPlane(normal, dist, true);
 		if (index >= 0 && teleport_planes[index].ready)
 		{
+			if (alpha >= 1.0f && teleport_planes[index].slab_occluded)
+				continue;
 			if (numfaces == capfaces)
 			{
 				int newcap = capfaces * 2;
@@ -1588,7 +1929,12 @@ qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 	}
 	else
 		memcpy(eye, worldeye, sizeof(eye));
-	alpha = GL_WaterAlphaForEntitySurface(ent, chain);
+	if (!numfaces)
+	{
+		if (faces != stackfaces)
+			free(faces);
+		return true;
+	}
 	/* For opaque teleporters, draw front-to-back so nearer slab faces write
 	 * depth before farther parallel faces, letting Early-Z and occlusion
 	 * queries drop occluded back faces (and their style-3 reflection passes). */
@@ -1662,10 +2008,10 @@ qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 		GL_Uniform3fFunc(teleport_normal, normal[0], normal[1], normal[2]);
 		query = R_TeleportFaceQuery(&teleport_planes[index]);
 		if (query)
-			GL_BeginQueryFunc(GL_SAMPLES_PASSED, query);
+			GL_BeginQueryFunc(gl_occlusion_target, query);
 		DrawGLPoly(s->polys);
 		if (query)
-			GL_EndQueryFunc(GL_SAMPLES_PASSED);
+			GL_EndQueryFunc(gl_occlusion_target);
 		rs_brushpasses++;
 	}
 	if (faces != stackfaces)
@@ -1673,6 +2019,7 @@ qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 	GL_UseProgramFunc(0);
 	glDepthMask(GL_TRUE);
 	glDisable(GL_BLEND);
+	GL_SelectTexture(GL_TEXTURE0);
 	GL_ClearBindings();
 	return true;
 }

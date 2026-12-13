@@ -201,7 +201,7 @@ extern	cvar_t	r_lavaalpha;
 extern	cvar_t	r_telealpha;
 extern cvar_t r_telestyle;
 extern cvar_t r_telestyle_detail;
-extern qboolean r_teleport_view, r_teleport_reflection;
+extern qboolean r_teleport_view, r_teleport_reflection, r_teleport_restoring;
 extern byte *r_teleport_pvs;
 extern unsigned int r_teleport_visframe;
 extern GLfloat r_gl_clearcolor[4];
@@ -352,6 +352,7 @@ typedef void (APIENTRYP QS_PFNGLUNIFORM4FVPROC) (GLint location, GLsizei count, 
 typedef void (APIENTRYP QS_PFNGLUNIFORM1IVPROC) (GLint location, GLsizei count, const GLint* value); // woods #caustics
 typedef void (APIENTRYP QS_PFNGLDRAWELEMENTSINSTANCEDPROC) (GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount);
 typedef void (APIENTRYP QS_PFNGLDRAWELEMENTSINSTANCEDBASEINSTANCEPROC) (GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLuint baseinstance);
+typedef void (APIENTRYP QS_PFNGLMULTIDRAWELEMENTSPROC) (GLenum mode, const GLsizei *count, GLenum type, const void *const *indices, GLsizei drawcount);
 typedef void (APIENTRYP QS_PFNGLGENQUERIESPROC) (GLsizei n, GLuint *ids);
 typedef void (APIENTRYP QS_PFNGLDELETEQUERIESPROC) (GLsizei n, const GLuint *ids);
 typedef void (APIENTRYP QS_PFNGLBEGINQUERYPROC) (GLenum target, GLuint id);
@@ -359,6 +360,12 @@ typedef void (APIENTRYP QS_PFNGLENDQUERYPROC) (GLenum target);
 typedef void (APIENTRYP QS_PFNGLGETQUERYOBJECTUIVPROC) (GLuint id, GLenum pname, GLuint *params);
 #ifndef GL_SAMPLES_PASSED
 #define GL_SAMPLES_PASSED 0x8914
+#endif
+#ifndef GL_ANY_SAMPLES_PASSED
+#define GL_ANY_SAMPLES_PASSED 0x8C2F
+#endif
+#ifndef GL_ANY_SAMPLES_PASSED_CONSERVATIVE
+#define GL_ANY_SAMPLES_PASSED_CONSERVATIVE 0x8D6A
 #endif
 #ifndef GL_QUERY_RESULT
 #define GL_QUERY_RESULT 0x8866
@@ -397,6 +404,7 @@ extern QS_PFNGLUNIFORM4FVPROC GL_Uniform4fvFunc;
 extern QS_PFNGLUNIFORM1IVPROC GL_Uniform1ivFunc; // woods #caustics
 extern QS_PFNGLDRAWELEMENTSINSTANCEDPROC GL_DrawElementsInstancedFunc;
 extern QS_PFNGLDRAWELEMENTSINSTANCEDBASEINSTANCEPROC GL_DrawElementsInstancedBaseInstanceFunc;
+extern QS_PFNGLMULTIDRAWELEMENTSPROC GL_MultiDrawElementsFunc;
 extern QS_PFNGLGENQUERIESPROC GL_GenQueriesFunc;
 extern QS_PFNGLDELETEQUERIESPROC GL_DeleteQueriesFunc;
 extern QS_PFNGLBEGINQUERYPROC GL_BeginQueryFunc;
@@ -429,6 +437,7 @@ extern	qboolean	gl_glsl_alias_able;
 extern	qboolean	gl_glsl_water_able;
 extern	qboolean	gl_bmodel_instancing_able;
 extern	qboolean	gl_occlusion_able;
+extern	GLenum		gl_occlusion_target;
 extern qboolean gl_fbo_arb;
 extern	qboolean	gl_fbo_able; // woods #fxaa
 extern qboolean gl_msaa_able;
@@ -823,7 +832,10 @@ void RSceneCache_Cleanup(qmodel_t *mod);
 void RSceneCache_Shutdown(void);
 void RSceneCache_WaitForWorker(void);
 void RSceneCache_AbortTeleport(void);
+void RSceneCache_RestoreMainFromTeleport(void);
 void RSceneCache_FinishTeleport(void);
+qboolean RSceneCache_IsDrawing(void);
+qboolean RSceneCache_CanSkipWorldSky(qboolean want_skybox);
 qboolean RSceneCache_DrawSkySurfDepth(void);	//Draws sky surfaces.
 qboolean RSceneCache_HasSky(void);
 #endif

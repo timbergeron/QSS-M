@@ -69,6 +69,8 @@ source += function(math, 'void Matrix4_Transform4(')
 source += function(math, 'void Matrix4_Multiply(')
 source += function(math, 'qboolean Matrix4_Invert(')
 source += function(math, 'void Matrix4_ProjectionMatrix(')
+source += function(math, 'void Matrix4_ViewMatrix(')
+source += function(math, 'void AngleVectors (')
 source += function(math, 'void VectorScale (')
 source += function(rmain, 'qboolean R_CullBox (')
 source += r'''
@@ -85,13 +87,17 @@ source += function(world, 'static void RSceneCache_AddTeleportSurface(')
 
 for name in ('R_TeleportPlane', 'R_TeleportFindPlane', 'R_TeleportScreenBounds',
              'R_TeleportFarLeaf', 'R_TeleportMergePVS', 'R_TeleportResetPlane', 'R_TeleportAllocPlane',
+             'R_TeleportRectsOverlap', 'R_TeleportSharePlanes',
              'R_TeleportCollect', 'R_TeleportScissorBounds',
-             'R_TeleportScissor', 'R_TeleportFrustum', 'R_TeleportClip'):
+             'R_TeleportScissor', 'R_TeleportFrustum', 'R_TeleportClip',
+             'R_TeleportFaceCoversFace'):
     result_type = {
         'R_TeleportFindPlane': 'int',
         'R_TeleportFarLeaf': 'mleaf_t',
         'R_TeleportAllocPlane': 'int',
         'R_TeleportScreenBounds': 'qboolean',
+        'R_TeleportRectsOverlap': 'qboolean',
+        'R_TeleportFaceCoversFace': 'qboolean',
     }.get(name, 'void')
     declaration = 'static ' + result_type + (' *' if result_type == 'mleaf_t' else ' ') + name + ' ('
     source += function(warp, declaration)
@@ -304,6 +310,88 @@ int main(void) {
         }
     }
     assert(samples>100000);
+
+    // Opaque slab coverage: close-range near-clipped front face must NOT cover back,
+    // head-on front must cover back, and oblique protruding back must NOT be covered.
+    {
+        msurface_t sf = {0}, sb = {0};
+        glpoly_t pf = {0}, pb = {0};
+        mplane_t plf = {0}, plb = {0};
+        mat4_t proj, view;
+        float vx[4] = {-48, 48, 48, -48}, vz[4] = {0, 0, 112, 112};
+        plf.normal[1] = plb.normal[1] = -1.0f; plf.dist = -100.0f; plb.dist = -108.0f;
+        pf.numverts = pb.numverts = 4;
+        for (int i = 0; i < 4; i++) {
+            pf.verts[i][0] = pb.verts[i][0] = vx[i];
+            pf.verts[i][1] = 100.0f; pb.verts[i][1] = 108.0f;
+            pf.verts[i][2] = pb.verts[i][2] = vz[i];
+        }
+        sf.flags = sb.flags = SURF_DRAWTELE;
+        sf.polys = &pf; sb.polys = &pb;
+        sf.plane = &plf; sb.plane = &plb;
+        sf.texinfo = sb.texinfo = &texinfo;
+        Matrix4_ProjectionMatrix(90.0f, 90.0f, 4.0f, 4096.0f, false, 0.0f, 0.0f, proj);
+        // 2 units from front (near-clipped), 10 units from back
+        {
+            vec3_t ang = {0, 90, 0}, org = {0, 98, 56};
+            Matrix4_ViewMatrix(ang, org, view);
+            Matrix4_Multiply(proj, view, teleport_screenmatrix);
+            assert(!R_TeleportFaceCoversFace(&sf, &sb));
+        }
+        // Head-on 100 units away
+        {
+            vec3_t ang = {0, 90, 0}, org = {0, 0, 56};
+            Matrix4_ViewMatrix(ang, org, view);
+            Matrix4_Multiply(proj, view, teleport_screenmatrix);
+            assert(R_TeleportFaceCoversFace(&sf, &sb));
+        }
+        // Oblique view where back face protrudes past front's edge
+        {
+            vec3_t ang = {0, 150, 0}, org = {200, 50, 56};
+            Matrix4_ViewMatrix(ang, org, view);
+            Matrix4_Multiply(proj, view, teleport_screenmatrix);
+            assert(!R_TeleportFaceCoversFace(&sf, &sb));
+        }
+
+        // Shared PVS must not permanently pollute a cached plane's base PVS.
+        {
+            byte base_vis[MAX_TELEPORT_PLANES * 2] = {0};
+            memset(teleport_screenmatrix, 0, sizeof(teleport_screenmatrix));
+            teleport_screenmatrix[0] = teleport_screenmatrix[5] = 1.0f;
+            teleport_screenmatrix[11] = -1.0f; // clip.w = -world.z
+            r_refdef.vieworg[0] = r_refdef.vieworg[1] = r_refdef.vieworg[2] = 0.0f;
+            memset(teleport_planes, 0, sizeof(teleport_planes));
+            memset(vis, 0, sizeof(vis));
+            teleport_numplanes = 0;
+            teleport_base_vis = base_vis;
+            teleport_vis_gen = 1;
+            leaves[0].contents = leaves[1].contents = leaves[2].contents = leaves[3].contents = CONTENTS_EMPTY;
+            // Frame 10: front alone (z=-100 -> leaves 0/1)
+            teleport_frame = 10;
+            quad(-40, -20, -100, 10, 10);
+            R_TeleportCollect(&surf, NULL);
+            R_TeleportSharePlanes();
+            byte orig0 = vis[0], orig1 = vis[1];
+            // Frame 11: add a parallel back plane within TELEPORT_SHARE_DEPTH
+            teleport_frame = 11;
+            R_TeleportCollect(&surf, NULL);
+            msurface_t s2 = surf; glpoly_t p2 = poly; mplane_t pl2 = surfaceplane;
+            s2.polys = &p2; s2.plane = &pl2;
+            for (int i = 0; i < 4; i++) { p2.verts[i][0] += 60; p2.verts[i][2] = -108; }
+            p2.verts[0][0] = -38; // overlap screen rect with front
+            R_TeleportCollect(&s2, NULL);
+            R_TeleportSharePlanes();
+            assert(teleport_planes[0].vis_dirty);
+            // Frame 12: back plane leaves; front must restore clean base PVS
+            teleport_frame = 12;
+            R_TeleportCollect(&surf, NULL);
+            R_TeleportSharePlanes();
+            assert(!teleport_planes[0].vis_dirty && vis[0] == orig0 && vis[1] == orig1);
+            teleport_base_vis = NULL;
+            teleport_vis_gen = 0;
+        }
+    }
+
     printf("PASS: %zu bilinear taps covered, coplanar/PVS union, leaf memo/reset, missing-normal fallback, solid probes, transformed and close-up faces\n",samples);
     puts("PASS: cropped CPU frustum retains GPU-visible samples with reflection, oblique clipping and stereo skew; rejects outside boxes");
     return 0;

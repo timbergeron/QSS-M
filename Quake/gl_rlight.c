@@ -656,23 +656,30 @@ void R_RenderDlights (void)
 {
 	int		i;
 	dlight_t	*l;
+	qboolean	started = false;
 
 	if (!gl_flashblend.value || !r_dynamic.value)
 		return;
-
-	glDepthMask (0);
-	glDisable (GL_TEXTURE_2D);
-	glShadeModel (GL_SMOOTH);
-	glEnable (GL_BLEND);
-	glBlendFunc (GL_ONE, GL_ONE);
 
 	l = cl_dlights;
 	for (i=0 ; i<MAX_DLIGHTS ; i++, l++)
 	{
 		if (l->die < cl.time || (l->spawn > cl.mtime[0] && cls.demoplayback) || !l->radius) // woods (iw) #democontrols
 			continue;
+		if (!started)
+		{
+			glDepthMask (0);
+			glDisable (GL_TEXTURE_2D);
+			glShadeModel (GL_SMOOTH);
+			glEnable (GL_BLEND);
+			glBlendFunc (GL_ONE, GL_ONE);
+			started = true;
+		}
 		R_RenderDlight (l);
 	}
+
+	if (!started)
+		return;
 
 	glColor3f (1,1,1);
 	glDisable (GL_BLEND);

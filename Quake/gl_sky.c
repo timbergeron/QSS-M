@@ -4059,6 +4059,34 @@ void Sky_DrawSky (void)
 		return;
 	}
 
+#ifndef SDL_THREADS_DISABLED
+	{
+		qboolean want_skybox = skybox_name[0] &&
+			((r_fastsky.value == 2) || !r_fastsky.value);
+		if (RSceneCache_CanSkipWorldSky(want_skybox))
+		{
+			qboolean need_ent_sky = false;
+			if (r_drawentities.value)
+			{
+				for (i = 0; i < cl_numvisedicts; i++)
+				{
+					entity_t *e = cl_visedicts[i];
+					if (!e->model || e->model->needload || e->model->type != mod_brush || !e->model->hasskysurfaces)
+						continue;
+					if (e->model->submodelof == cl.worldmodel &&
+						skipsubmodels &&
+						(skipsubmodels[e->model->submodelidx >> 3] & (1u << (e->model->submodelidx & 7))))
+						continue;
+					need_ent_sky = true;
+					break;
+				}
+			}
+			if (!need_ent_sky)
+				return;
+		}
+	}
+#endif
+
 	//
 	// reset sky bounds
 	//

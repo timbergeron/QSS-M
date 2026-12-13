@@ -2148,7 +2148,7 @@ qboolean R_HideFirstPersonEntity(const entity_t *ent)
 R_ShouldDrawEntity -- woods #alphasort
 =============
 */
-static qboolean R_ShouldDrawEntity(entity_t *ent, qboolean alphapass)
+static qboolean R_ShouldDrawEntityEx(entity_t *ent, qboolean alphapass, qboolean *out_translucent)
 {
 	qboolean is_translucent;
 
@@ -2198,6 +2198,9 @@ static qboolean R_ShouldDrawEntity(entity_t *ent, qboolean alphapass)
 		}
 	}
 
+	if (out_translucent && is_translucent)
+		*out_translucent = true;
+
 	// alpha/nonalpha split
 	if (alphapass)
 	{
@@ -2213,6 +2216,11 @@ static qboolean R_ShouldDrawEntity(entity_t *ent, qboolean alphapass)
 	}
 
 	return true;
+}
+
+static qboolean R_ShouldDrawEntity(entity_t *ent, qboolean alphapass)
+{
+	return R_ShouldDrawEntityEx(ent, alphapass, NULL);
 }
 
 /*
@@ -2436,6 +2444,8 @@ Performance notes:
 - Renders back-to-front for correct alpha blending
 =============
 */
+static qboolean r_scene_has_alpha_ents;
+
 void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 {
 	int		i;
@@ -2450,6 +2460,11 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 	int count = cl_numvisedicts;
 	entity_t *player = cl.viewentity > 0 && cl.viewentity < cl.num_entities ? &cl.entities[cl.viewentity] : NULL;
 	float playerpitch = player ? player->angles[0] : 0;
+
+	if (!alphapass)
+		r_scene_has_alpha_ents = false;
+	else if (!r_scene_has_alpha_ents)
+		return;
 
 	//johnfitz -- optimized zero-check
 	if (count == 0)
@@ -2527,6 +2542,7 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 				if (!alphapass)
 				{
 					have_simpleitems = true;
+					r_scene_has_alpha_ents = true;
 					continue;
 				}
 				if (R_SimpleItemBeforeWater(currententity))
@@ -2535,8 +2551,12 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 
 			//johnfitz -- if alphapass is true, draw only alpha entites this time
 			//if alphapass is false, draw only nonalpha entities this time
-			if ((ENTALPHA_DECODE(currententity->alpha) < 1 && !alphapass) ||
-				(ENTALPHA_DECODE(currententity->alpha) == 1 && alphapass))
+			if (ENTALPHA_DECODE(currententity->alpha) < 1 && !alphapass)
+			{
+				r_scene_has_alpha_ents = true;
+				continue;
+			}
+			if (ENTALPHA_DECODE(currententity->alpha) == 1 && alphapass)
 				continue;
 
 			//johnfitz -- chasecam
@@ -2623,7 +2643,7 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 		{
 			currententity = cl_visedicts[i];
 
-			if (!R_ShouldDrawEntity(currententity, alphapass))
+			if (!R_ShouldDrawEntityEx(currententity, alphapass, &r_scene_has_alpha_ents))
 				continue;
 
 			//johnfitz -- chasecam
@@ -3981,9 +4001,28 @@ static void R_Beam_DrawQuad(const vec3_t start, const vec3_t end, const vec3_t o
 
 static void R_DrawLightningBeamsPolygons(void)
 {
+	qboolean has_beam = false;
+
 	if (cl_beams_polygons.value <= 0)
 		return;
 	if (!r_drawentities.value)
+		return;
+
+	if (!r_teleport_view)
+		r_lightningbeam_scroll += host_frametime * 1.0f;
+	if (r_lightningbeam_scroll > 1000.0f || r_lightningbeam_scroll < -1000.0f)
+		r_lightningbeam_scroll = 0.0f;
+
+	for (int i = 0; i < MAX_BEAMS; ++i)
+	{
+		beam_t *b = &cl_beams[i];
+		if (b->model && b->endtime >= cl.time && b->lightning)
+		{
+			has_beam = true;
+			break;
+		}
+	}
+	if (!has_beam)
 		return;
 
 	gltexture_t *texture = R_LightningBeam_BuiltinTexture();
@@ -3993,11 +4032,6 @@ static void R_DrawLightningBeamsPolygons(void)
 	float thickness = cl_beams_polygons.value * 0.5f;
 
 	float repeat = 0.125f;
-
-	if (!r_teleport_view)
-		r_lightningbeam_scroll += host_frametime * 1.0f;
-	if (r_lightningbeam_scroll > 1000.0f || r_lightningbeam_scroll < -1000.0f)
-		r_lightningbeam_scroll = 0.0f;
 
 	float scroll = r_lightningbeam_scroll - floorf(r_lightningbeam_scroll);
 
@@ -4477,7 +4511,8 @@ void R_RenderScene (void)
 	}
 	currententity = NULL;
 
-	S_ExtraUpdate (); // don't let sound get messed up if going slow
+	if (!r_teleport_view)
+		S_ExtraUpdate (); // don't let sound get messed up if going slow
 
 	if (r_refdef.drawworld)
 		R_DrawShadows (); //johnfitz -- render entity shadows

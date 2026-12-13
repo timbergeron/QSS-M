@@ -56,7 +56,7 @@ vec3_t r_origin, vpn, vright, vup;
 mleaf_t *r_viewleaf;
 entity_t *currententity, **cl_visedicts;
 int cl_numvisedicts;
-qboolean r_teleport_view, r_teleport_reflection, skyroom_drawn;
+qboolean r_teleport_view, r_teleport_reflection, r_teleport_restoring, skyroom_drawn;
 GLuint r_stencil_used_mask, r_alias_stencil_dirty_mask;
 byte *r_teleport_pvs;
 float r_fovx, r_fovy;
@@ -94,6 +94,7 @@ source += function(warp, "static void R_TeleportDeleteTargets (")
 source += function(warp, "void R_TeleportShutdownGL (")
 source += function(warp, "void R_TeleportStyleChanged (")
 source += function(math, "void AngleVectors (")
+source += function(main, "void R_ApplyEntityRotation (")
 source += function(main, "void R_RotateForEntity (")
 source += function(warp, "static void R_TeleportEntityMatrix (")
 source += function(warp, "static void R_TeleportScissorBounds (")

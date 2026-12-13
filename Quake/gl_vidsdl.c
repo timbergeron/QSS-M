@@ -151,6 +151,7 @@ qboolean gl_glsl_alias_able = false; //ericw
 qboolean gl_glsl_water_able = false; //Spoike
 qboolean gl_bmodel_instancing_able = false;
 qboolean gl_occlusion_able = false; // teleporter views skip hidden planes
+GLenum gl_occlusion_target = GL_SAMPLES_PASSED;
 qboolean gl_fbo_arb = false; // core/ARB framebuffer attachment queries
 qboolean gl_fbo_able = false; // woods #fxaa FXAA framebuffer support
 qboolean gl_msaa_able = false;
@@ -201,6 +202,7 @@ QS_PFNGLUNIFORM4FPROC GL_Uniform4fFunc = NULL; //ericw
 QS_PFNGLUNIFORM4FVPROC GL_Uniform4fvFunc = NULL; //spike (for iqms)
 QS_PFNGLUNIFORM1IVPROC GL_Uniform1ivFunc = NULL; // woods #caustics
 QS_PFNGLDRAWELEMENTSINSTANCEDPROC GL_DrawElementsInstancedFunc = NULL; // brush instancing
+QS_PFNGLMULTIDRAWELEMENTSPROC GL_MultiDrawElementsFunc = NULL;
 QS_PFNGLDRAWELEMENTSINSTANCEDBASEINSTANCEPROC GL_DrawElementsInstancedBaseInstanceFunc = NULL;
 QS_PFNGLGENQUERIESPROC GL_GenQueriesFunc = NULL; // occlusion queries
 QS_PFNGLDELETEQUERIESPROC GL_DeleteQueriesFunc = NULL;
@@ -2576,6 +2578,11 @@ static void GL_CheckExtensions (void)
 	// Occlusion queries: GL 1.5 core, or ARB_occlusion_query
 	//
 	gl_occlusion_able = false;
+	GL_MultiDrawElementsFunc = NULL;
+	if (gl_version_major > 1 || (gl_version_major == 1 && gl_version_minor >= 4))
+		GL_MultiDrawElementsFunc = (QS_PFNGLMULTIDRAWELEMENTSPROC) SDL_GL_GetProcAddress("glMultiDrawElements");
+	else if (GL_ParseExtensionList(gl_extensions, "GL_EXT_multi_draw_arrays"))
+		GL_MultiDrawElementsFunc = (QS_PFNGLMULTIDRAWELEMENTSPROC) SDL_GL_GetProcAddress("glMultiDrawElementsEXT");
 	GL_GenQueriesFunc = NULL;
 	GL_DeleteQueriesFunc = NULL;
 	GL_BeginQueryFunc = NULL;
@@ -2598,7 +2605,17 @@ static void GL_CheckExtensions (void)
 		GL_GetQueryObjectuivFunc = (QS_PFNGLGETQUERYOBJECTUIVPROC) SDL_GL_GetProcAddress("glGetQueryObjectuivARB");
 	}
 	if (GL_GenQueriesFunc && GL_DeleteQueriesFunc && GL_BeginQueryFunc && GL_EndQueryFunc && GL_GetQueryObjectuivFunc)
+	{
 		gl_occlusion_able = true;
+		if (gl_version_major > 4 || (gl_version_major == 4 && gl_version_minor >= 3) ||
+			GL_ParseExtensionList(gl_extensions, "GL_ARB_ES3_compatibility"))
+			gl_occlusion_target = GL_ANY_SAMPLES_PASSED_CONSERVATIVE;
+		else if (gl_version_major > 3 || (gl_version_major == 3 && gl_version_minor >= 3) ||
+			GL_ParseExtensionList(gl_extensions, "GL_ARB_occlusion_query2"))
+			gl_occlusion_target = GL_ANY_SAMPLES_PASSED;
+		else
+			gl_occlusion_target = GL_SAMPLES_PASSED;
+	}
 
 	// GLSL alias model rendering
 	//

@@ -55,6 +55,7 @@ static void RSceneCache_MarkTeleportSurfaces(void);
 void RSceneCache_Shutdown(void);
 static qboolean R_GrassBladesActive (void);
 static int R_GrassBladeMode (void);
+static qboolean R_SurfaceGrassActive (void);
 static float R_GrassAnimTime (void);
 static float R_GrassAmount (void);
 static float R_GrassMovement (void);
@@ -269,10 +270,26 @@ void R_MarkSurfaces (void)
 			vis = Mod_LeafPVS (r_viewleaf, cl.worldmodel);
 	}
 
+#ifndef SDL_THREADS_DISABLED
+	if (r_teleport_view)
+	{
+		if (RSceneCache_Queue(vis))
+		{
+			if (r_telestyle_detail.value >= 2 && R_GrassBladesActive())
+			{
+				r_visframecount++;
+				R_MarkGrassSurfaces(vis);
+			}
+			return;
+		}
+		lightmaps_skipupdates = false;
+	}
+#endif
+
 	r_visframecount++;
 
 	// client-side misc_emitter entities (main view only; they run once per frame)
-	if (!r_teleport_view)
+	if (!r_teleport_view && !r_teleport_restoring)
 		PScript_RunMapEmitters (vis);
 
 	// clear lightmap chains
@@ -286,15 +303,16 @@ void R_MarkSurfaces (void)
 			cl.worldmodel->textures[i]->texturechains[chain_world] = NULL;
 
 #ifndef SDL_THREADS_DISABLED
-	if (RSceneCache_Queue(vis))
+	if (!r_teleport_view)
 	{
-		if (!r_teleport_view)
+		if (RSceneCache_Queue(vis))
+		{
 			RSceneCache_MarkTeleportSurfaces();
-		if (!(r_teleport_view && r_telestyle_detail.value < 2))
 			R_MarkGrassSurfaces(vis);
-		return;
+			return;
+		}
+		lightmaps_skipupdates = false;
 	}
-	lightmaps_skipupdates = false;
 #endif
 
 	/* A subview changes visibility, not world-space light influence. The first
@@ -1009,6 +1027,8 @@ static qboolean GLWater_EnsureShader (int mode);
 static qboolean R_LightmapExtra4BoundsEnabled (void)
 {
 	// 1 = auto: skip maps whose lightmaps are already decoupled or finer than 16 texels per luxel; 2 = always
+	if (r_teleport_view && r_telestyle_detail.value < 2)
+		return false;
 	if (r_lightmap_extra4.value == 1.0f && (!cl.worldmodel || cl.worldmodel->lightmap_modern))
 		return false;
 	return r_lightmap_extra4.value != 0.0f && gl_bmodel_lmbounds_vbo != 0 && !R_LightmapBandingActive ();
@@ -1697,7 +1717,7 @@ qboolean R_DrawBModelDrawCache (qmodel_t *model, entity_t *ent)
 		locFogMode = fogModeLoc;
 	}
 
-	grass_surface_active = R_GrassBladeMode() == 0 && R_GrassEntityAllowsGrass(ent);
+	grass_surface_active = R_SurfaceGrassActive() && R_GrassEntityAllowsGrass(ent);
 	reuse_run = r_opaque_bmodel_run.active && r_opaque_bmodel_run.bound && r_opaque_bmodel_run.prog == prog;
 
 	if (!reuse_run)
@@ -3140,9 +3160,15 @@ static qboolean R_TextureHasGrass (const texture_t *t)
 	return t->grass_detected;
 }
 
+static qboolean R_SurfaceGrassActive (void)
+{
+	return R_GrassBladeMode() == 0 && R_GrassEnabled() &&
+		!(r_teleport_view && r_telestyle_detail.value < 2);
+}
+
 static qboolean R_TextureUsesSurfaceGrass (const texture_t *t)
 {
-	return R_GrassBladeMode() == 0 && R_TextureHasGrass(t);
+	return R_SurfaceGrassActive() && R_TextureHasGrass(t);
 }
 
 static qboolean R_GrassBladesActive (void)
@@ -8328,6 +8354,8 @@ woods -- added #caustics support
 #define RSCENECACHE_TEX_WORLD	1
 #define RSCENECACHE_TEX_WATER	2
 #define RSCENECACHE_TEX_SKY		4
+#define RSCENECACHE_TEX_WATER_NONTELE	8
+#define RSCENECACHE_TEX_WATER_CACHED	16
 
 enum rscenecachestatus_e
 {
@@ -8400,6 +8428,7 @@ static struct
 		int hostframe;	//forget them if they get too old.
 		qmodel_t *worldmodel;
 		byte *pvs;
+		unsigned int pvs_bits;
 
 		byte *cachedsubmodels;	//one bit for each.
 		unsigned int numcachedsubmodels;
@@ -8413,6 +8442,13 @@ static struct
 		unsigned int drawtexturecount;
 		unsigned int *drawtextures;
 		byte *drawtextureflags;
+		byte present_texflags;
+		unsigned int *drawbatch_slots;
+		unsigned int *drawtex_firstbatch;
+		unsigned int *drawtex_batchcount;
+		size_t max_drawbatch_slots;
+		unsigned int max_drawtex_meta;
+		qboolean compact_batches_ready;
 		qboolean hassky;
 		msurface_t **teleports; // world faces and baked submodel faces, in world coordinates
 		size_t numteleports, maxteleports;
@@ -9112,13 +9148,37 @@ static void RSceneCache_InitSpatialGrid(struct rscenecache_s *cache)
 	}
 
 	{
-		vec3_t size;
+		vec3_t grid_mins, grid_maxs, size;
 		float max_xy;
 		int k;
 
+		VectorCopy(cache->worldmodel->mins, grid_mins);
+		VectorCopy(cache->worldmodel->maxs, grid_maxs);
+		if (cache->teleportonly && cache->pvs && cache->worldmodel->visdata && cache->worldmodel->numleafs > 0)
+		{
+			vec3_t pvs_mins, pvs_maxs;
+			int leaf_idx;
+			qboolean any_leaf = false;
+			RSceneCache_ResetBounds(pvs_mins, pvs_maxs);
+			for (leaf_idx = 0; leaf_idx < cache->worldmodel->numleafs; leaf_idx++)
+			{
+				if (cache->pvs[leaf_idx >> 3] & (1u << (leaf_idx & 7)))
+				{
+					const mleaf_t *leaf = &cache->worldmodel->leafs[leaf_idx + 1];
+					RSceneCache_ExpandBounds(pvs_mins, pvs_maxs, leaf->minmaxs, leaf->minmaxs + 3);
+					any_leaf = true;
+				}
+			}
+			if (any_leaf)
+			{
+				VectorCopy(pvs_mins, grid_mins);
+				VectorCopy(pvs_maxs, grid_maxs);
+			}
+		}
+
 		for (k = 0; k < 3; k++)
 		{
-			size[k] = cache->worldmodel->maxs[k] - cache->worldmodel->mins[k];
+			size[k] = grid_maxs[k] - grid_mins[k];
 			if (size[k] < 1.0f)
 				size[k] = 1.0f;
 		}
@@ -9152,7 +9212,7 @@ static void RSceneCache_InitSpatialGrid(struct rscenecache_s *cache)
 
 		for (k = 0; k < 3; k++)
 		{
-			cache->spatial_origin[k] = cache->worldmodel->mins[k];
+			cache->spatial_origin[k] = grid_mins[k];
 			cache->spatial_invsize[k] = (float)cache->spatial_grid[k] / size[k];
 		}
 		cache->num_spatial_cells = (unsigned int)(cache->spatial_grid[0] * cache->spatial_grid[1] * cache->spatial_grid[2]);
@@ -9676,6 +9736,17 @@ void RSceneCache_AbortTeleport(void)
 	skipsubmodels = NULL;
 }
 
+void RSceneCache_RestoreMainFromTeleport(void)
+{
+	if (rscenecache.teleportmain)
+	{
+		rscenecache.drawing = rscenecache.teleportmain;
+		rscenecache.teleportmain = NULL;
+		rscenecache.doingskybox = false;
+		skipsubmodels = rscenecache.drawing->cachedsubmodels;
+	}
+}
+
 static qboolean RSceneCache_CanDraw(void)
 {
 	// Cached batches use shader vertex attributes for both world and water.
@@ -9689,24 +9760,65 @@ static qboolean RSceneCache_WillDraw(void)
 	return rscenecache.drawing != NULL && RSceneCache_CanDraw();
 }
 
+qboolean RSceneCache_IsDrawing(void)
+{
+	return RSceneCache_WillDraw();
+}
+
+qboolean RSceneCache_CanSkipWorldSky(qboolean want_skybox)
+{
+	struct rscenecache_s *cache = rscenecache.drawing;
+	if (!cache || !RSceneCache_CanDraw())
+		return false;
+	if (SDL_GetAtomicInt(&cache->status) != SCS_FINISHED)
+		return false;
+	return want_skybox ? !cache->hassky : true;
+}
+
 static qboolean RSceneCache_HasTeleportChains(void)
 {
 	return rscenecache.drawing != NULL && rscenecache.drawing->teleportchains;
 }
 
-static qboolean RSceneCache_PVSCoversTight(const byte *superset, const byte *subset, unsigned int rowbytes)
+static unsigned int RSceneCache_PopcountBytes(const byte *buf, unsigned int rowbytes)
 {
-	unsigned int k, sup_bits = 0, sub_bits = 0;
-	for (k = 0; k < rowbytes; k++)
+	unsigned int k = 0, bits = 0;
+	for (; k + 8 <= rowbytes; k += 8)
 	{
-		byte a = superset[k], b = subset[k];
+		uint64_t v;
+		memcpy(&v, buf + k, sizeof(v));
+		v = v - ((v >> 1) & 0x5555555555555555ULL);
+		v = (v & 0x3333333333333333ULL) + ((v >> 2) & 0x3333333333333333ULL);
+		bits += (unsigned int)((((v + (v >> 4)) & 0x0F0F0F0F0F0F0F0FULL) * 0x0101010101010101ULL) >> 56);
+	}
+	for (; k < rowbytes; k++)
+	{
+		byte a = buf[k];
+		while (a) { a &= (byte)(a - 1); bits++; }
+	}
+	return bits;
+}
+
+static qboolean RSceneCache_PVSCoversTight(const byte *superset, unsigned int sup_bits, const byte *subset, unsigned int sub_bits, unsigned int rowbytes)
+{
+	unsigned int k = 0;
+	/* Avoid reusing a huge whole-room cache for a tiny alcove subview. */
+	if (sup_bits < sub_bits || sup_bits > sub_bits * 2 + 16)
+		return false;
+	for (; k + 8 <= rowbytes; k += 8)
+	{
+		uint64_t a, b;
+		memcpy(&a, superset + k, sizeof(a));
+		memcpy(&b, subset + k, sizeof(b));
 		if (b & ~a)
 			return false;
-		while (a) { a &= (byte)(a - 1); sup_bits++; }
-		while (b) { b &= (byte)(b - 1); sub_bits++; }
 	}
-	/* Avoid reusing a huge whole-room cache for a tiny alcove subview. */
-	return sup_bits <= sub_bits * 2 + 16;
+	for (; k < rowbytes; k++)
+	{
+		if (subset[k] & ~superset[k])
+			return false;
+	}
+	return true;
 }
 
 typedef struct
@@ -9716,18 +9828,47 @@ typedef struct
 	vec3_t		absmax;
 } static_pvs_entry_t;
 
+#define STATIC_PVS_CACHE_SLOTS 8
+
+typedef struct
+{
+	byte *vis;
+	size_t vis_bytes;
+	size_t vis_cap;
+	uint64_t vis_hash;
+	static_pvs_entry_t *list;
+	int count;
+	int cap;
+	unsigned int last_use;
+} static_pvs_slot_t;
+
+static uint64_t RSceneCache_HashBytes(const byte *buf, size_t len)
+{
+	uint64_t h = 14695981039346656037ULL;
+	size_t i = 0;
+	for (; i + 8 <= len; i += 8)
+	{
+		uint64_t v;
+		memcpy(&v, buf + i, sizeof(v));
+		h ^= v;
+		h *= 1099511628211ULL;
+	}
+	for (; i < len; i++)
+	{
+		h ^= buf[i];
+		h *= 1099511628211ULL;
+	}
+	return h;
+}
+
 static void RSceneCache_CollectStaticEntities(const byte *vis, qboolean emit_particles)
 {
 	static const qmodel_t *cached_world = NULL;
 	static int cached_modgen = -1;
 	static int cached_num_statics = -1;
 	static unsigned int cached_static_gen = 0;
-	static byte *cached_vis = NULL;
-	static size_t cached_vis_bytes = 0;
-	static size_t cached_vis_cap = 0;
-	static static_pvs_entry_t *cached_list = NULL;
-	static int cached_count = 0;
-	static int cached_cap = 0;
+	static unsigned int cached_use_clock = 0;
+	static static_pvs_slot_t slots[STATIC_PVS_CACHE_SLOTS];
 	const qboolean ctf_swap = CL_CTFPugSwapMayRun ();
 	const qboolean draw_candle = (r_drawcandle.value != 0.0f);
 	size_t vis_bytes = (cl.worldmodel && cl.worldmodel->numleafs > 0) ? (((size_t)cl.worldmodel->numleafs + 7u) >> 3) : 0;
@@ -9738,36 +9879,83 @@ static void RSceneCache_CollectStaticEntities(const byte *vis, qboolean emit_par
 
 	if (!ctf_swap && vis_bytes > 0)
 	{
-		qboolean hit = (cached_world == cl.worldmodel &&
-			cached_modgen == mod_generation &&
-			cached_num_statics == cl.num_statics &&
-			cached_static_gen == cl_static_entities_gen &&
-			cached_vis_bytes == vis_bytes &&
-			cached_vis && memcmp (cached_vis, vis, vis_bytes) == 0);
+		uint64_t vis_hash = RSceneCache_HashBytes (vis, vis_bytes);
+		static_pvs_slot_t *slot = NULL;
+		qboolean hit = false;
+		int s;
+
+		if (cached_world != cl.worldmodel ||
+			cached_modgen != mod_generation ||
+			cached_num_statics != cl.num_statics ||
+			cached_static_gen != cl_static_entities_gen)
+		{
+			for (s = 0; s < STATIC_PVS_CACHE_SLOTS; s++)
+			{
+				slots[s].vis_bytes = 0;
+				slots[s].count = 0;
+				slots[s].last_use = 0;
+			}
+			cached_world = cl.worldmodel;
+			cached_modgen = mod_generation;
+			cached_num_statics = cl.num_statics;
+			cached_static_gen = cl_static_entities_gen;
+			cached_use_clock = 0;
+		}
+		else
+		{
+			for (s = 0; s < STATIC_PVS_CACHE_SLOTS; s++)
+			{
+				if (slots[s].vis_bytes == vis_bytes &&
+					slots[s].vis_hash == vis_hash &&
+					slots[s].vis &&
+					memcmp (slots[s].vis, vis, vis_bytes) == 0)
+				{
+					slot = &slots[s];
+					hit = true;
+					break;
+				}
+			}
+		}
 
 		if (!hit)
 		{
 			int e;
+			slot = &slots[0];
+			for (s = 1; s < STATIC_PVS_CACHE_SLOTS; s++)
+			{
+				if (slots[s].vis_bytes == 0)
+				{
+					slot = &slots[s];
+					break;
+				}
+				if (slots[s].last_use < slot->last_use)
+					slot = &slots[s];
+			}
 
-			if (vis_bytes > cached_vis_cap)
+			if (vis_bytes > slot->vis_cap)
 			{
-				cached_vis = (byte *)realloc (cached_vis, vis_bytes);
-				cached_vis_cap = cached_vis ? vis_bytes : 0;
+				byte *grown = (byte *)realloc (slot->vis, vis_bytes);
+				if (grown)
+				{
+					slot->vis = grown;
+					slot->vis_cap = vis_bytes;
+				}
 			}
-			if (cl.num_statics > cached_cap)
+			if (cl.num_statics > slot->cap)
 			{
-				cached_list = (static_pvs_entry_t *)realloc (cached_list, (size_t)cl.num_statics * sizeof(*cached_list));
-				cached_cap = cached_list ? cl.num_statics : 0;
+				static_pvs_entry_t *grown = (static_pvs_entry_t *)realloc (slot->list, (size_t)cl.num_statics * sizeof(*slot->list));
+				if (grown)
+				{
+					slot->list = grown;
+					slot->cap = cl.num_statics;
+				}
 			}
-			if (cached_vis && cached_list)
+			if (slot->vis && slot->vis_cap >= vis_bytes && slot->list && slot->cap >= cl.num_statics)
 			{
-				memcpy (cached_vis, vis, vis_bytes);
-				cached_vis_bytes = vis_bytes;
-				cached_world = cl.worldmodel;
-				cached_modgen = mod_generation;
-				cached_num_statics = cl.num_statics;
-				cached_static_gen = cl_static_entities_gen;
-				cached_count = 0;
+				memcpy (slot->vis, vis, vis_bytes);
+				slot->vis_bytes = vis_bytes;
+				slot->vis_hash = vis_hash;
+				slot->count = 0;
 
 				for (e = 0; e < cl.num_statics; e++)
 				{
@@ -9785,20 +9973,21 @@ static void RSceneCache_CollectStaticEntities(const byte *vis, qboolean emit_par
 						if (i == test->num_clusters)
 							continue;
 					}
-					cached_list[cached_count].ent = pent;
-					VectorCopy (test->absmin, cached_list[cached_count].absmin);
-					VectorCopy (test->absmax, cached_list[cached_count].absmax);
-					cached_count++;
+					slot->list[slot->count].ent = pent;
+					VectorCopy (test->absmin, slot->list[slot->count].absmin);
+					VectorCopy (test->absmax, slot->list[slot->count].absmax);
+					slot->count++;
 				}
 				hit = true;
 			}
 		}
 
-		if (hit)
+		if (hit && slot)
 		{
-			for (k = 0; k < cached_count; k++)
+			slot->last_use = ++cached_use_clock;
+			for (k = 0; k < slot->count; k++)
 			{
-				static_pvs_entry_t *entry = &cached_list[k];
+				static_pvs_entry_t *entry = &slot->list[k];
 				entity_t *pent;
 
 				if (R_CullBox (entry->absmin, entry->absmax))
@@ -9918,9 +10107,31 @@ static void RSceneCache_CollectStaticEntities(const byte *vis, qboolean emit_par
 	}
 }
 
-static qboolean RSceneCache_SelectTeleportCache(const byte *vis, unsigned int rowbytes, size_t submodelbytes, qboolean want_spatial_cells)
+static void RSceneCache_QueueTeleportPending(const byte *vis, unsigned int rowbytes)
 {
-	struct rscenecache_s *maincache, *c, *best = NULL;
+	if (rscenecache.teleportpending || rowbytes == 0)
+		return;
+	if (rowbytes > rscenecache.teleportpendingpvsbytes)
+	{
+		byte *grown = realloc(rscenecache.teleportpendingpvs, rowbytes);
+		if (grown)
+		{
+			rscenecache.teleportpendingpvs = grown;
+			rscenecache.teleportpendingpvsbytes = rowbytes;
+		}
+	}
+	if (rowbytes <= rscenecache.teleportpendingpvsbytes)
+	{
+		memcpy(rscenecache.teleportpendingpvs, vis, rowbytes);
+		rscenecache.teleportpendingmodel = cl.worldmodel;
+		rscenecache.teleportpending = true;
+	}
+}
+
+static qboolean RSceneCache_SelectTeleportCache(const byte *vis, unsigned int rowbytes, size_t submodelbytes)
+{
+	struct rscenecache_s *maincache, *c, *best_spatial = NULL, *best_flat = NULL, *best = NULL;
+	unsigned int sub_bits;
 
 	if (!rscenecache.teleportmain && rscenecache.drawing)
 		rscenecache.teleportmain = rscenecache.drawing;
@@ -9937,35 +10148,41 @@ static qboolean RSceneCache_SelectTeleportCache(const byte *vis, unsigned int ro
 		return false;
 	}
 
-	if (maincache->want_spatial_cells == want_spatial_cells &&
-		SDL_GetAtomicInt(&maincache->status) != SCS_DISCARDED &&
-		RSceneCache_PVSCoversTight(maincache->pvs, vis, rowbytes))
+	sub_bits = RSceneCache_PopcountBytes(vis, rowbytes);
+
+	/* Prefer a spatially partitioned cache so narrow oblique teleporter frusta
+	 * cull batches per cell; fall back to a flat cache while one builds. */
+	for (c = rscenecache.cache; c; c = c->next)
 	{
-		best = maincache;
-	}
-	else
-	{
-		for (c = rscenecache.cache; c; c = c->next)
+		int st;
+		if (c->worldmodel != cl.worldmodel || c->zfix != !!gl_zfix.value ||
+			c->lightmaps != (unsigned int)(lightmap_count + 1) ||
+			c->numtextures != (unsigned int)cl.worldmodel->numtextures)
+			continue;
+		st = SDL_GetAtomicInt(&c->status);
+		if (st != SCS_FINISHED && st != SCS_COMPUTED)
+			continue;
+		if (c != maincache && memcmp(c->cachedsubmodels, maincache->cachedsubmodels, submodelbytes))
+			continue;
+		if (!RSceneCache_PVSCoversTight(c->pvs, c->pvs_bits, vis, sub_bits, rowbytes))
+			continue;
+		if (c->want_spatial_cells)
 		{
-			int st;
-			if (c == maincache)
-				continue;
-			if (c->worldmodel != cl.worldmodel || c->zfix != !!gl_zfix.value ||
-				c->lightmaps != (unsigned int)(lightmap_count + 1) ||
-				c->numtextures != (unsigned int)cl.worldmodel->numtextures ||
-				c->want_spatial_cells != want_spatial_cells)
-				continue;
-			st = SDL_GetAtomicInt(&c->status);
-			if (st != SCS_FINISHED && st != SCS_COMPUTED)
-				continue;
-			if (memcmp(c->cachedsubmodels, maincache->cachedsubmodels, submodelbytes))
-				continue;
-			if (!RSceneCache_PVSCoversTight(c->pvs, vis, rowbytes))
-				continue;
-			best = c;
-			if (!memcmp(c->pvs, vis, rowbytes))
+			if (!best_spatial || c->pvs_bits < best_spatial->pvs_bits)
+				best_spatial = c;
+			if (c->pvs_bits == sub_bits)
 				break;
 		}
+		else if (!best_flat || c->pvs_bits < best_flat->pvs_bits)
+			best_flat = c;
+	}
+
+	if (best_spatial)
+		best = best_spatial;
+	else if (best_flat)
+	{
+		best = best_flat;
+		RSceneCache_QueueTeleportPending(vis, rowbytes);
 	}
 
 	if (best)
@@ -9974,36 +10191,20 @@ static qboolean RSceneCache_SelectTeleportCache(const byte *vis, unsigned int ro
 		best->hostframe = host_framecount;
 		rscenecache.drawing = best;
 		rscenecache.doingskybox = false;
+		skipsubmodels = best->cachedsubmodels;
 		return true;
 	}
 
 	// No live cache covers this subview's PVS. Queue a background build after
 	// R_TeleportPrepare restores the main view, and drain the worker before
 	// legacy R_MarkSurfaces writes shared lightmap storage.
-	if (!rscenecache.teleportpending && rowbytes > 0)
-	{
-		if (rowbytes > rscenecache.teleportpendingpvsbytes)
-		{
-			byte *grown = realloc(rscenecache.teleportpendingpvs, rowbytes);
-			if (grown)
-			{
-				rscenecache.teleportpendingpvs = grown;
-				rscenecache.teleportpendingpvsbytes = rowbytes;
-			}
-		}
-		if (rowbytes <= rscenecache.teleportpendingpvsbytes)
-		{
-			memcpy(rscenecache.teleportpendingpvs, vis, rowbytes);
-			rscenecache.teleportpendingmodel = cl.worldmodel;
-			rscenecache.teleportpending = true;
-		}
-	}
+	RSceneCache_QueueTeleportPending(vis, rowbytes);
 	RSceneCache_WaitForWorker();
 	rscenecache.drawing = NULL;
 	return false;
 }
 
-#define RSCENECACHE_TELEPORT_MAX_CACHES 8
+#define RSCENECACHE_TELEPORT_MAX_CACHES 12
 
 void RSceneCache_FinishTeleport(void)
 {
@@ -10015,7 +10216,7 @@ void RSceneCache_FinishTeleport(void)
 	if (!rscenecache.teleportpending)
 		return;
 	rscenecache.teleportpending = false;
-	if ((int)r_telestyle.value != 3)
+	if (!R_TeleportActive())
 		return;
 
 	maincache = rscenecache.drawing;
@@ -10031,7 +10232,7 @@ void RSceneCache_FinishTeleport(void)
 		return;
 	submodelbytes = ((size_t)cl.worldmodel->numsubmodels + 7) >> 3;
 	surfacebytes = ((size_t)cl.worldmodel->numsurfaces + 7) >> 3;
-	want_spatial_cells = (!cl.worldmodel->visdata || r_novis.value != 0.0f || r_refdef.csqc.projection.orthographic);
+	want_spatial_cells = true;
 
 	if (maincache->lightmaps != (unsigned int)(lightmap_count + 1) ||
 		maincache->numtextures != (unsigned int)cl.worldmodel->numtextures)
@@ -10039,22 +10240,25 @@ void RSceneCache_FinishTeleport(void)
 
 	// Only queue when the worker is completely idle so we never block or delay
 	// a main-view cache build or dlight job.
-	for (cache = rscenecache.cache; cache; cache = cache->next)
 	{
-		int st = SDL_GetAtomicInt(&cache->status);
-		if (st == SCS_BUILDING)
-			return;
-		if (cache->worldmodel == cl.worldmodel)
+		unsigned int pending_bits = RSceneCache_PopcountBytes(rscenecache.teleportpendingpvs, rowbytes);
+		for (cache = rscenecache.cache; cache; cache = cache->next)
 		{
-			count++;
-			if (st != SCS_DISCARDED &&
-				cache->zfix == !!gl_zfix.value &&
-				cache->lightmaps == (unsigned int)(lightmap_count + 1) &&
-				cache->numtextures == (unsigned int)cl.worldmodel->numtextures &&
-				cache->want_spatial_cells == want_spatial_cells &&
-				!memcmp(cache->cachedsubmodels, maincache->cachedsubmodels, submodelbytes) &&
-				RSceneCache_PVSCoversTight(cache->pvs, rscenecache.teleportpendingpvs, rowbytes))
-				return; // already covered
+			int st = SDL_GetAtomicInt(&cache->status);
+			if (st == SCS_BUILDING)
+				return;
+			if (cache->worldmodel == cl.worldmodel)
+			{
+				count++;
+				if (st != SCS_DISCARDED &&
+					cache->zfix == !!gl_zfix.value &&
+					cache->lightmaps == (unsigned int)(lightmap_count + 1) &&
+					cache->numtextures == (unsigned int)cl.worldmodel->numtextures &&
+					cache->want_spatial_cells == want_spatial_cells &&
+					!memcmp(cache->cachedsubmodels, maincache->cachedsubmodels, submodelbytes) &&
+					RSceneCache_PVSCoversTight(cache->pvs, cache->pvs_bits, rscenecache.teleportpendingpvs, pending_bits, rowbytes))
+					return; // already covered
+			}
 		}
 	}
 
@@ -10153,6 +10357,7 @@ void RSceneCache_FinishTeleport(void)
 	cache->want_spatial_cells = want_spatial_cells;
 	cache->spatial_ready = false;
 	memcpy(cache->pvs, rscenecache.teleportpendingpvs, rowbytes);
+	cache->pvs_bits = RSceneCache_PopcountBytes(cache->pvs, rowbytes);
 	memcpy(cache->cachedsubmodels, maincache->cachedsubmodels, submodelbytes);
 	memset(cache->visitedsurfs, 0, surfacebytes);
 	RSceneCache_CopyDlights(cache->dlights, cl_dlights, countof(cache->dlights));
@@ -10209,17 +10414,7 @@ static qboolean RSceneCache_Queue(byte *vis)
 	surfacebytes = ((size_t)cl.worldmodel->numsurfaces + 7) >> 3;
 
 	if (r_teleport_view)
-	{
-		if ((int)r_telestyle.value != 3)
-		{
-			if (!rscenecache.teleportmain && rscenecache.drawing)
-				rscenecache.teleportmain = rscenecache.drawing;
-			rscenecache.drawing = NULL;
-			return false;
-		}
-		const qboolean want_spatial = (!cl.worldmodel->visdata || r_novis.value != 0.0f || r_refdef.csqc.projection.orthographic);
-		return RSceneCache_SelectTeleportCache(vis, rowbytes, submodelbytes, want_spatial);
-	}
+		return RSceneCache_SelectTeleportCache(vis, rowbytes, submodelbytes);
 	if (rscenecache.teleportmain)
 	{
 		// R_TeleportPrepare restores the main view and its entity list, then
@@ -10507,6 +10702,7 @@ static qboolean RSceneCache_Queue(byte *vis)
 		cache->want_spatial_cells = want_spatial_cells;
 		cache->spatial_ready = false;
 		memcpy(cache->pvs, vis, rowbytes);
+		cache->pvs_bits = RSceneCache_PopcountBytes(cache->pvs, rowbytes);
 		memcpy(cache->cachedsubmodels, bakesubmodels, submodelbytes);
 		memset(cache->visitedsurfs, 0, surfacebytes);
 		RSceneCache_CopyDlights(cache->dlights, cl_dlights, countof(cache->dlights));
@@ -10624,6 +10820,12 @@ static void RSceneCache_Uncache(struct rscenecache_s *cache)
 		free(cache->teleports);
 	if (cache->cellranges)
 		free(cache->cellranges);
+	if (cache->drawbatch_slots)
+		free(cache->drawbatch_slots);
+	if (cache->drawtex_firstbatch)
+		free(cache->drawtex_firstbatch);
+	if (cache->drawtex_batchcount)
+		free(cache->drawtex_batchcount);
 	for (i = 0; i < cache->numtextures*cache->lightmaps*2; i++)
 		if (cache->batches[i].idx)
 			free(cache->batches[i].idx);
@@ -10638,30 +10840,42 @@ static qboolean RSceneCache_TextureIsSky(const texture_t *tex)
 
 static void RSceneCache_UpdateDrawTextureList(struct rscenecache_s *cache)
 {
-	size_t i, batchcount;
+	unsigned int texnum, j, slots_per_tex;
+	size_t total_nonempty = 0;
 
 	if (!cache || !cache->drawtextures || !cache->drawtextureflags)
 		return;
 
 	cache->drawtexturecount = 0;
+	cache->present_texflags = 0;
+	cache->compact_batches_ready = false;
 	cache->hassky = false;
 	memset(cache->drawtextureflags, 0, cache->numtextures * sizeof(*cache->drawtextureflags));
 
-	batchcount = (size_t)cache->numtextures * cache->lightmaps * 2;
-	for (i = 0; i < batchcount; i++)
+	slots_per_tex = cache->lightmaps * 2;
+	for (texnum = 0; texnum < cache->numtextures; texnum++)
 	{
-		unsigned int texnum;
-		byte flags;
-		texture_t *tex;
-
-		if (!cache->batches[i].numidx)
-			continue;
-
-		texnum = (unsigned int)(i / (cache->lightmaps * 2));
-		tex = cache->worldmodel->textures[texnum];
+		texture_t *tex = cache->worldmodel->textures[texnum];
+		byte flags = 0;
+		unsigned int tex_nonempty = 0;
+		size_t base = (size_t)texnum * slots_per_tex;
 		if (!tex)
 			continue;
-		flags = (tex->name[0] == '*') ? RSCENECACHE_TEX_WATER : RSCENECACHE_TEX_WORLD;
+		for (j = 0; j < slots_per_tex; j++)
+			if (cache->batches[base + j].numidx)
+				tex_nonempty++;
+		if (!tex_nonempty)
+			continue;
+		if (tex->name[0] == '*')
+		{
+			flags = RSCENECACHE_TEX_WATER;
+			if (q_strncasecmp(tex->name, "*tele", 5) != 0)
+				flags |= RSCENECACHE_TEX_WATER_NONTELE;
+			if (!tex->tele_normal)
+				flags |= RSCENECACHE_TEX_WATER_CACHED;
+		}
+		else
+			flags = RSCENECACHE_TEX_WORLD;
 
 		if (RSceneCache_TextureIsSky(tex))
 		{
@@ -10669,9 +10883,52 @@ static void RSceneCache_UpdateDrawTextureList(struct rscenecache_s *cache)
 			cache->hassky = true;
 		}
 
-		if (!cache->drawtextureflags[texnum])
-			cache->drawtextures[cache->drawtexturecount++] = texnum;
-		cache->drawtextureflags[texnum] |= flags;
+		cache->drawtextures[cache->drawtexturecount++] = texnum;
+		cache->drawtextureflags[texnum] = flags;
+		cache->present_texflags |= flags;
+		total_nonempty += tex_nonempty;
+	}
+
+	if (cache->drawtexturecount > cache->max_drawtex_meta)
+	{
+		unsigned int *fb = (unsigned int *)realloc(cache->drawtex_firstbatch, cache->drawtexturecount * sizeof(*fb));
+		unsigned int *bc = (unsigned int *)realloc(cache->drawtex_batchcount, cache->drawtexturecount * sizeof(*bc));
+		if (fb && bc)
+		{
+			cache->drawtex_firstbatch = fb;
+			cache->drawtex_batchcount = bc;
+			cache->max_drawtex_meta = cache->drawtexturecount;
+		}
+		else
+		{
+			if (fb) cache->drawtex_firstbatch = fb;
+			if (bc) cache->drawtex_batchcount = bc;
+		}
+	}
+	if (total_nonempty > cache->max_drawbatch_slots)
+	{
+		unsigned int *slots = (unsigned int *)realloc(cache->drawbatch_slots, total_nonempty * sizeof(*slots));
+		if (slots)
+		{
+			cache->drawbatch_slots = slots;
+			cache->max_drawbatch_slots = total_nonempty;
+		}
+	}
+	if (cache->drawtex_firstbatch && cache->drawtex_batchcount && cache->drawbatch_slots &&
+		cache->max_drawtex_meta >= cache->drawtexturecount && cache->max_drawbatch_slots >= total_nonempty)
+	{
+		unsigned int ti, cursor = 0;
+		for (ti = 0; ti < cache->drawtexturecount; ti++)
+		{
+			size_t base = (size_t)cache->drawtextures[ti] * slots_per_tex;
+			unsigned int start = cursor;
+			for (j = 0; j < slots_per_tex; j++)
+				if (cache->batches[base + j].numidx)
+					cache->drawbatch_slots[cursor++] = j;
+			cache->drawtex_firstbatch[ti] = start;
+			cache->drawtex_batchcount[ti] = cursor - start;
+		}
+		cache->compact_batches_ready = true;
 	}
 }
 
@@ -10854,7 +11111,7 @@ static void RSceneCache_Draw(qboolean water)
 	const float lightmapscale = (overbright ? 2.0f : 1.0f) * (wide10bits ? 4.0f : 1.0f);
 	const byte wantedtexture = water ? RSCENECACHE_TEX_WATER : RSCENECACHE_TEX_WORLD;
 	const qboolean caustics_enabled = (gl_caustics.value > 0 && underwatertexture != NULL);
-	const qboolean grass_surface_active = (R_GrassBladeMode() == 0 && R_GrassEnabled());
+	const qboolean grass_surface_active = R_SurfaceGrassActive();
 	const int fog_mode = Fog_GetMode();
 	qboolean world_init[2] = { false, false }; // 0 = opaque, 1 = alphatest
 	int cur_fb[2] = { -1, -1 };
@@ -10878,6 +11135,14 @@ static void RSceneCache_Draw(qboolean water)
 		return;
 	}
 	skipsubmodels = cache->cachedsubmodels;
+
+	if (water)
+	{
+		byte need = r_teleport_view ? RSCENECACHE_TEX_WATER_NONTELE :
+			(cache->teleportchains ? RSCENECACHE_TEX_WATER_CACHED : RSCENECACHE_TEX_WATER);
+		if (!(cache->present_texflags & need))
+			return;
+	}
 
 	if (cache->spatial_ready && cache->num_spatial_cells)
 	{
@@ -10932,14 +11197,23 @@ static void RSceneCache_Draw(qboolean water)
 		if (r_teleport_view && !q_strncasecmp(cache->worldmodel->textures[i]->name, "*tele", 5))
 			continue; // match R_TeleportDrawChain's one-level portal recursion
 		b = false;
-		for (j = 0; j < cache->lightmaps * 2; j++)
 		{
-			struct rscenecachebath_s *batch = &cache->batches[i*cache->lightmaps*2 + j];
-			int uw      = (j >= cache->lightmaps);   // 0 = above, 1 = under
-			int lm_slot = j % cache->lightmaps;      // 0 = unlit, 1… = lightmap N
+		qboolean use_compact = cache->compact_batches_ready;
+		unsigned int bi_end = use_compact ? cache->drawtex_batchcount[ti] : (cache->lightmaps * 2);
+		unsigned int bi_start = use_compact ? cache->drawtex_firstbatch[ti] : 0;
+		unsigned int bi;
+		for (bi = 0; bi < bi_end; bi++)
+		{
+			struct rscenecachebath_s *batch;
+			int uw, lm_slot;
 			unsigned int run_ofs[RSCENECACHE_MAX_SPATIAL_CELLS];
 			unsigned int run_cnt[RSCENECACHE_MAX_SPATIAL_CELLS];
 			unsigned int nruns = 0, vis_polys = 0, r;
+
+			j = use_compact ? cache->drawbatch_slots[bi_start + bi] : bi;
+			batch = &cache->batches[i*cache->lightmaps*2 + j];
+			uw      = (j >= cache->lightmaps);   // 0 = above, 1 = under
+			lm_slot = j % cache->lightmaps;      // 0 = unlit, 1… = lightmap N
 
 			if (!batch->numidx)
 				continue;	//don't waste time on it.
@@ -11248,13 +11522,29 @@ static void RSceneCache_Draw(qboolean water)
 				last_lm = lm_slot;
 			}
 
-			for (r = 0; r < nruns; r++)
+			if (nruns > 1 && GL_MultiDrawElementsFunc)
 			{
-				glDrawElements(GL_TRIANGLES, (GLsizei)run_cnt[r], GL_UNSIGNED_INT,
-					(const void *)((uintptr_t)batch->eboidx + (uintptr_t)run_ofs[r] * sizeof(unsigned int)));
+				GLsizei md_counts[RSCENECACHE_MAX_SPATIAL_CELLS];
+				const void *md_indices[RSCENECACHE_MAX_SPATIAL_CELLS];
+				for (r = 0; r < nruns; r++)
+				{
+					md_counts[r] = (GLsizei)run_cnt[r];
+					md_indices[r] = (const void *)((uintptr_t)batch->eboidx + (uintptr_t)run_ofs[r] * sizeof(unsigned int));
+				}
+				GL_MultiDrawElementsFunc(GL_TRIANGLES, md_counts, GL_UNSIGNED_INT, md_indices, (GLsizei)nruns);
 				rs_brushpasses++;
 			}
+			else
+			{
+				for (r = 0; r < nruns; r++)
+				{
+					glDrawElements(GL_TRIANGLES, (GLsizei)run_cnt[r], GL_UNSIGNED_INT,
+						(const void *)((uintptr_t)batch->eboidx + (uintptr_t)run_ofs[r] * sizeof(unsigned int)));
+					rs_brushpasses++;
+				}
+			}
 			rs_brushpolys += vis_polys;
+		}
 		}
 	}
 
