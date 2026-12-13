@@ -154,6 +154,7 @@ cvar_t	trace_any_contains = {"trace_any_contains","item_artifact_super_damage",C
 cvar_t	r_drawflame = {"r_drawflame","1",CVAR_ARCHIVE}; // woods #drawflame
 cvar_t	r_drawcandle = {"r_drawcandle","1",CVAR_ARCHIVE};
 cvar_t	r_alphasort = {"r_alphasort", "1", CVAR_ARCHIVE}; // woods #alphasort
+cvar_t	r_aliasalphapixels = {"r_aliasalphapixels", "1", CVAR_ARCHIVE};
 
 float	map_wateralpha, map_lavaalpha, map_telealpha, map_slimealpha;
 float	map_fallbackalpha;
@@ -2143,6 +2144,8 @@ qboolean R_HideFirstPersonEntity(const entity_t *ent)
 		(chase_active.value || r_teleport_view || skyroom_drawing);
 }
 
+static void R_CheckFlagSwap(entity_t *ent);
+
 /*
 =============
 R_ShouldDrawEntity -- woods #alphasort
@@ -2157,6 +2160,10 @@ static qboolean R_ShouldDrawEntityEx(entity_t *ent, qboolean alphapass, qboolean
 		return false;
 	if (r_teleport_view && (ent == &cl.viewent || (ent->eflags & EFLAGS_VIEWMODEL)))
 		return false;
+	if (!ent->model || ent->model->needload)
+		return false;
+
+	R_CheckFlagSwap(ent);
 	if (!ent->model || ent->model->needload)
 		return false;
 
@@ -2198,21 +2205,25 @@ static qboolean R_ShouldDrawEntityEx(entity_t *ent, qboolean alphapass, qboolean
 		}
 	}
 
-	if (out_translucent && is_translucent)
-		*out_translucent = true;
+	{
+		qboolean needs_alpha_pass = is_translucent || R_AliasNeedsAlphaPixelPass(ent);
 
-	// alpha/nonalpha split
-	if (alphapass)
-	{
-		// Process only translucent entities
-		if (!is_translucent)
-			return false;
-	}
-	else
-	{
-		// Process only opaque entities
-		if (is_translucent)
-			return false;
+		if (out_translucent && needs_alpha_pass)
+			*out_translucent = true;
+
+		// alpha/nonalpha split
+		if (alphapass)
+		{
+			// Process only translucent entities, and the see-through skin pixels of solid ones
+			if (!needs_alpha_pass)
+				return false;
+		}
+		else
+		{
+			// Process only opaque entities
+			if (is_translucent)
+				return false;
+		}
 	}
 
 	return true;
@@ -2272,7 +2283,7 @@ Helper function to render an entity based on its model type.
 Reduces code duplication between alpha and non-alpha rendering paths.
 =============
 */
-static void R_DrawEntityModel(entity_t *ent)
+static void R_DrawEntityModel(entity_t *ent, qboolean alphapass)
 {
 	qboolean depthhack = (ent->csqc_renderflags & CSQC_RENDER_DEPTHHACK) != 0 &&
 		!(ent->model->type == mod_alias && (ent->eflags & EFLAGS_VIEWMODEL));
@@ -2313,7 +2324,10 @@ static void R_DrawEntityModel(entity_t *ent)
 	{
 	case mod_alias:
 		R_CheckFlagSwap(ent);
-		R_DrawAliasModel(ent);
+		if (alphapass && R_AliasNeedsAlphaPixelPass(ent))
+			R_DrawAliasModelAlphaPixels(ent);
+		else
+			R_DrawAliasModel(ent);
 		break;
 	case mod_brush:
 		R_DrawBrushModel(ent);
@@ -2525,7 +2539,7 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 				currententity->angles[0] *= 0.3;
 			//johnfitz
 
-			R_DrawEntityModel(currententity);
+			R_DrawEntityModel(currententity, true);
 		}
 	}
 	else if (!r_alphasort.value)
@@ -2549,6 +2563,9 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 					continue;
 			}
 
+			if (currententity->model && !currententity->model->needload)
+				R_CheckFlagSwap(currententity);
+
 			//johnfitz -- if alphapass is true, draw only alpha entites this time
 			//if alphapass is false, draw only nonalpha entities this time
 			if (ENTALPHA_DECODE(currententity->alpha) < 1 && !alphapass)
@@ -2556,8 +2573,16 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 				r_scene_has_alpha_ents = true;
 				continue;
 			}
-			if (ENTALPHA_DECODE(currententity->alpha) == 1 && alphapass)
-				continue;
+			if (ENTALPHA_DECODE(currententity->alpha) == 1)
+			{
+				if (alphapass)
+				{
+					if (!R_AliasNeedsAlphaPixelPass(currententity))
+						continue;
+				}
+				else if (R_AliasNeedsAlphaPixelPass(currententity))
+					r_scene_has_alpha_ents = true;
+			}
 
 			//johnfitz -- chasecam
 			if (!r_teleport_view && currententity == &cl.entities[cl.viewentity])
@@ -2614,7 +2639,7 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 				continue;
 			}
 
-			R_DrawEntityModel(currententity);
+			R_DrawEntityModel(currententity, alphapass);
 		}
 
 		R_FlushSpriteBatch ();
@@ -2633,7 +2658,7 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 				currententity->model->needload ||
 				R_HideExteriorEntity(currententity) || R_HideFirstPersonEntity(currententity))
 				continue;
-			R_DrawEntityModel(currententity);
+			R_DrawEntityModel(currententity, alphapass);
 		}
 	}
 	else
@@ -2684,7 +2709,7 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 				continue;
 			}
 
-			R_DrawEntityModel(currententity);
+			R_DrawEntityModel(currententity, alphapass);
 		}
 
 		R_FlushSpriteBatch ();
@@ -2709,7 +2734,7 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 		if (viewmodel_ent)
 		{
 			currententity = viewmodel_ent;
-			R_DrawEntityModel(currententity);
+			R_DrawEntityModel(currententity, false);
 		}
 	}
 	if (player)
@@ -4576,7 +4601,7 @@ void R_RenderScene (void)
 		{
 			currententity = cl_visedicts[i];
 			if ((currententity->eflags & EFLAGS_VIEWMODEL) && R_ShouldDrawEntity(currententity, true))
-				R_DrawEntityModel(currententity);
+				R_DrawEntityModel(currententity, true);
 		}
 	}
 

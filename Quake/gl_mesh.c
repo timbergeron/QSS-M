@@ -856,6 +856,7 @@ qboolean Mod_LoadMD3Model (qmodel_t *mod, void *buffer, size_t file_size)
 
 	char				*skinfile[countof(outhdr->textures)];
 	unsigned int		numskinfiles;
+	qboolean			alphaskin = false;
 
 	start = Hunk_LowMark ();
 
@@ -1057,6 +1058,8 @@ qboolean Mod_LoadMD3Model (qmodel_t *mod, void *buffer, size_t file_size)
 					osurf->textures[j][0].luma = TexMgr_LoadImage(mod, fullbrightname, osurf->skinwidth, osurf->skinheight, SRC_EXTERNAL, NULL, fullbrightname, 0, TEXPREF_ALLOWMISSING|TEXPREF_PAD|TEXPREF_ALPHA|TEXPREF_FULLBRIGHT|TEXPREF_MIPMAP);
 				}
 				osurf->textures[j][3] = osurf->textures[j][2] = osurf->textures[j][1] = osurf->textures[j][0];
+				if (osurf->textures[j][0].base->flags & TEXPREF_ALPHAPIXELS)
+					alphaskin = true;
 			}
 			if (osurf->numskins)
 			{
@@ -1100,7 +1103,9 @@ qboolean Mod_LoadMD3Model (qmodel_t *mod, void *buffer, size_t file_size)
 	mod->flags = LittleLong (pinheader->flags);
 	if (!strcmp(mod->name, "progs/teleport.md3"))
 		mod->flags = 0;
-
+	mod->flags &= ~MOD_ALPHASKIN;
+	if (alphaskin)
+		mod->flags |= MOD_ALPHASKIN;
 
 	mod->type = mod_alias;
 
@@ -1116,6 +1121,54 @@ qboolean Mod_LoadMD3Model (qmodel_t *mod, void *buffer, size_t file_size)
 
 	Hunk_FreeToLowMark (start);
 	return true;
+}
+
+/*
+================
+Mod_RefreshMD3AlphaSkin
+
+Recomputes MOD_ALPHASKIN from an MD3's currently loaded base skins after an
+in-place texture reload (e.g. toggling gl_fullbrights or vid_restart).
+================
+*/
+void Mod_RefreshMD3AlphaSkin (qmodel_t *mod)
+{
+	aliashdr_t *hdr;
+	qboolean alphaskin = false;
+
+	if (!mod || mod->type != mod_alias || mod->needload)
+		return;
+
+	// Use Cache_Check so texture reloads never trigger disk I/O or Cache_Flush.
+	hdr = (aliashdr_t *)Cache_Check (&mod->cache);
+	if (!hdr || hdr->poseverttype != PV_QUAKE3)
+		return;
+
+	for (;;)
+	{
+		int j;
+		intptr_t ns;
+
+		for (j = 0; j < hdr->numskins; j++)
+		{
+			if (hdr->textures[j][0].base && (hdr->textures[j][0].base->flags & TEXPREF_ALPHAPIXELS))
+			{
+				alphaskin = true;
+				break;
+			}
+		}
+		if (alphaskin)
+			break;
+		ns = hdr->nextsurface;
+		if (ns < 256 || ns > 64 * 1024 * 1024)
+			break;
+		hdr = (aliashdr_t *)((byte *)hdr + ns);
+	}
+
+	if (alphaskin)
+		mod->flags |= MOD_ALPHASKIN;
+	else
+		mod->flags &= ~MOD_ALPHASKIN;
 }
 
 /*
