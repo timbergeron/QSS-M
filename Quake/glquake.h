@@ -516,7 +516,10 @@ extern overflowtimes_t dev_overflows; //this stores the last time overflow messa
 extern int gl_lightmap_format, lightmap_bytes;
 extern qboolean lightmaps_latecached;	//we need to rebuild lightmaps and model vbos before rendering.
 void R_LightmapFormatChanged (cvar_t *var);
+void R_LightmapExtra4Changed (cvar_t *var);
 void R_ApplyLightmapSettings (void);
+qboolean R_LightmapExtra4Baked (void);
+void R_SurfaceLightmapDims (const msurface_t *surf, int *w, int *h);
 #define LMBLOCK_DEFAULT_WIDTH	512
 #define LMBLOCK_MAX_WIDTH		4096
 #define LMBLOCK_DEFAULT_HEIGHT	16384
@@ -685,6 +688,7 @@ typedef struct r_lightmap_buildstate_s
 	int format;
 	int overbright;
 	qboolean dynamic;
+	qboolean extra4_baked;
 	unsigned ambient_light;
 	int lightstyles[MAX_LIGHTSTYLES];
 } r_lightmap_buildstate_t;

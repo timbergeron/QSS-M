@@ -689,6 +689,7 @@ void R_Init (void)
 	Cvar_SetCallback (&gl_overbright, GL_Overbright_f);
 	Cvar_RegisterVariable (&gl_overbright_models);
 	Cvar_RegisterVariable (&r_lightmap_extra4);
+	Cvar_SetCallback (&r_lightmap_extra4, R_LightmapExtra4Changed);
 	Cvar_RegisterVariable (&r_textureless_dither);
     Cvar_RegisterVariable (&r_aliaslightcache);
 	Cvar_RegisterVariable (&r_model_light_desat); // woods #dedat
@@ -965,6 +966,8 @@ void R_TimeRefresh_f (void)
 		Con_Printf("Not connected to a server\n");
 		return;
 	}
+
+	R_ApplyLightmapSettings ();
 
 	start = Sys_DoubleTime ();
 	for (i = 0; i < 128; i++)

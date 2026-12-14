@@ -28,12 +28,45 @@ extern cvar_t gl_fullbrights, r_drawflat, gl_overbright, r_oldwater; //johnfitz
 extern cvar_t r_brokenturbbias; // to replicate a QuakeSpasm bug.
 extern cvar_t gl_zfix; // QuakeSpasm z-fighting fix
 extern cvar_t r_ambient; // woods #rambient
+extern cvar_t r_lightmap_extra4;
 cvar_t r_lightmap_format = {"r_lightmap_format","", CVAR_ARCHIVE};
 
 int		gl_lightmap_format;
 int		lightmap_bytes;
 qboolean lightmaps_latecached;
 static qboolean lightmap_settings_pending;
+static qboolean lm_extra4_baked;
+static qboolean lm_extra4_baked_requested;
+
+static qboolean R_LightmapExtra4Desired (void)
+{
+	if (r_lightmap_extra4.value == 0.0f)
+		return false;
+	if (r_lightmap_extra4.value == 1.0f && (!cl.worldmodel || cl.worldmodel->lightmap_modern))
+		return false;
+	if (R_LightmapBandingActive ())
+		return false;
+	return true;
+}
+
+qboolean R_LightmapExtra4Baked (void)
+{
+	return lm_extra4_baked;
+}
+
+void R_SurfaceLightmapDims (const msurface_t *surf, int *w, int *h)
+{
+	if (lm_extra4_baked)
+	{
+		*w = 2 * surf->extents[0] + 1;
+		*h = 2 * surf->extents[1] + 1;
+	}
+	else
+	{
+		*w = surf->extents[0] + 1;
+		*h = surf->extents[1] + 1;
+	}
+}
 
 void R_LightmapFormatChanged (cvar_t *var)
 {
@@ -41,10 +74,18 @@ void R_LightmapFormatChanged (cvar_t *var)
 		lightmap_settings_pending = true;
 }
 
+void R_LightmapExtra4Changed (cvar_t *var)
+{
+	if (host_initialized && !isDedicated && R_LightmapExtra4Desired () != lm_extra4_baked_requested)
+		lightmap_settings_pending = true;
+}
+
 void R_ApplyLightmapSettings (void)
 {
 	qboolean saved_loading;
-	if (!lightmap_settings_pending || !cl.worldmodel || cls.signon != SIGNONS)
+	if (!cl.worldmodel || cls.signon != SIGNONS)
+		return;
+	if (!lightmap_settings_pending && R_LightmapExtra4Desired () == lm_extra4_baked_requested)
 		return;
 	lightmap_settings_pending = false;
 	saved_loading = scr_disabled_for_loading;
@@ -931,8 +972,7 @@ dynamic:
 		if (r_dynamic.value)
 		{
 			struct lightmap_s *lm = &lightmaps[fa->lightmaptexturenum];
-			smax = fa->extents[0]+1;
-			tmax = fa->extents[1]+1;
+			R_SurfaceLightmapDims (fa, &smax, &tmax);
 			base = lm->pbodata;
 			base += fa->light_t * LMBLOCK_WIDTH * lightmap_bytes + fa->light_s * lightmap_bytes;
 			R_BuildLightMap (model, fa, base, LMBLOCK_WIDTH*lightmap_bytes, currententity, r_framecount, cl_dlights);
@@ -1275,8 +1315,7 @@ void GL_CreateSurfaceLightmap (qmodel_t *model, msurface_t *surf)
 		return;
 	}
 
-	smax = surf->extents[0]+1;
-	tmax = surf->extents[1]+1;
+	R_SurfaceLightmapDims (surf, &smax, &tmax);
 
 	surf->lightmaptexturenum = AllocBlock (smax, tmax, &surf->light_s, &surf->light_t);
 
@@ -1852,12 +1891,19 @@ static void SurfaceVertCoords (const msurface_t *fa, const float *vec, float s0,
 	//
 	// lightmap texture coordinates
 	//
-	s = DotProduct (vec, fa->lmvecs[0]) + fa->lmvecs[0][3] + 0.5;
-	s += fa->light_s;
+	s = DotProduct (vec, fa->lmvecs[0]) + fa->lmvecs[0][3];
+	t = DotProduct (vec, fa->lmvecs[1]) + fa->lmvecs[1][3];
+	if (lm_extra4_baked)
+	{
+		s = s * 2.0f + 0.5f + fa->light_s;
+		t = t * 2.0f + 0.5f + fa->light_t;
+	}
+	else
+	{
+		s = s + 0.5f + fa->light_s;
+		t = t + 0.5f + fa->light_t;
+	}
 	s /= LMBLOCK_WIDTH;
-
-	t = DotProduct (vec, fa->lmvecs[1]) + fa->lmvecs[1][3] + 0.5;
-	t += fa->light_t;
 	t /= LMBLOCK_HEIGHT;
 
 	out[5] = s;
@@ -2600,6 +2646,71 @@ void GL_BuildModel (qmodel_t *m)
 //	GL_BuildBModelVertexBuffer();
 }
 
+#define LM_EXTRA4_MAX_LUXELS (16u * 1024u * 1024u) // 64 MiB at 4 bytes/texel; larger maps fall back to shader filtering
+
+typedef struct lm_extents_scan_s
+{
+	size_t		total_luxels;
+	size_t		total_luxels2;
+	int			max_surf_w, max_surf_h;
+	int			max_surf_w2, max_surf_h2;
+	int			max_width_limit;
+	int			max_height_limit;
+	qboolean	extra4_fits;
+} lm_extents_scan_t;
+
+static void LM_ScanModelExtents (qmodel_t *const *models, qboolean stop_on_null, lm_extents_scan_t *scan)
+{
+	int j, k;
+
+	for (j = 1; j < MAX_MODELS; j++)
+	{
+		const qmodel_t *m = models[j];
+		if (!m)
+		{
+			if (stop_on_null)
+				break;
+			continue;
+		}
+		if (m->type != mod_brush || m->needload || m->name[0] == '*')
+			continue;
+		for (k = 0; k < m->numsurfaces; k++)
+		{
+			const msurface_t *surf = &m->surfaces[k];
+			int sw, sh;
+			if (surf->flags & SURF_DRAWTILED)
+				continue;
+			sw = surf->extents[0] + 1;
+			sh = surf->extents[1] + 1;
+			if (sw > scan->max_surf_w)
+				scan->max_surf_w = sw;
+			if (sh > scan->max_surf_h)
+				scan->max_surf_h = sh;
+			scan->total_luxels += (size_t)sw * (size_t)((sh + 3) & ~3);
+			if (scan->extra4_fits)
+			{
+				if (surf->extents[0] > (scan->max_width_limit - 1) / 2 ||
+					surf->extents[1] > (scan->max_height_limit - 1) / 2)
+					scan->extra4_fits = false;
+				else
+				{
+					int sw2 = 2 * surf->extents[0] + 1;
+					int sh2 = 2 * surf->extents[1] + 1;
+					size_t area2 = (size_t)sw2 * (size_t)((sh2 + 3) & ~3);
+					if (sw2 > scan->max_surf_w2)
+						scan->max_surf_w2 = sw2;
+					if (sh2 > scan->max_surf_h2)
+						scan->max_surf_h2 = sh2;
+					if (area2 > (size_t)LM_EXTRA4_MAX_LUXELS - scan->total_luxels2)
+						scan->extra4_fits = false;
+					else
+						scan->total_luxels2 += area2;
+				}
+			}
+		}
+	}
+}
+
 /*
 ==================
 GL_BuildLightmaps -- called at level load time
@@ -2706,56 +2817,37 @@ void GL_BuildLightmaps (void)
 	// Size lightmap atlas dimensions to fit large maps in fewer atlases without
 	// allocating oversized 16384px-tall backing buffers, while keeping small maps
 	// at 512px wide and guaranteeing every surface fits.
+	lm_extra4_baked_requested = R_LightmapExtra4Desired ();
+	lm_extra4_baked = false;
 	if (gl_hardware_maxsize > 0)
 	{
-		size_t total_luxels = 0;
 		const int default_width = q_min(gl_hardware_maxsize, LMBLOCK_DEFAULT_WIDTH);
 		const int max_width = q_min(gl_hardware_maxsize, LMBLOCK_MAX_WIDTH);
 		const int max_height = q_min(gl_hardware_maxsize, LMBLOCK_DEFAULT_HEIGHT);
-		int max_surf_w = 0, max_surf_h = 0;
-		int k;
+		lm_extents_scan_t scan;
+		size_t total_luxels;
+		int max_surf_w, max_surf_h;
 
-		for (j = 1; j < MAX_MODELS; j++)
+		memset (&scan, 0, sizeof(scan));
+		scan.max_width_limit = gl_hardware_maxsize;
+		scan.max_height_limit = max_height;
+		scan.extra4_fits = lm_extra4_baked_requested;
+
+		LM_ScanModelExtents (cl.model_precache, false, &scan);
+		LM_ScanModelExtents (cl.model_precache_csqc, true, &scan);
+
+		if (scan.extra4_fits)
 		{
-			m = cl.model_precache[j];
-			if (!m || m->type != mod_brush || m->needload || m->name[0] == '*')
-				continue;
-			for (k = 0; k < m->numsurfaces; k++)
-			{
-				const msurface_t *surf = &m->surfaces[k];
-				int sw, sh;
-				if (surf->flags & SURF_DRAWTILED)
-					continue;
-				sw = surf->extents[0] + 1;
-				sh = surf->extents[1] + 1;
-				if (sw > max_surf_w)
-					max_surf_w = sw;
-				if (sh > max_surf_h)
-					max_surf_h = sh;
-				total_luxels += (size_t)sw * (size_t)((sh + 3) & ~3);
-			}
+			lm_extra4_baked = true;
+			max_surf_w = scan.max_surf_w2;
+			max_surf_h = scan.max_surf_h2;
+			total_luxels = scan.total_luxels2;
 		}
-		for (j = 1; j < MAX_MODELS; j++)
+		else
 		{
-			m = cl.model_precache_csqc[j];
-			if (!m)
-				break;
-			if (m->type != mod_brush || m->needload || m->name[0] == '*')
-				continue;
-			for (k = 0; k < m->numsurfaces; k++)
-			{
-				const msurface_t *surf = &m->surfaces[k];
-				int sw, sh;
-				if (surf->flags & SURF_DRAWTILED)
-					continue;
-				sw = surf->extents[0] + 1;
-				sh = surf->extents[1] + 1;
-				if (sw > max_surf_w)
-					max_surf_w = sw;
-				if (sh > max_surf_h)
-					max_surf_h = sh;
-				total_luxels += (size_t)sw * (size_t)((sh + 3) & ~3);
-			}
+			max_surf_w = scan.max_surf_w;
+			max_surf_h = scan.max_surf_h;
+			total_luxels = scan.total_luxels;
 		}
 
 		LMBLOCK_WIDTH = default_width;
@@ -2995,9 +3087,10 @@ void GL_BuildBModelVertexBuffer (void)
 	int		i, j;
 	qmodel_t	*m;
 	float		*varray;
-	unsigned short	*lmbounds;
+	unsigned short	*lmbounds = NULL;
 	double		t_start;
 	qboolean	profile;
+	const qboolean	need_lmbounds = lm_extra4_baked_requested && !lm_extra4_baked;
 
 	if (!(gl_vbo_able && gl_mtexable && gl_max_texture_units >= 3))
 		return;
@@ -3013,9 +3106,14 @@ void GL_BuildBModelVertexBuffer (void)
 	GL_BrushShadowCache_Clear ();
 
 	GL_DeleteBuffersFunc (1, &gl_bmodel_vbo);
-	GL_DeleteBuffersFunc (1, &gl_bmodel_lmbounds_vbo);
+	if (gl_bmodel_lmbounds_vbo)
+	{
+		GL_DeleteBuffersFunc (1, &gl_bmodel_lmbounds_vbo);
+		gl_bmodel_lmbounds_vbo = 0;
+	}
 	gl_bmodel_vbo = GL_GenBufferName ();
-	gl_bmodel_lmbounds_vbo = GL_GenBufferName ();
+	if (need_lmbounds)
+		gl_bmodel_lmbounds_vbo = GL_GenBufferName ();
 
 // count all verts in all models
 	numverts = 0;
@@ -3051,16 +3149,20 @@ void GL_BuildBModelVertexBuffer (void)
 // build vertex array
 	if (numverts > SIZE_MAX / (VERTEXSIZE * sizeof(float)))
 		Sys_Error ("GL_BuildBModelVertexBuffer: vertex buffer too large");
-	if (numverts > SIZE_MAX / (4 * sizeof(unsigned short)))
-		Sys_Error ("GL_BuildBModelVertexBuffer: lightmap bounds buffer too large");
 	varray_bytes = VERTEXSIZE * sizeof(float) * numverts;
-	lmbounds_bytes = 4 * sizeof(unsigned short) * numverts;
 	varray = (float *) malloc (varray_bytes);
 	if (!varray && varray_bytes)
 		Sys_Error ("GL_BuildBModelVertexBuffer: out of memory (%" SDL_PRIu64 " bytes)", (uint64_t)varray_bytes);
-	lmbounds = (unsigned short *) malloc (lmbounds_bytes);
-	if (!lmbounds && lmbounds_bytes)
-		Sys_Error ("GL_BuildBModelVertexBuffer: out of memory (%" SDL_PRIu64 " bytes)", (uint64_t)lmbounds_bytes);
+	lmbounds_bytes = 0;
+	if (need_lmbounds)
+	{
+		if (numverts > SIZE_MAX / (4 * sizeof(unsigned short)))
+			Sys_Error ("GL_BuildBModelVertexBuffer: lightmap bounds buffer too large");
+		lmbounds_bytes = 4 * sizeof(unsigned short) * numverts;
+		lmbounds = (unsigned short *) malloc (lmbounds_bytes);
+		if (!lmbounds && lmbounds_bytes)
+			Sys_Error ("GL_BuildBModelVertexBuffer: out of memory (%" SDL_PRIu64 " bytes)", (uint64_t)lmbounds_bytes);
+	}
 	varray_index = 0;
 
 	for (j=1 ; j<MAX_MODELS ; j++)
@@ -3073,17 +3175,20 @@ void GL_BuildBModelVertexBuffer (void)
 		{
 			msurface_t *s = &m->surfaces[i];
 			size_t nv = (size_t)R_SurfaceVertCount (s);	// woods #collinear -- poly may hold fewer verts than numedges
-			size_t k;
-			const unsigned short bounds[4] = {
-				(unsigned short)(s->lightmaptexturenum >= 0 ? s->light_s : 0),
-				(unsigned short)(s->lightmaptexturenum >= 0 ? s->light_t : 0),
-				(unsigned short)(s->lightmaptexturenum >= 0 ? s->light_s + s->extents[0] : 0),
-				(unsigned short)(s->lightmaptexturenum >= 0 ? s->light_t + s->extents[1] : 0)
-			};
 			s->vbo_firstvert = (int)varray_index;
 			memcpy (&varray[VERTEXSIZE * varray_index], s->polys->verts, VERTEXSIZE * sizeof(float) * nv);
-			for (k = 0; k < nv; k++)
-				memcpy (&lmbounds[4 * (varray_index + k)], bounds, sizeof(bounds));
+			if (lmbounds)
+			{
+				size_t k;
+				const unsigned short bounds[4] = {
+					(unsigned short)(s->lightmaptexturenum >= 0 ? s->light_s : 0),
+					(unsigned short)(s->lightmaptexturenum >= 0 ? s->light_t : 0),
+					(unsigned short)(s->lightmaptexturenum >= 0 ? s->light_s + s->extents[0] : 0),
+					(unsigned short)(s->lightmaptexturenum >= 0 ? s->light_t + s->extents[1] : 0)
+				};
+				for (k = 0; k < nv; k++)
+					memcpy (&lmbounds[4 * (varray_index + k)], bounds, sizeof(bounds));
+			}
 			varray_index += nv;
 		}
 	}
@@ -3097,17 +3202,20 @@ void GL_BuildBModelVertexBuffer (void)
 		{
 			msurface_t *s = &m->surfaces[i];
 			size_t nv = (size_t)R_SurfaceVertCount (s);	// woods #collinear -- poly may hold fewer verts than numedges
-			size_t k;
-			const unsigned short bounds[4] = {
-				(unsigned short)(s->lightmaptexturenum >= 0 ? s->light_s : 0),
-				(unsigned short)(s->lightmaptexturenum >= 0 ? s->light_t : 0),
-				(unsigned short)(s->lightmaptexturenum >= 0 ? s->light_s + s->extents[0] : 0),
-				(unsigned short)(s->lightmaptexturenum >= 0 ? s->light_t + s->extents[1] : 0)
-			};
 			s->vbo_firstvert = (int)varray_index;
 			memcpy (&varray[VERTEXSIZE * varray_index], s->polys->verts, VERTEXSIZE * sizeof(float) * nv);
-			for (k = 0; k < nv; k++)
-				memcpy (&lmbounds[4 * (varray_index + k)], bounds, sizeof(bounds));
+			if (lmbounds)
+			{
+				size_t k;
+				const unsigned short bounds[4] = {
+					(unsigned short)(s->lightmaptexturenum >= 0 ? s->light_s : 0),
+					(unsigned short)(s->lightmaptexturenum >= 0 ? s->light_t : 0),
+					(unsigned short)(s->lightmaptexturenum >= 0 ? s->light_s + s->extents[0] : 0),
+					(unsigned short)(s->lightmaptexturenum >= 0 ? s->light_t + s->extents[1] : 0)
+				};
+				for (k = 0; k < nv; k++)
+					memcpy (&lmbounds[4 * (varray_index + k)], bounds, sizeof(bounds));
+			}
 			varray_index += nv;
 		}
 	}
@@ -3115,8 +3223,11 @@ void GL_BuildBModelVertexBuffer (void)
 // upload to GPU
 	GL_BindBufferFunc (GL_ARRAY_BUFFER, gl_bmodel_vbo);
 	GL_BufferDataFunc (GL_ARRAY_BUFFER, (GLsizeiptr)varray_bytes, varray, GL_STATIC_DRAW);
-	GL_BindBufferFunc (GL_ARRAY_BUFFER, gl_bmodel_lmbounds_vbo);
-	GL_BufferDataFunc (GL_ARRAY_BUFFER, (GLsizeiptr)lmbounds_bytes, lmbounds, GL_STATIC_DRAW);
+	if (need_lmbounds)
+	{
+		GL_BindBufferFunc (GL_ARRAY_BUFFER, gl_bmodel_lmbounds_vbo);
+		GL_BufferDataFunc (GL_ARRAY_BUFFER, (GLsizeiptr)lmbounds_bytes, lmbounds, GL_STATIC_DRAW);
+	}
 	free (varray);
 	free (lmbounds);
 
@@ -3409,29 +3520,316 @@ void R_LightmapBuildState_Snapshot (r_lightmap_buildstate_t *state)
 	state->format = gl_lightmap_format;
 	state->overbright = !!gl_overbright.value;
 	state->dynamic = r_dynamic.value != 0;
+	state->extra4_baked = lm_extra4_baked;
 	state->ambient_light = 0;
 	if (!(cl.gametype == GAME_DEATHMATCH && cls.state == ca_connected && !cls.demoplayback))
 		state->ambient_light = ((unsigned)CLAMP(0.0f, r_ambient.value, 255.0f)) << 8;
 	memcpy(state->lightstyles, d_lightstylevalue, sizeof(state->lightstyles));
 }
 
+static qboolean R_PackLightmapRow (const unsigned *bl, int count, byte *dest, int format, int overbright)
+{
+	int j;
+	unsigned r, g, b;
+
+	switch (format)
+	{
+	case GL_RGB9_E5:
+		{
+			// 2^(24 - be) / identity, where be = e + 15 in [0..30]
+			static const float pow2_24_minus_be[31] = {
+				(float)(1u<<24), (float)(1u<<23), (float)(1u<<22), (float)(1u<<21),
+				(float)(1u<<20), (float)(1u<<19), (float)(1u<<18), (float)(1u<<17),
+				(float)(1u<<16), (float)(1u<<15), (float)(1u<<14), (float)(1u<<13),
+				(float)(1u<<12), (float)(1u<<11), (float)(1u<<10), (float)(1u<<9),
+				(float)(1u<<8),  (float)(1u<<7),  (float)(1u<<6),  (float)(1u<<5),
+				(float)(1u<<4),  (float)(1u<<3),  (float)(1u<<2),  (float)(1u<<1),
+				1.0f,            1.0f/2.0f,       1.0f/4.0f,       1.0f/8.0f,
+				1.0f/16.0f,      1.0f/32.0f,      1.0f/64.0f
+			};
+			const float inv_identity = 1.0f / (float)(1u << ((overbright ? 8 : 7) + 8));
+			for (j = 0; j < count; j++)
+			{
+				unsigned int maxbl = q_max(q_max(bl[0], bl[1]), bl[2]);
+				if (!maxbl)
+				{
+					*(unsigned int *)dest = 0;
+				}
+				else
+				{
+					union { float f; uint32_t u; } conv;
+					int be;
+					float inv_scale;
+					unsigned int mr, mg, mb;
+
+					conv.f = (float)maxbl * inv_identity;
+					if (!overbright && conv.f > 1.0f)
+						conv.f = 1.0f;
+					be = ((int)(((conv.u - 1u) >> 23) & 0xff) - 127) + 16;
+					if (be < 0) be = 0;
+					else if (be > 30) be = 30;
+
+					inv_scale = pow2_24_minus_be[be] * inv_identity;
+					mr = (unsigned int)(bl[0] * inv_scale + 0.5f);
+					mg = (unsigned int)(bl[1] * inv_scale + 0.5f);
+					mb = (unsigned int)(bl[2] * inv_scale + 0.5f);
+					if (mr > 0x1ffu) mr = 0x1ffu;
+					if (mg > 0x1ffu) mg = 0x1ffu;
+					if (mb > 0x1ffu) mb = 0x1ffu;
+					*(unsigned int *)dest = ((unsigned int)be << 27) | mr | (mg << 9) | (mb << 18);
+				}
+				bl += 3;
+				dest += 4;
+			}
+		}
+		return true;
+	case GL_RGB10_A2:
+		for (j = 0; j < count; j++)
+		{
+			if (overbright)
+			{
+				r = *bl++ >> 8;
+				g = *bl++ >> 8;
+				b = *bl++ >> 8;
+
+				r = (r > 1023)? 1023 : r;
+				g = (g > 1023)? 1023 : g;
+				b = (b > 1023)? 1023 : b;
+			}
+			else
+			{
+				r = *bl++ >> 7;
+				g = *bl++ >> 7;
+				b = *bl++ >> 7;
+
+				// artifically clamp to 255 so gl_overbright 0 renders as expected in the wide10bits case
+				r = (r > 255) ? 255 : r;
+				g = (g > 255) ? 255 : g;
+				b = (b > 255) ? 255 : b;
+			}
+
+			*(unsigned int*)dest = (3u<<30) | (b<<20) | (g<<10) | r;
+			dest += 4;
+		}
+		return true;
+	case GL_RGBA:
+		for (j = 0; j < count; j++)
+		{
+			if (overbright)
+			{
+				r = *bl++ >> 8;
+				g = *bl++ >> 8;
+				b = *bl++ >> 8;
+			}
+			else
+			{
+				r = *bl++ >> 7;
+				g = *bl++ >> 7;
+				b = *bl++ >> 7;
+			}
+			*dest++ = (r > 255)? 255 : r;
+			*dest++ = (g > 255)? 255 : g;
+			*dest++ = (b > 255)? 255 : b;
+			*dest++ = 255;
+		}
+		return true;
+	case GL_BGRA:
+		for (j = 0; j < count; j++)
+		{
+			if (overbright)
+			{
+				r = *bl++ >> 8;
+				g = *bl++ >> 8;
+				b = *bl++ >> 8;
+			}
+			else
+			{
+				r = *bl++ >> 7;
+				g = *bl++ >> 7;
+				b = *bl++ >> 7;
+			}
+			*dest++ = (b > 255)? 255 : b;
+			*dest++ = (g > 255)? 255 : g;
+			*dest++ = (r > 255)? 255 : r;
+			*dest++ = 255;
+		}
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* Prefilter one luxel row onto a 2x-1 sub-luxel grid (centres at 0, 0.5, 1, ...).
+ * Odd samples hold the exact linear midpoint between adjacent luxels; interior
+ * even samples apply a [3, 26, 3] / 32 kernel to round luxel-centre ridges while
+ * preserving the outer surface border verbatim so adjacent BSP splits stay seamless. */
+static void LM_Extra4FilterHoriz (const unsigned *src, unsigned *dst, int smax, qboolean is_border_row)
+{
+	int s, c;
+
+	dst[0] = src[0];
+	dst[1] = src[1];
+	dst[2] = src[2];
+	if (smax <= 1)
+		return;
+
+	for (s = 0; s < smax - 1; s++)
+	{
+		const unsigned *a = src + (size_t)s * 3;
+		const unsigned *b = a + 3;
+		unsigned *mid = dst + (size_t)(2 * s + 1) * 3;
+		for (c = 0; c < 3; c++)
+			mid[c] = (unsigned)(((uint64_t)a[c] + (uint64_t)b[c] + 1ULL) >> 1);
+	}
+
+	if (is_border_row)
+	{
+		for (s = 1; s < smax - 1; s++)
+		{
+			const unsigned *cur = src + (size_t)s * 3;
+			unsigned *out = dst + (size_t)(2 * s) * 3;
+			out[0] = cur[0];
+			out[1] = cur[1];
+			out[2] = cur[2];
+		}
+	}
+	else
+	{
+		for (s = 1; s < smax - 1; s++)
+		{
+			const unsigned *prev = src + (size_t)(s - 1) * 3;
+			const unsigned *cur = prev + 3;
+			const unsigned *next = cur + 3;
+			unsigned *out = dst + (size_t)(2 * s) * 3;
+			for (c = 0; c < 3; c++)
+				out[c] = (unsigned)((3ULL * ((uint64_t)prev[c] + (uint64_t)next[c]) + 26ULL * (uint64_t)cur[c] + 16ULL) >> 5);
+		}
+	}
+
+	{
+		const unsigned *last = src + (size_t)(smax - 1) * 3;
+		unsigned *out = dst + (size_t)(2 * (smax - 1)) * 3;
+		out[0] = last[0];
+		out[1] = last[1];
+		out[2] = last[2];
+	}
+}
+
+static qboolean R_WriteLightmapExtra4 (const unsigned *blocklights, int smax, int tmax, byte *dest, int stride, int format, int overbright)
+{
+	const int out_w = 2 * smax - 1;
+	const size_t row_elems = (size_t)out_w * 3;
+	unsigned stack_rows[4 * 67 * 3];
+	unsigned *heap_rows = NULL;
+	unsigned *hrow[3];
+	unsigned *vrow;
+	int t, x, c;
+	qboolean ok = true;
+
+	if (out_w <= 67)
+	{
+		hrow[0] = stack_rows;
+	}
+	else
+	{
+		if (row_elems > SIZE_MAX / (4 * sizeof(unsigned)))
+			Sys_Error ("R_BuildLightMap: extra4 row too large (%i*%i)", smax, tmax);
+		heap_rows = (unsigned *) malloc (4 * row_elems * sizeof(unsigned));
+		if (!heap_rows)
+			Sys_Error ("R_BuildLightMap: out of memory (%i*%i)", smax, tmax);
+		hrow[0] = heap_rows;
+	}
+	hrow[1] = hrow[0] + row_elems;
+	hrow[2] = hrow[1] + row_elems;
+	vrow = hrow[2] + row_elems;
+
+	LM_Extra4FilterHoriz (blocklights, hrow[0], smax, true);
+	ok = R_PackLightmapRow (hrow[0], out_w, dest, format, overbright);
+	if (!ok || tmax <= 1)
+	{
+		free (heap_rows);
+		return ok;
+	}
+
+	LM_Extra4FilterHoriz (blocklights + (size_t)smax * 3, hrow[1], smax, tmax == 2);
+
+	for (t = 1; t < tmax - 1; t++)
+	{
+		const unsigned *prev = hrow[(t - 1) % 3];
+		const unsigned *curr = hrow[t % 3];
+		unsigned *next = hrow[(t + 1) % 3];
+
+		LM_Extra4FilterHoriz (blocklights + (size_t)(t + 1) * (size_t)smax * 3, next, smax, t + 1 == tmax - 1);
+
+		for (x = 0; x < out_w; x++)
+		{
+			const size_t idx = (size_t)x * 3;
+			for (c = 0; c < 3; c++)
+				vrow[idx + c] = (unsigned)(((uint64_t)prev[idx + c] + (uint64_t)curr[idx + c] + 1ULL) >> 1);
+		}
+		if (!R_PackLightmapRow (vrow, out_w, dest + (size_t)(2 * t - 1) * (size_t)stride, format, overbright))
+		{
+			free (heap_rows);
+			return false;
+		}
+
+		vrow[0] = curr[0];
+		vrow[1] = curr[1];
+		vrow[2] = curr[2];
+		for (x = 1; x < out_w - 1; x++)
+		{
+			const size_t idx = (size_t)x * 3;
+			for (c = 0; c < 3; c++)
+				vrow[idx + c] = (unsigned)((3ULL * ((uint64_t)prev[idx + c] + (uint64_t)next[idx + c]) + 26ULL * (uint64_t)curr[idx + c] + 16ULL) >> 5);
+		}
+		if (out_w > 1)
+		{
+			const size_t idx = (size_t)(out_w - 1) * 3;
+			vrow[idx + 0] = curr[idx + 0];
+			vrow[idx + 1] = curr[idx + 1];
+			vrow[idx + 2] = curr[idx + 2];
+		}
+		if (!R_PackLightmapRow (vrow, out_w, dest + (size_t)(2 * t) * (size_t)stride, format, overbright))
+		{
+			free (heap_rows);
+			return false;
+		}
+	}
+
+	{
+		const unsigned *prev = hrow[(tmax - 2) % 3];
+		const unsigned *curr = hrow[(tmax - 1) % 3];
+		for (x = 0; x < out_w; x++)
+		{
+			const size_t idx = (size_t)x * 3;
+			for (c = 0; c < 3; c++)
+				vrow[idx + c] = (unsigned)(((uint64_t)prev[idx + c] + (uint64_t)curr[idx + c] + 1ULL) >> 1);
+		}
+		ok = R_PackLightmapRow (vrow, out_w, dest + (size_t)(2 * (tmax - 1) - 1) * (size_t)stride, format, overbright);
+		if (ok)
+			ok = R_PackLightmapRow (curr, out_w, dest + (size_t)(2 * (tmax - 1)) * (size_t)stride, format, overbright);
+	}
+
+	free (heap_rows);
+	return ok;
+}
+
 static void R_BuildLightMapImpl (qmodel_t *model, msurface_t *surf, byte *dest, int stride, entity_t *currentent, int framecount, dlight_t *lights,
-	int format, int overbright, qboolean dynamic, unsigned ambient_light, const int *lightstyles);
+	int format, int overbright, qboolean dynamic, qboolean extra4_baked, unsigned ambient_light, const int *lightstyles);
 
 void R_BuildLightMapForState (qmodel_t *model, msurface_t *surf, byte *dest, int stride, entity_t *currentent, int framecount, dlight_t *lights, const r_lightmap_buildstate_t *state)
 {
 	R_BuildLightMapImpl(model, surf, dest, stride, currentent, framecount, lights,
-		state->format, state->overbright, state->dynamic, state->ambient_light, state->lightstyles);
+		state->format, state->overbright, state->dynamic, state->extra4_baked, state->ambient_light, state->lightstyles);
 }
 
 static void R_BuildLightMapImpl (qmodel_t *model, msurface_t *surf, byte *dest, int stride, entity_t *currentent, int framecount, dlight_t *lights,
-	int format, int overbright, qboolean dynamic, unsigned ambient_light, const int *lightstyles)
+	int format, int overbright, qboolean dynamic, qboolean extra4_baked, unsigned ambient_light, const int *lightstyles)
 {
 	const qboolean add_dlights = dynamic && surf->dlightframe == framecount;
 
 	int			smax, tmax;
-	unsigned		r, g, b;
-	int			i, j;
+	int			i;
 	size_t		k, size;
 	unsigned	scale;
 	int			maps;
@@ -3559,151 +3957,25 @@ static void R_BuildLightMapImpl (qmodel_t *model, msurface_t *surf, byte *dest, 
 
 // bound, invert, and shift
 // store:
-	switch (format)
+	if (extra4_baked)
 	{
-	case GL_RGB9_E5:
+		if (!R_WriteLightmapExtra4 (blocklights, smax, tmax, dest, stride, format, overbright))
 		{
-			// 2^(24 - be) / identity, where be = e + 15 in [0..30]
-			static const float pow2_24_minus_be[31] = {
-				(float)(1u<<24), (float)(1u<<23), (float)(1u<<22), (float)(1u<<21),
-				(float)(1u<<20), (float)(1u<<19), (float)(1u<<18), (float)(1u<<17),
-				(float)(1u<<16), (float)(1u<<15), (float)(1u<<14), (float)(1u<<13),
-				(float)(1u<<12), (float)(1u<<11), (float)(1u<<10), (float)(1u<<9),
-				(float)(1u<<8),  (float)(1u<<7),  (float)(1u<<6),  (float)(1u<<5),
-				(float)(1u<<4),  (float)(1u<<3),  (float)(1u<<2),  (float)(1u<<1),
-				1.0f,            1.0f/2.0f,       1.0f/4.0f,       1.0f/8.0f,
-				1.0f/16.0f,      1.0f/32.0f,      1.0f/64.0f
-			};
-			const float inv_identity = 1.0f / (float)(1u << ((overbright ? 8 : 7) + 8));
-			stride -= smax * 4;
-			bl = blocklights;
-			for (i=0 ; i<tmax ; i++, dest += stride)
-			{
-				for (j=0 ; j<smax ; j++)
-				{
-					unsigned int maxbl = q_max(q_max(bl[0], bl[1]), bl[2]);
-					if (!maxbl)
-					{
-						*(unsigned int *)dest = 0;
-					}
-					else
-					{
-						union { float f; uint32_t u; } conv;
-						int be;
-						float inv_scale;
-						unsigned int mr, mg, mb;
-
-						conv.f = (float)maxbl * inv_identity;
-						if (!overbright && conv.f > 1.0f)
-							conv.f = 1.0f;
-						be = ((int)(((conv.u - 1u) >> 23) & 0xff) - 127) + 16;
-						if (be < 0) be = 0;
-						else if (be > 30) be = 30;
-
-						inv_scale = pow2_24_minus_be[be] * inv_identity;
-						mr = (unsigned int)(bl[0] * inv_scale + 0.5f);
-						mg = (unsigned int)(bl[1] * inv_scale + 0.5f);
-						mb = (unsigned int)(bl[2] * inv_scale + 0.5f);
-						if (mr > 0x1ffu) mr = 0x1ffu;
-						if (mg > 0x1ffu) mg = 0x1ffu;
-						if (mb > 0x1ffu) mb = 0x1ffu;
-						*(unsigned int *)dest = ((unsigned int)be << 27) | mr | (mg << 9) | (mb << 18);
-					}
-					bl += 3;
-					dest += 4;
-				}
-			}
+			free (heap_blocklights);
+			Sys_Error ("R_BuildLightMap: bad lightmap format");
 		}
-		break;
-	case GL_RGB10_A2:
-		stride -= smax * 4;
+	}
+	else
+	{
 		bl = blocklights;
-		for (i=0 ; i<tmax ; i++, dest += stride)
+		for (i = 0; i < tmax; i++, bl += (size_t)smax * 3, dest += stride)
 		{
-			for (j=0 ; j<smax ; j++)
+			if (!R_PackLightmapRow (bl, smax, dest, format, overbright))
 			{
-				if (overbright)
-				{
-					r = *bl++ >> 8;
-					g = *bl++ >> 8;
-					b = *bl++ >> 8;
-
-					r = (r > 1023)? 1023 : r;
-					g = (g > 1023)? 1023 : g;
-					b = (b > 1023)? 1023 : b;
-				}
-				else
-				{
-					r = *bl++ >> 7;
-					g = *bl++ >> 7;
-					b = *bl++ >> 7;
-
-					// artifically clamp to 255 so gl_overbright 0 renders as expected in the wide10bits case
-					r = (r > 255) ? 255 : r;
-					g = (g > 255) ? 255 : g;
-					b = (b > 255) ? 255 : b;
-				}
-
-				*(unsigned int*)dest = (3u<<30) | (b<<20) | (g<<10) | r;
-				dest += 4;
+				free (heap_blocklights);
+				Sys_Error ("R_BuildLightMap: bad lightmap format");
 			}
 		}
-		break;
-	case GL_RGBA:
-		stride -= smax * 4;
-		bl = blocklights;
-		for (i=0 ; i<tmax ; i++, dest += stride)
-		{
-			for (j=0 ; j<smax ; j++)
-			{
-				if (overbright)
-				{
-					r = *bl++ >> 8;
-					g = *bl++ >> 8;
-					b = *bl++ >> 8;
-				}
-				else
-				{
-					r = *bl++ >> 7;
-					g = *bl++ >> 7;
-					b = *bl++ >> 7;
-				}
-				*dest++ = (r > 255)? 255 : r;
-				*dest++ = (g > 255)? 255 : g;
-				*dest++ = (b > 255)? 255 : b;
-				*dest++ = 255;
-			}
-		}
-		break;
-	case GL_BGRA:
-		stride -= smax * 4;
-		bl = blocklights;
-		for (i=0 ; i<tmax ; i++, dest += stride)
-		{
-			for (j=0 ; j<smax ; j++)
-			{
-				if (overbright)
-				{
-					r = *bl++ >> 8;
-					g = *bl++ >> 8;
-					b = *bl++ >> 8;
-				}
-				else
-				{
-					r = *bl++ >> 7;
-					g = *bl++ >> 7;
-					b = *bl++ >> 7;
-				}
-				*dest++ = (b > 255)? 255 : b;
-				*dest++ = (g > 255)? 255 : g;
-				*dest++ = (r > 255)? 255 : r;
-				*dest++ = 255;
-			}
-		}
-		break;
-	default:
-		free (heap_blocklights);
-		Sys_Error ("R_BuildLightMap: bad lightmap format");
 	}
 	free (heap_blocklights);
 }
@@ -3715,7 +3987,7 @@ void R_BuildLightMap (qmodel_t *model, msurface_t *surf, byte *dest, int stride,
 		ambient_light = ((unsigned)CLAMP(0.0f, r_ambient.value, 255.0f)) << 8;
 
 	R_BuildLightMapImpl(model, surf, dest, stride, currentent, framecount, lights,
-		gl_lightmap_format, !!gl_overbright.value, r_dynamic.value != 0, ambient_light, d_lightstylevalue);
+		gl_lightmap_format, !!gl_overbright.value, r_dynamic.value != 0, lm_extra4_baked, ambient_light, d_lightstylevalue);
 }
 
 /*
@@ -4049,6 +4321,7 @@ void R_ClearCachedDynamicLights (void)
 			struct lightmap_s *lm;
 			byte *base;
 
+			int smax, tmax;
 			if (!surf->cached_dlight || (surf->flags & SURF_DRAWTILED) ||
 				(unsigned int)surf->lightmaptexturenum >= (unsigned int)lightmap_count)
 				continue;
@@ -4056,7 +4329,8 @@ void R_ClearCachedDynamicLights (void)
 			base = lm->pbodata + (surf->light_t * LMBLOCK_WIDTH + surf->light_s) * lightmap_bytes;
 			R_BuildLightMapForState (model, surf, base, LMBLOCK_WIDTH * lightmap_bytes,
 				NULL, r_framecount, cl_dlights, &state);
-			R_LightmapMarkDirtyRect (lm, surf->light_s, surf->light_t, surf->extents[0] + 1, surf->extents[1] + 1);
+			R_SurfaceLightmapDims (surf, &smax, &tmax);
+			R_LightmapMarkDirtyRect (lm, surf->light_s, surf->light_t, smax, tmax);
 		}
 	}
 

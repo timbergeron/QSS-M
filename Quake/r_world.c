@@ -1026,6 +1026,10 @@ static qboolean GLWater_EnsureShader (int mode);
 
 static qboolean R_LightmapExtra4BoundsEnabled (void)
 {
+	// When the 2x prefiltered atlas is active, extra4 smoothing is already baked
+	// into the lightmap texture and sampled with the regular single-tap shader path.
+	if (R_LightmapExtra4Baked ())
+		return false;
 	// 1 = auto: skip maps whose lightmaps are already decoupled or finer than 16 texels per luxel; 2 = always
 	if (r_teleport_view && r_telestyle_detail.value < 2)
 		return false;
@@ -1521,8 +1525,7 @@ dynamic:
 		if (r_dynamic.value)
 		{
 			struct lightmap_s *lm = &lightmaps[fa->lightmaptexturenum];
-			smax = fa->extents[0]+1;
-			tmax = fa->extents[1]+1;
+			R_SurfaceLightmapDims (fa, &smax, &tmax);
 			base = lm->pbodata;
 			base += fa->light_t * LMBLOCK_WIDTH * lightmap_bytes + fa->light_s * lightmap_bytes;
 			R_BuildLightMap (model, fa, base, LMBLOCK_WIDTH*lightmap_bytes, currententity, r_framecount, cl_dlights);
@@ -8705,8 +8708,8 @@ dynamic:
 		if (cache->dynamic)
 		{
 			struct lightmap_s *lm = &lightmaps[fa->lightmaptexturenum];
-			smax = fa->extents[0]+1;
-			tmax = fa->extents[1]+1;
+			smax = cache->lightmapstate.extra4_baked ? (2 * fa->extents[0] + 1) : (fa->extents[0] + 1);
+			tmax = cache->lightmapstate.extra4_baked ? (2 * fa->extents[1] + 1) : (fa->extents[1] + 1);
 			base = lm->pbodata;
 			base += fa->light_t * LMBLOCK_WIDTH * lightmap_bytes + fa->light_s * lightmap_bytes;
 			R_BuildLightMapForState (cache->worldmodel, fa, base, LMBLOCK_WIDTH*lightmap_bytes, &r_worldentity, dlightframecount, cache->dlights, &cache->lightmapstate);
