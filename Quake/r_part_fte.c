@@ -5041,14 +5041,17 @@ static void R_ParticleDesc_Callback(struct cvar_s *var)
 }
 
 /*
-sky emitters only spawn into leafs in the scene pvs, so a room that was out of
-view has no snow/rain in it when it's revealed, and a slow fall takes many
-seconds to fill it. track when each sky leaf was last seen, and when one comes
-back into view replay the emission it missed with pre-aged particles.
+sky emitters only spawn when their sky leaf (or the fallout space beneath a
+falling emitter) is in the scene pvs, so a room that was out of view has no
+snow/rain in it when it's revealed, and a slow fall takes many seconds to fill
+it. track when each sky leaf was last active, and when one comes back into view
+replay the emission it missed with pre-aged particles.
 
-the world's sky tris are clipped through the bsp once, so each leaf knows
-exactly which bits of sky emit into it. a reveal queues one job per leaf for
-the span it missed; jobs are disjoint in time, so nothing is replayed twice.
+the world's sky tris are clipped through the bsp once, skipping solid and sky
+volumes, so each playable sky leaf knows which bits of sky emit into it and
+which lower leafs falling particles reach. a reveal queues one job per sky leaf
+for the span it missed; jobs are disjoint in time, so nothing is replayed twice.
+both prewarming and steady emission share the same per-leaf active flag.
 */
 typedef struct
 {
@@ -5075,13 +5078,20 @@ static struct
 {
 	qmodel_t	*model;
 	int			numleafs;
-	double		*lastseen;	//skytime each leaf was last in scenevis
-	int			*firstfrag;	//per leaf, into frags
+	double		*lastseen;		//skytime each sky leaf was last active
+	byte		*leafactive;	//1 if sky leaf is active this frame (shared by prewarm + steady)
+	int			*firstfrag;		//per leaf, into frags
 	int			*numfrags;
 	rainfrag_t	*frags;
 	int			fragcount, fragmax;
-	int			*skyleafs;	//leafs with any frags
+	int			*skyleafs;		//leafs with any frags
 	int			numskyleafs;
+	vec3_t		*leafcenter;	//per skyleaf bounding sphere for range culling
+	float		*leafradius;
+	int			*firstvisleaf;	//per skyleaf, into visleafs
+	int			*numvisleafs;
+	int			*visleafs;		//leafnums whose pvs visibility activates this skyleaf (includes self)
+	int			visleafcount, visleafmax;
 	rainjob_t	*jobs;
 	int			numjobs, maxjobs;
 } rainvis;
@@ -5089,10 +5099,16 @@ static struct
 static void P_RainVis_Free(void)
 {
 	free(rainvis.lastseen);
+	free(rainvis.leafactive);
 	free(rainvis.firstfrag);
 	free(rainvis.numfrags);
 	free(rainvis.frags);
 	free(rainvis.skyleafs);
+	free(rainvis.leafcenter);
+	free(rainvis.leafradius);
+	free(rainvis.firstvisleaf);
+	free(rainvis.numvisleafs);
+	free(rainvis.visleafs);
 	free(rainvis.jobs);
 	memset(&rainvis, 0, sizeof(rainvis));
 }
@@ -5134,7 +5150,7 @@ static qboolean P_RainTriPoint(skytris_t *st, vec3_t axis[3], vec3_t eorg, vec3_
 
 	VectorMA(worg, 0.5, wnorm, worg);
 
-	return !(CL_PointContentsMask(worg) & FTECONTENTS_SOLID);
+	return !(CL_PointContentsMask(worg) & (FTECONTENTS_SOLID|FTECONTENTS_SKY));
 }
 
 #define RAIN_MAXCLIPVERTS 32
@@ -5225,10 +5241,130 @@ static void P_RainClipPoly(mnode_t *node, vec3_t *verts, int numverts, const vec
 	}
 
 	leaf = (mleaf_t *)node;
-	if (leaf->contents == CONTENTS_SOLID)
+	if (leaf->contents == CONTENTS_SOLID || leaf->contents == CONTENTS_SKY)
 		return;
 	for (i = 2; i < numverts; i++)
 		P_RainAddFrag((int)(leaf - rainvis.model->leafs), verts[0], verts[i-1], verts[i], norm, ptype);
+}
+
+//maximum downward drop distance for an effect (and its assoc chain); 0 for non-falling effects
+static float P_RainMaxDrop(int ptype, const vec3_t norm)
+{
+	float maxdrop = 0;
+	int n;
+
+	for (n = 0; ptype >= 0 && ptype < numparticletypes && n < 16; n++, ptype = part_type[ptype].assoc)
+	{
+		part_type_t *pt = &part_type[ptype];
+		float t, vz0, accel, f, dz;
+
+		if (!pt->loaded || pt->die <= 0 || !(pt->flags & PT_VELOCITY))
+			continue;
+
+		t = pt->die;
+		vz0 = (pt->veladd + 0.5f * pt->randomveladd) * norm[2];
+		if (pt->flags & PT_WORLDSPACERAND)
+			vz0 += pt->velbias[2];
+		accel = -pt->gravity;
+		f = (pt->flags & PT_FRICTION) ? pt->friction[2] : 0;
+
+		if (fabs(f) > 1e-6f)
+		{
+			float vinf = accel / f;
+			dz = vinf * t + (vz0 - vinf) * (1.0f - (float)exp(-f * t)) / f;
+		}
+		else
+			dz = vz0 * t + 0.5f * accel * t * t;
+
+		if (-dz > maxdrop)
+			maxdrop = -dz;
+	}
+
+	if (maxdrop <= 1.0f)
+		return 0;
+	return q_min(maxdrop, 4096.0f);
+}
+
+//walks segment [p1, p2] front-to-back through the bsp, collecting playable leafs until solid or sky is hit
+static qboolean P_RainTraceFallout(mnode_t *node, const vec3_t p1, const vec3_t p2,
+	byte *leafmark, int *outleafs, int *outcount, int maxleafs)
+{
+	mplane_t *plane;
+	float t1, t2, frac;
+	int side;
+	vec3_t mid;
+
+	while (node->contents >= 0)
+	{
+		plane = node->plane;
+		if (plane->type < 3)
+		{
+			t1 = p1[plane->type] - plane->dist;
+			t2 = p2[plane->type] - plane->dist;
+		}
+		else
+		{
+			t1 = DotProduct(plane->normal, p1) - plane->dist;
+			t2 = DotProduct(plane->normal, p2) - plane->dist;
+		}
+
+		if (t1 >= 0 && t2 >= 0)
+		{
+			node = node->children[0];
+			continue;
+		}
+		if (t1 <= 0 && t2 <= 0)
+		{
+			node = node->children[1];
+			continue;
+		}
+
+		side = (t1 < 0) ? 1 : 0;
+		frac = t1 / (t1 - t2);
+		mid[0] = p1[0] + frac * (p2[0] - p1[0]);
+		mid[1] = p1[1] + frac * (p2[1] - p1[1]);
+		mid[2] = p1[2] + frac * (p2[2] - p1[2]);
+
+		if (!P_RainTraceFallout(node->children[side], p1, mid, leafmark, outleafs, outcount, maxleafs))
+			return false;
+		return P_RainTraceFallout(node->children[side ^ 1], mid, p2, leafmark, outleafs, outcount, maxleafs);
+	}
+
+	{
+		mleaf_t *leaf = (mleaf_t *)node;
+		int leafnum;
+
+		if (leaf->contents == CONTENTS_SOLID || leaf->contents == CONTENTS_SKY)
+			return false;
+
+		leafnum = (int)(leaf - rainvis.model->leafs);
+		if (leafnum > 0 && leafnum <= rainvis.numleafs && !leafmark[leafnum])
+		{
+			leafmark[leafnum] = 1;
+			if (*outcount < maxleafs)
+				outleafs[(*outcount)++] = leafnum;
+		}
+		return true;
+	}
+}
+
+static qboolean P_RainAppendVisLeafs(const int *leafs, int count)
+{
+	if (rainvis.visleafcount + count > rainvis.visleafmax)
+	{
+		int max = rainvis.visleafmax ? rainvis.visleafmax : 256;
+		int *n;
+		while (max < rainvis.visleafcount + count)
+			max *= 2;
+		n = (int *)realloc(rainvis.visleafs, sizeof(*n) * max);
+		if (!n)
+			return false;
+		rainvis.visleafs = n;
+		rainvis.visleafmax = max;
+	}
+	memcpy(rainvis.visleafs + rainvis.visleafcount, leafs, sizeof(*leafs) * count);
+	rainvis.visleafcount += count;
+	return true;
 }
 
 static void P_RainVis_Build(qmodel_t *mod)
@@ -5236,7 +5372,9 @@ static void P_RainVis_Build(qmodel_t *mod)
 	skytris_t *st;
 	rainfrag_t *sorted;
 	vec3_t verts[3], norm;
-	int i, leafnum, *fill;
+	int i, s, leafnum, *fill;
+	byte *leafmark = NULL;
+	int *tmpleafs = NULL;
 
 	P_RainVis_Free();
 	rainvis.model = mod;
@@ -5256,12 +5394,13 @@ static void P_RainVis_Build(qmodel_t *mod)
 	}
 
 	rainvis.lastseen = (double *)malloc(sizeof(double) * (mod->numleafs+1));
+	rainvis.leafactive = (byte *)calloc(mod->numleafs+1, sizeof(byte));
 	rainvis.firstfrag = (int *)calloc(mod->numleafs+1, sizeof(int));
 	rainvis.numfrags = (int *)calloc(mod->numleafs+1, sizeof(int));
 	rainvis.skyleafs = (int *)malloc(sizeof(int) * (mod->numleafs+1));
 	sorted = (rainfrag_t *)malloc(sizeof(rainfrag_t) * q_max(rainvis.fragcount, 1));
 	fill = (int *)calloc(mod->numleafs+1, sizeof(int));
-	if (!rainvis.lastseen || !rainvis.firstfrag || !rainvis.numfrags || !rainvis.skyleafs || !sorted || !fill)
+	if (!rainvis.lastseen || !rainvis.leafactive || !rainvis.firstfrag || !rainvis.numfrags || !rainvis.skyleafs || !sorted || !fill)
 	{
 		free(sorted);
 		free(fill);
@@ -5292,7 +5431,8 @@ static void P_RainVis_Build(qmodel_t *mod)
 		rainfrag_t *f = &rainvis.frags[i];
 		vec3_t c;
 		CrossProduct(f->x, f->y, c);
-		f->area = VectorLength(c)*0.5f;
+		//match R_Part_SkyTri's area (|x x y|, i.e. 2x geometric triangle area)
+		f->area = VectorLength(c);
 		VectorAdd(f->x, f->y, c);
 		VectorMA(f->org, 1/3.f, c, f->center);
 		VectorSubtract(f->org, f->center, c);
@@ -5303,6 +5443,132 @@ static void P_RainVis_Build(qmodel_t *mod)
 		VectorAdd(f->org, f->y, c);
 		VectorSubtract(c, f->center, c);
 		f->radius = q_max(f->radius, VectorLength(c));
+	}
+
+	if (rainvis.numskyleafs > 0)
+	{
+		rainvis.leafcenter = (vec3_t *)malloc(sizeof(vec3_t) * rainvis.numskyleafs);
+		rainvis.leafradius = (float *)malloc(sizeof(float) * rainvis.numskyleafs);
+		rainvis.firstvisleaf = (int *)malloc(sizeof(int) * rainvis.numskyleafs);
+		rainvis.numvisleafs = (int *)malloc(sizeof(int) * rainvis.numskyleafs);
+		leafmark = (byte *)calloc(mod->numleafs+1, sizeof(byte));
+		tmpleafs = (int *)malloc(sizeof(int) * (mod->numleafs+1));
+		if (!rainvis.leafcenter || !rainvis.leafradius || !rainvis.firstvisleaf || !rainvis.numvisleafs || !leafmark || !tmpleafs)
+		{
+			free(leafmark);
+			free(tmpleafs);
+			P_RainVis_Free();
+			rainvis.model = mod;	//don't retry every frame
+			return;
+		}
+
+		for (s = 0; s < rainvis.numskyleafs; s++)
+		{
+			int first, end, count = 0, k;
+			vec3_t bmin, bmax, center, v, diff;
+			float maxr2 = 0;
+
+			leafnum = rainvis.skyleafs[s];
+			first = rainvis.firstfrag[leafnum];
+			end = first + rainvis.numfrags[leafnum];
+
+			VectorCopy(rainvis.frags[first].org, bmin);
+			VectorCopy(rainvis.frags[first].org, bmax);
+
+			leafmark[leafnum] = 1;
+			tmpleafs[count++] = leafnum;
+
+			for (i = first; i < end; i++)
+			{
+				rainfrag_t *f = &rainvis.frags[i];
+				vec3_t v1, v2;
+				float maxdrop;
+
+				VectorAdd(f->org, f->x, v1);
+				VectorAdd(f->org, f->y, v2);
+				for (k = 0; k < 3; k++)
+				{
+					bmin[k] = q_min(bmin[k], q_min(f->org[k], q_min(v1[k], v2[k])));
+					bmax[k] = q_max(bmax[k], q_max(f->org[k], q_max(v1[k], v2[k])));
+				}
+
+				maxdrop = P_RainMaxDrop(f->ptype, f->norm);
+				if (maxdrop > 0)
+				{
+					float lenx = VectorLength(f->x), leny = VectorLength(f->y);
+					float maxlen = q_max(lenx, leny);
+					int steps = (int)(maxlen / 64.0f) + 1;
+					int a, b;
+					vec3_t start, stop;
+
+					if (steps < 2)
+						steps = 2;
+					if (steps > 8)
+						steps = 8;
+
+					//centroid plus interior barycentric samples (strictly inside tri, away from walls)
+					VectorCopy(f->center, start);
+					VectorCopy(start, stop);
+					stop[2] -= maxdrop;
+					P_RainTraceFallout(mod->nodes, start, stop, leafmark, tmpleafs, &count, mod->numleafs);
+
+					for (a = 0; a < steps; a++)
+					{
+						float u = (a + 1.0f / 3.0f) / (float)steps;
+						for (b = 0; a + b < steps; b++)
+						{
+							float w = (b + 1.0f / 3.0f) / (float)steps;
+							VectorMA(f->org, u, f->x, start);
+							VectorMA(start, w, f->y, start);
+							VectorCopy(start, stop);
+							stop[2] -= maxdrop;
+							P_RainTraceFallout(mod->nodes, start, stop, leafmark, tmpleafs, &count, mod->numleafs);
+						}
+					}
+				}
+			}
+
+			VectorScale(bmin, 0.5f, center);
+			VectorMA(center, 0.5f, bmax, center);
+			for (i = first; i < end; i++)
+			{
+				rainfrag_t *f = &rainvis.frags[i];
+				float r2;
+
+				VectorSubtract(f->org, center, diff);
+				r2 = DotProduct(diff, diff);
+				if (r2 > maxr2) maxr2 = r2;
+
+				VectorAdd(f->org, f->x, v);
+				VectorSubtract(v, center, diff);
+				r2 = DotProduct(diff, diff);
+				if (r2 > maxr2) maxr2 = r2;
+
+				VectorAdd(f->org, f->y, v);
+				VectorSubtract(v, center, diff);
+				r2 = DotProduct(diff, diff);
+				if (r2 > maxr2) maxr2 = r2;
+			}
+			VectorCopy(center, rainvis.leafcenter[s]);
+			rainvis.leafradius[s] = sqrtf(maxr2);
+
+			rainvis.firstvisleaf[s] = rainvis.visleafcount;
+			rainvis.numvisleafs[s] = count;
+			if (!P_RainAppendVisLeafs(tmpleafs, count))
+			{
+				free(leafmark);
+				free(tmpleafs);
+				P_RainVis_Free();
+				rainvis.model = mod;	//don't retry every frame
+				return;
+			}
+
+			for (k = 0; k < count; k++)
+				leafmark[tmpleafs[k]] = 0;
+		}
+
+		free(leafmark);
+		free(tmpleafs);
 	}
 
 	for (i = 0; i <= mod->numleafs; i++)
@@ -5488,7 +5754,7 @@ static void P_RainRunJobs(double now)
 				VectorSubtract(worg, r_refdef.vieworg, vdist);
 				if (VectorLength(vdist) > (1024+512)*frandom())
 					continue;
-				if (CL_PointContentsMask(worg) & FTECONTENTS_SOLID)
+				if (CL_PointContentsMask(worg) & (FTECONTENTS_SOLID|FTECONTENTS_SKY))
 					continue;
 
 				pscript_preage_min = late;
@@ -5514,6 +5780,7 @@ static void P_AddRainParticles(qmodel_t *mod, vec3_t axis[3], vec3_t eorg, byte 
 	mleaf_t *leaf;
 	int cluster, i, leafnum;
 	float gap;
+	qboolean use_rainvis = false;
 
 	skytris_t *st;
 	if (!r_part_rain_quantity.value)
@@ -5528,16 +5795,42 @@ static void P_AddRainParticles(qmodel_t *mod, vec3_t axis[3], vec3_t eorg, byte 
 		if (!r_part_rain_prewarm.value)
 			rainvis.numjobs = 0;
 
-		for (i = 0; i < rainvis.numskyleafs; i++)
+		if (rainvis.leafactive)
 		{
-			leafnum = rainvis.skyleafs[i];
-			cluster = leafnum - 1;
-			if (!(scenevis[cluster>>3] & (1 << (cluster&7))))
-				continue;
-			gap = mod->skytime - rainvis.lastseen[leafnum];
-			rainvis.lastseen[leafnum] = mod->skytime;
-			if (gap > 0.5f && r_part_rain_prewarm.value)	//ignore pvs flicker; what's already falling covers it
-				P_RainQueueJob(leafnum, gap, mod->skytime);
+			use_rainvis = true;
+			for (i = 0; i < rainvis.numskyleafs; i++)
+			{
+				int k, first, end;
+				qboolean visible = false;
+				vec3_t vdist;
+
+				leafnum = rainvis.skyleafs[i];
+				rainvis.leafactive[leafnum] = 0;
+
+				VectorSubtract(rainvis.leafcenter[i], r_refdef.vieworg, vdist);
+				if (VectorLength(vdist) - rainvis.leafradius[i] >= 1024+512)
+					continue;	//entire leaf is beyond distance cull; keep unseen until closer
+
+				first = rainvis.firstvisleaf[i];
+				end = first + rainvis.numvisleafs[i];
+				for (k = first; k < end; k++)
+				{
+					cluster = rainvis.visleafs[k] - 1;
+					if (cluster >= 0 && (scenevis[cluster>>3] & (1 << (cluster&7))))
+					{
+						visible = true;
+						break;
+					}
+				}
+				if (!visible)
+					continue;
+
+				rainvis.leafactive[leafnum] = 1;
+				gap = mod->skytime - rainvis.lastseen[leafnum];
+				rainvis.lastseen[leafnum] = mod->skytime;
+				if (gap > 0.5f && r_part_rain_prewarm.value)	//ignore pvs flicker; what's already falling covers it
+					P_RainQueueJob(leafnum, gap, mod->skytime);
+			}
 		}
 
 		if (rainvis.numjobs)
@@ -5565,9 +5858,18 @@ static void P_AddRainParticles(qmodel_t *mod, vec3_t axis[3], vec3_t eorg, byte 
 			if (scenevis && cl.worldmodel)
 			{
 				leaf = Mod_PointInLeaf(worg, cl.worldmodel);
-				cluster = (int)(leaf - cl.worldmodel->leafs) - 1;
-				if (cluster >= 0 && !(scenevis[cluster>>3] & (1 << (cluster&7))))
-					continue;
+				leafnum = (int)(leaf - cl.worldmodel->leafs);
+				if (use_rainvis)
+				{
+					if (leafnum <= 0 || leafnum > rainvis.numleafs || !rainvis.leafactive[leafnum])
+						continue;
+				}
+				else
+				{
+					cluster = leafnum - 1;
+					if (cluster >= 0 && !(scenevis[cluster>>3] & (1 << (cluster&7))))
+						continue;
+				}
 			}
 
 			PScript_RunParticleEffectState(worg, wnorm, 1, st->ptype, NULL);
