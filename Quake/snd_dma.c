@@ -456,6 +456,7 @@ static	cvar_t	snd_show = {"snd_show", "0", CVAR_NONE};
 static	cvar_t	_snd_mixahead = {"_snd_mixahead", "0.1", CVAR_ARCHIVE};
 
 extern char mute[2]; // woods #usermute #mute
+extern cvar_t r_drawflame; // woods #drawflame
 
 static SDL_AtomicInt snd_mastervolume_scale = {256};
 
@@ -932,6 +933,7 @@ static sfx_t *S_FindName (const char *name)
 	q_strlcpy (sfx->name, name, sizeof(sfx->name));
 	sfx->generation = sfx_generation;
 	sfx->muted = S_MutedSoundIndex(name) >= 0;
+	sfx->flame = !q_strcasecmp(name, "ambience/fire1.wav"); // woods #drawflame
 
 	num_sfx++;
 
@@ -1044,6 +1046,15 @@ void SND_Spatialize (channel_t *ch)
 		ch->rightvol = ch->master_vol;
 		return;
 	}
+
+	// woods #drawflame -- -1 also silences the static torch sounds
+	if (r_drawflame.value < 0 && ch->sfx && ch->sfx->flame &&
+		ch >= snd_channels + FIRST_STATIC_SOUND_CHANNEL)
+	{
+		ch->leftvol = ch->rightvol = 0;
+		return;
+	}
+
 // anything coming from the view entity will always be full volume
 	if (ch->entnum == cl.viewentity)
 	{

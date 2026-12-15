@@ -151,7 +151,7 @@ cvar_t	r_slimealpha = {"r_slimealpha","0",CVAR_ARCHIVE};
 
 cvar_t	trace_any = {"trace_any","0",CVAR_NONE}; // woods #tracers
 cvar_t	trace_any_contains = {"trace_any_contains","item_artifact_super_damage",CVAR_NONE}; // woods #tracers
-cvar_t	r_drawflame = {"r_drawflame","1",CVAR_ARCHIVE}; // woods #drawflame
+cvar_t	r_drawflame = {"r_drawflame","1",CVAR_ARCHIVE}; // woods #drawflame (0 hides flames, -1 also mutes torch sounds)
 cvar_t	r_drawcandle = {"r_drawcandle","1",CVAR_ARCHIVE};
 cvar_t	r_alphasort = {"r_alphasort", "1", CVAR_ARCHIVE}; // woods #alphasort
 cvar_t	r_aliasalphapixels = {"r_aliasalphapixels", "1", CVAR_ARCHIVE};
@@ -2168,7 +2168,7 @@ static qboolean R_ShouldDrawEntityEx(entity_t *ent, qboolean alphapass, qboolean
 	if (!ent->model || ent->model->needload)
 		return false;
 
-	if (!r_drawflame.value) // woods
+	if (r_drawflame.value <= 0) // woods
 	{
 		qmodel_t *m = ent->model;
 		int want_gen = mod_generation + 1;
@@ -2598,7 +2598,7 @@ void R_DrawEntitiesOnList (qboolean alphapass) //johnfitz -- added parameter
 			if (!currententity->model || currententity->model->needload)
 				continue;
 
-			if (!r_drawflame.value) // woods
+			if (r_drawflame.value <= 0) // woods
 				if (!strcmp(currententity->model->name, "progs/flame.mdl") || !strcmp(currententity->model->name, "progs/flame2.mdl"))
 					continue;
 			if (alphapass && (currententity->eflags & EFLAGS_VIEWMODEL))

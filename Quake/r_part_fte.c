@@ -1153,7 +1153,7 @@ void PScript_UpdateModelEffects(qmodel_t *mod)
 	mod->traileffect = P_INVALID;
 	for(ae = associatedeffect; ae; ae = ae->next)
 	{
-		if (!r_drawflame.value) // woods #drawflame
+		if (r_drawflame.value <= 0) // woods #drawflame
 			if (!strcmp(mod->name, "progs/flame.mdl") || !strcmp(mod->name, "progs/flame2.mdl"))
 				continue;
 

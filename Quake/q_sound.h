@@ -39,6 +39,7 @@ typedef struct sfx_s
 	unsigned int	generation;	// map that last looked this sound up
 	const void		*source;	// PACK search path the samples came from, or NULL
 	qboolean		muted;
+	qboolean		flame;		// torch crackle, silenced by r_drawflame -1
 } sfx_t;
 
 /* !!! if this is changed, it must be changed in asm_i386.h too !!! */
