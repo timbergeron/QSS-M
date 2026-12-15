@@ -668,6 +668,7 @@ static void CL_FinalizeConnection(struct qsocket_s *netcon, const char *host)
 	NET_HostnameCache_RecordSuccessfulConnection(host, netcon);
 	q_strlcpy(lastmphost, host, sizeof(lastmphost));
 	ServerHistory_Record(host);
+	NET_PortPingProbe_NotifyConnectionChanged();
 
 	if (cl_portpingprobe_reconnecting)
 	{
@@ -929,6 +930,7 @@ static void CL_DisconnectInternal(const char *transferhost)
 	CL_AsyncDownload_Cancel();
 	cl_portpingprobe_pending_host[0] = '\0';
 	cl_portpingprobe_deferred_host[0] = '\0';
+	NET_PortPingProbe_NotifyConnectionChanged();
 	NET_PortPingProbe_RequestAbort();
 	CL_CancelConnect();
 	CL_ClearTypingState();

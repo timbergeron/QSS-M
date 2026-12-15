@@ -317,6 +317,8 @@ sys_socket_t WINIPv4_Listen (qboolean state)
 
 //=============================================================================
 
+static sys_socket_t WINIPv4_OpenSocketInternal (int port, qboolean quiet);
+
 static void WINS_DisableUdpConnReset (sys_socket_t sock)
 {
 #ifndef SIO_UDP_CONNRESET
@@ -334,6 +336,16 @@ static void WINS_DisableUdpConnReset (sys_socket_t sock)
 
 sys_socket_t WINIPv4_OpenSocket (int port)
 {
+	return WINIPv4_OpenSocketInternal (port, false);
+}
+
+sys_socket_t WINIPv4_OpenProbeSocket (int port)
+{
+	return WINIPv4_OpenSocketInternal (port, true);
+}
+
+static sys_socket_t WINIPv4_OpenSocketInternal (int port, qboolean quiet)
+{
 	sys_socket_t newsocket;
 	struct sockaddr_in address;
 	u_long _true = 1;
@@ -341,8 +353,11 @@ sys_socket_t WINIPv4_OpenSocket (int port)
 
 	if ((newsocket = socket (PF_INET, SOCK_DGRAM, IPPROTO_UDP)) == INVALID_SOCKET)
 	{
-		err = SOCKETERRNO;
-		Con_SafePrintf("WINS_OpenSocket: %s\n", socketerror(err));
+		if (!quiet)
+		{
+			err = SOCKETERRNO;
+			Con_SafePrintf("WINS_OpenSocket: %s\n", socketerror(err));
+		}
 		return INVALID_SOCKET;
 	}
 
@@ -360,17 +375,24 @@ sys_socket_t WINIPv4_OpenSocket (int port)
 
 	if (ipv4Available)
 	{
-		err = SOCKETERRNO;
-		Con_Warning ("Unable to bind to %s (%s)\n",
-				WINS_AddrToString ((struct qsockaddr *) &address, false),
-				socketerror(err));
-		return INVALID_SOCKET;	/* not reached */
+		if (!quiet)
+		{
+			err = SOCKETERRNO;
+			Con_Warning ("Unable to bind to %s (%s)\n",
+					WINS_AddrToString ((struct qsockaddr *) &address, false),
+					socketerror(err));
+		}
+		closesocket (newsocket);
+		return INVALID_SOCKET;
 	}
 	/* else: we are still in init phase, no need to error */
 
 ErrorReturn:
-	err = SOCKETERRNO;
-	Con_SafePrintf("WINS_OpenSocket: %s\n", socketerror(err));
+	if (!quiet)
+	{
+		err = SOCKETERRNO;
+		Con_SafePrintf("WINS_OpenSocket: %s\n", socketerror(err));
+	}
 	closesocket (newsocket);
 	return INVALID_SOCKET;
 }
@@ -1069,7 +1091,7 @@ void WINIPv6_Shutdown (void)
 		WSACleanup ();
 	}
 }
-sys_socket_t  WINIPv6_OpenSocket (int port)
+static sys_socket_t WINIPv6_OpenSocketInternal (int port, qboolean join_multicast, qboolean quiet)
 {
 	sys_socket_t newsocket;
 	struct sockaddr_in6 address;
@@ -1078,8 +1100,11 @@ sys_socket_t  WINIPv6_OpenSocket (int port)
 
 	if ((newsocket = socket (PF_INET6, SOCK_DGRAM, IPPROTO_UDP)) == INVALID_SOCKET)
 	{
-		err = SOCKETERRNO;
-		Con_SafePrintf("WINS_OpenSocket: %s\n", socketerror(err));
+		if (!quiet)
+		{
+			err = SOCKETERRNO;
+			Con_SafePrintf("WINS_OpenSocket: %s\n", socketerror(err));
+		}
 		return INVALID_SOCKET;
 	}
 
@@ -1096,31 +1121,50 @@ sys_socket_t  WINIPv6_OpenSocket (int port)
 	address.sin6_port = htons((unsigned short)port);
 	if (bind (newsocket, (struct sockaddr *)&address, sizeof(address)) == 0)
 	{
-		//we don't know if we're the server or not. oh well.
-		struct ipv6_mreq req;
-		req.ipv6mr_multiaddr = broadcastaddrv6.sin6_addr;
-		req.ipv6mr_interface = 0;
-		setsockopt(newsocket, IPPROTO_IPV6, IPV6_JOIN_GROUP, (char *)&req, sizeof(req));
-
+		if (join_multicast)
+		{
+			//we don't know if we're the server or not. oh well.
+			struct ipv6_mreq req;
+			req.ipv6mr_multiaddr = broadcastaddrv6.sin6_addr;
+			req.ipv6mr_interface = 0;
+			setsockopt(newsocket, IPPROTO_IPV6, IPV6_JOIN_GROUP, (char *)&req, sizeof(req));
+		}
 
 		return newsocket;
 	}
 
 	if (ipv6Available)
 	{
-		err = SOCKETERRNO;
-		Con_Warning ("Unable to bind to %s (%s)\n",
-				WINS_AddrToString ((struct qsockaddr *) &address, false),
-				socketerror(err));
-		return INVALID_SOCKET;	/* not reached */
+		if (!quiet)
+		{
+			err = SOCKETERRNO;
+			Con_Warning ("Unable to bind to %s (%s)\n",
+					WINS_AddrToString ((struct qsockaddr *) &address, false),
+					socketerror(err));
+		}
+		closesocket (newsocket);
+		return INVALID_SOCKET;
 	}
 	/* else: we are still in init phase, no need to error */
 
 ErrorReturn:
-	err = SOCKETERRNO;
-	Con_SafePrintf("WINS_OpenSocket: %s\n", socketerror(err));
+	if (!quiet)
+	{
+		err = SOCKETERRNO;
+		Con_SafePrintf("WINS_OpenSocket: %s\n", socketerror(err));
+	}
 	closesocket (newsocket);
 	return INVALID_SOCKET;
+}
+
+sys_socket_t  WINIPv6_OpenSocket (int port)
+{
+	return WINIPv6_OpenSocketInternal (port, true, false);
+}
+
+sys_socket_t  WINIPv6_OpenProbeSocket (int port)
+{
+	return WINIPv6_OpenSocketInternal (port, false, true);
 }
 sys_socket_t  WINIPv6_CheckNewConnections (void)
 {

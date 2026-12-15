@@ -2989,6 +2989,8 @@ void Host_Throttle (double elapsed)
 	// Rejected frames also send queued moves when synthetic lag is enabled.
 	if (pq_lag.value)
 		remaining = q_min (remaining, 0.001);
+	if (NET_PortPingProbe_IsPairing ())
+		remaining = q_min (remaining, 0.001);
 	if (remaining > 0)
 	{
 		if ((remote_wakeup || remote_signon) && remaining > 0.00035 && host_early_wake_streak < 8)
@@ -4169,6 +4171,12 @@ void _Host_Frame (double time)
 		}
 		if (!Host_TryRemoteNetWakeup () && wake)
 			Host_TryRemoteEventPump (wake);
+		if (NET_PortPingProbe_IsPairing () && !isDedicated &&
+			cls.state == ca_connected && !cls.demoplayback && !sv.active)
+		{
+			CL_ReadFromServerPackets (false, false);
+			NET_PortPingProbe_PollPairing ();
+		}
 		return;			// don't run too fast, or packets will flood out
 	}
 	host_last_wait_wake = 0;

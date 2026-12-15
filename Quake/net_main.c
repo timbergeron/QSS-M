@@ -700,6 +700,15 @@ double NET_QSocketGetMinAckRTT(const qsocket_t *s, double wall_now, double max_a
 	return rtt;
 }
 
+qboolean NET_QSocketHasSustainedPacketLoss(const qsocket_t *s, int min_loss_pct, unsigned int min_samples)
+{
+	if (!s || s->disconnected || IS_LOOP_DRIVER(s->driver))
+		return false;
+	if (s->unreliableReceiveHistorySamples < min_samples)
+		return false;
+	return NET_QSocketGetPacketLoss(s) >= min_loss_pct;
+}
+
 void *NET_QSocketGetReadEvent(const qsocket_t *s)
 {
 #ifdef _WIN32

@@ -115,6 +115,7 @@ void NET_QSocketSetMSS(struct qsocket_s *s, int mss);
 void NET_QSocketSetMinPingDelay(struct qsocket_s *s, double delay); // sv_minping: seconds to hold inbound packets
 double NET_QSocketGetMinPingDelay(const struct qsocket_s *s);
 double NET_QSocketGetMinAckRTT(const struct qsocket_s *s, double wall_now, double max_age);
+qboolean NET_QSocketHasSustainedPacketLoss(const struct qsocket_s *s, int min_loss_pct, unsigned int min_samples);
 void *NET_QSocketGetReadEvent(const struct qsocket_s *s);
 void NET_QSocketResetReadEvent(void);
 qboolean NET_QSocketHasPendingRead(const struct qsocket_s *s);
@@ -223,6 +224,9 @@ int NET_PortPingProbe_GetProgress(void);
 qboolean NET_PortPingProbe_Start(const char *connect_addr, qboolean background);
 void NET_PortPingProbe_RequestAbort(void);
 void NET_PortPingProbe_RequestAbortQuietly(void);
+void NET_PortPingProbe_NotifyConnectionChanged(void);
+qboolean NET_PortPingProbe_IsPairing(void);
+void NET_PortPingProbe_PollPairing(void);
 void NET_PortPingProbe_Frame(void);
 qboolean NET_PortPingProbe_ConsumeCompleted(const char *connect_addr);
 

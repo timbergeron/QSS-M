@@ -169,7 +169,7 @@ sys_socket_t UDP4_Listen (qboolean state)
 
 //=============================================================================
 
-sys_socket_t UDP4_OpenSocket (int port)
+static sys_socket_t UDP4_OpenSocketInternal (int port, qboolean quiet)
 {
 	sys_socket_t newsocket;
 	struct sockaddr_in address;
@@ -178,8 +178,11 @@ sys_socket_t UDP4_OpenSocket (int port)
 
 	if ((newsocket = socket (PF_INET, SOCK_DGRAM, IPPROTO_UDP)) == INVALID_SOCKET)
 	{
-		err = SOCKETERRNO;
-		Con_SafePrintf("UDP4_OpenSocket: %s\n", socketerror(err));
+		if (!quiet)
+		{
+			err = SOCKETERRNO;
+			Con_SafePrintf("UDP4_OpenSocket: %s\n", socketerror(err));
+		}
 		return INVALID_SOCKET;
 	}
 
@@ -194,10 +197,23 @@ sys_socket_t UDP4_OpenSocket (int port)
 		return newsocket;
 
 ErrorReturn:
-	err = SOCKETERRNO;
-	Con_SafePrintf("UDP4_OpenSocket: %s\n", socketerror(err));
+	if (!quiet)
+	{
+		err = SOCKETERRNO;
+		Con_SafePrintf("UDP4_OpenSocket: %s\n", socketerror(err));
+	}
 	UDP_CloseSocket (newsocket);
 	return INVALID_SOCKET;
+}
+
+sys_socket_t UDP4_OpenSocket (int port)
+{
+	return UDP4_OpenSocketInternal (port, false);
+}
+
+sys_socket_t UDP4_OpenProbeSocket (int port)
+{
+	return UDP4_OpenSocketInternal (port, true);
 }
 
 //=============================================================================
@@ -732,7 +748,7 @@ sys_socket_t UDP6_Listen (qboolean state)
 
 //=============================================================================
 
-sys_socket_t UDP6_OpenSocket (int port)
+static sys_socket_t UDP6_OpenSocketInternal (int port, qboolean join_multicast, qboolean quiet)
 {
 	sys_socket_t newsocket;
 	struct sockaddr_in6 address;
@@ -741,8 +757,11 @@ sys_socket_t UDP6_OpenSocket (int port)
 
 	if ((newsocket = socket (PF_INET6, SOCK_DGRAM, IPPROTO_UDP)) == INVALID_SOCKET)
 	{
-		err = SOCKETERRNO;
-		Con_SafePrintf("UDP6_OpenSocket: %s\n", socketerror(err));
+		if (!quiet)
+		{
+			err = SOCKETERRNO;
+			Con_SafePrintf("UDP6_OpenSocket: %s\n", socketerror(err));
+		}
 		return INVALID_SOCKET;
 	}
 
@@ -757,23 +776,39 @@ sys_socket_t UDP6_OpenSocket (int port)
 	address.sin6_port = htons((unsigned short)port);
 	if (bind (newsocket, (struct sockaddr *)&address, sizeof(address)) == 0)
 	{
-		//we don't know if we're the server or not. oh well. if we are then we need to be able to receive broadcasts (at least lan ones).
-		struct ipv6_mreq req;
-		memset(&req, 0, sizeof(req));
-		req.ipv6mr_multiaddr.s6_addr[0] = 0xff;
-		req.ipv6mr_multiaddr.s6_addr[1] = 0x03;
-		req.ipv6mr_multiaddr.s6_addr[15] = 0x01;
-		req.ipv6mr_interface = 0;
-		setsockopt(newsocket, IPPROTO_IPV6, IPV6_JOIN_GROUP, (char *)&req, sizeof(req));
+		if (join_multicast)
+		{
+			//we don't know if we're the server or not. oh well. if we are then we need to be able to receive broadcasts (at least lan ones).
+			struct ipv6_mreq req;
+			memset(&req, 0, sizeof(req));
+			req.ipv6mr_multiaddr.s6_addr[0] = 0xff;
+			req.ipv6mr_multiaddr.s6_addr[1] = 0x03;
+			req.ipv6mr_multiaddr.s6_addr[15] = 0x01;
+			req.ipv6mr_interface = 0;
+			setsockopt(newsocket, IPPROTO_IPV6, IPV6_JOIN_GROUP, (char *)&req, sizeof(req));
+		}
 
 		return newsocket;
 	}
 
 ErrorReturn:
-	err = SOCKETERRNO;
-	Con_SafePrintf("UDP6_OpenSocket: %s\n", socketerror(err));
+	if (!quiet)
+	{
+		err = SOCKETERRNO;
+		Con_SafePrintf("UDP6_OpenSocket: %s\n", socketerror(err));
+	}
 	UDP_CloseSocket (newsocket);
 	return INVALID_SOCKET;
+}
+
+sys_socket_t UDP6_OpenSocket (int port)
+{
+	return UDP6_OpenSocketInternal (port, true, false);
+}
+
+sys_socket_t UDP6_OpenProbeSocket (int port)
+{
+	return UDP6_OpenSocketInternal (port, false, true);
 }
 
 //=============================================================================

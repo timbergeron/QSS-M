@@ -147,8 +147,31 @@ static struct heartbeatctx_s {	//thread context used to avoid stalls on dns look
 #define PORTPINGPROBE_FINALISTS 8
 #define PORTPINGPROBE_MAX_PORT_PROBES 5
 #define PORTPINGPROBE_ENDPOINT_PROBES 3
-#define PORTPINGPROBE_TIMEOUT 1.0
+#define PORTPINGPROBE_TIMEOUT_MIN 0.20
+#define PORTPINGPROBE_TIMEOUT_MAX 1.0
 #define PORTPINGPROBE_SELECT_SLICE 0.05
+#define PORTPINGPROBE_MAX_CONCURRENT 16
+#define PORTPINGPROBE_MIN_CONCURRENT 4
+#define PORTPINGPROBE_MIN_SEND_INTERVAL 0.010
+#define PORTPINGPROBE_MAX_BACKOFF_INTERVAL 0.100
+#define PORTPINGPROBE_PROTOCOL_STAGGER 0.030
+#define PORTPINGPROBE_CONSECUTIVE_TIMEOUT_CUTOFF 20
+#define PORTPINGPROBE_BIND_RETRIES 8
+#define PORTPINGPROBE_MAX_LOCAL_SEND_RETRIES 8
+#define PORTPINGPROBE_DISCOVERY_LOCAL_SEND_RETRIES 3
+#define PORTPINGPROBE_DISCOVERY_MAX_CONSECUTIVE_SEND_FAILS 16
+#define PORTPINGPROBE_MIN_RECONNECT_GAIN 0.003
+#define PORTPINGPROBE_MAX_JITTER_REGRESSION 0.005
+#define PORTPINGPROBE_PAIRED_PROBES 12
+#define PORTPINGPROBE_PAIRED_MIN_BOTH 8
+#define PORTPINGPROBE_PAIRED_MIN_CAND_REPLIES 10
+#define PORTPINGPROBE_PAIRED_GAP_MIN 0.055
+#define PORTPINGPROBE_PAIRED_GAP_SPAN_MS 61
+#define PORTPINGPROBE_PAIRED_MAX_CANDIDATES 2
+#define PORTPINGPROBE_PAIRED_WILCOXON_Z 2.2
+#define PORTPINGPROBE_PAIRED_MEDIAN_MIN 0.0015
+#define PORTPINGPROBE_SUSTAINED_LOSS_PCT 10
+#define PORTPINGPROBE_SUSTAINED_LOSS_SAMPLES 20
 #define PORTPINGPROBE_LOG_LINES 64
 
 typedef enum
@@ -158,13 +181,24 @@ typedef enum
 	PORTPINGPROBE_QUERY_SERVER_INFO
 } portpingprobe_query_t;
 
+typedef enum
+{
+	PORTPINGPROBE_EP_DETECTING = 0,
+	PORTPINGPROBE_EP_SAMPLING,
+	PORTPINGPROBE_EP_DONE
+} portpingprobe_ep_state_t;
+
 typedef struct portpingprobe_candidate_s
 {
 	int port;
 	double discovery_rtt;
 	double samples[PORTPINGPROBE_MAX_PORT_PROBES];
 	int replies;
+	int misses;
+	qboolean eliminated;
+	double cooldown_until;
 	double median_rtt;
+	double min_rtt;
 	double jitter;
 	sys_socket_t socket;
 } portpingprobe_candidate_t;
@@ -174,12 +208,78 @@ typedef struct portpingprobe_endpoint_s
 	int landriver;
 	struct qsockaddr addr;
 	portpingprobe_query_t query;
+	qboolean supports_challenge;
+	portpingprobe_ep_state_t state;
 	sys_socket_t socket;
+	double detect_started;
+	double detect_getinfo_sent;
+	double detect_serverinfo_sent;
+	double detect_rtt;
+	qboolean getinfo_sent;
+	qboolean serverinfo_sent;
+	int detect_local_retries;
+	double detect_next_retry;
+	int sample_index;
+	qboolean sample_inflight;
+	char sample_challenge[24];
+	double sample_started;
+	int sample_local_retries;
+	double sample_sent;
+	double sample_deadline;
+	double next_send_time;
 	double samples[PORTPINGPROBE_ENDPOINT_PROBES];
 	int replies;
 	double median_rtt;
 	double jitter;
 } portpingprobe_endpoint_t;
+
+typedef struct portpingprobe_inflight_s
+{
+	int candidate_index;
+	char challenge[24];
+	double sent_time;
+	double deadline;
+} portpingprobe_inflight_t;
+
+typedef struct portpingprobe_confirmed_s
+{
+	int port;
+	double discovery_rtt;
+	double median_rtt;
+	double min_rtt;
+	double jitter;
+	int replies;
+	double score;
+	sys_socket_t socket;
+} portpingprobe_confirmed_t;
+
+typedef struct portpingprobe_paired_s
+{
+	qboolean active;
+	int cand_index;
+	int candidates_tried;
+	int pair_index;
+	qboolean inflight;
+	qboolean live_replied;
+	qboolean cand_replied;
+	qboolean live_send_failed;
+	qboolean cand_send_failed;
+	int local_retries;
+	double sent_time;
+	double deadline;
+	double next_send_time;
+	double cooldown_until;
+	double live_rtt;
+	double cand_rtt;
+	char live_challenge[24];
+	char cand_challenge[24];
+	int live_replies;
+	int cand_replies;
+	int both_count;
+	double live_samples[PORTPINGPROBE_PAIRED_PROBES];
+	double cand_samples[PORTPINGPROBE_PAIRED_PROBES];
+	double diff_samples[PORTPINGPROBE_PAIRED_PROBES];
+} portpingprobe_paired_t;
 
 typedef struct portpingprobe_log_line_s
 {
@@ -196,19 +296,44 @@ typedef struct portpingprobe_ctx_s
 	unsigned long delay_ms;
 	int landriver;
 	qboolean background;	// re-probing the server we are already connected to
+	qboolean worker_aborted;
+	uint64_t connect_gen;
+	const qsocket_t *origin_netcon;
+	int origin_landriver;
+	int baseline_landriver;
+	struct qsockaddr baseline_target_addr;
+	portpingprobe_query_t baseline_query;
+	qboolean baseline_supports_challenge;
+	double adaptive_timeout;
+	portpingprobe_paired_t pairing;
+	net_host_kind_t address_kind;
 	char connect_addr[NET_NAMELEN];
 	char resolve_address[MAX_SERVER_ADDRESS_LEN + 16];
 	struct qsockaddr target_addr;
 	byte serverinfo_packet[4 + 1 + sizeof("QUAKE") + 1];
 	portpingprobe_query_t query;
+	qboolean supports_challenge;
+	unsigned int probe_token;
 	portpingprobe_endpoint_t endpoints[MAX_NET_DRIVERS];
 	int enabled_endpoint_count;
 	int endpoint_count;
 	portpingprobe_candidate_t *candidates;
+	unsigned int random_state;
+	uint64_t used_ports[65536 / 64];
 	int responsive_ports;
+	int probed_ports;
+	int bind_replacements;
+	qboolean discovery_stopped_early;
+	double discovery_min_rtt;
+	double discovery_p10_rtt;
+	double discovery_median_rtt;
+	double discovery_p90_rtt;
 	int finalist_count;
+	portpingprobe_confirmed_t confirmed[PORTPINGPROBE_FINALISTS];
+	int confirmed_count;
 	int best_port;
 	double best_rtt;
+	double best_min_rtt;
 	double best_jitter;
 	int best_replies;
 	sys_socket_t best_socket;
@@ -221,6 +346,7 @@ typedef struct portpingprobe_ctx_s
 static const byte portpingprobe_getinfo_packet[] = {0xFF, 0xFF, 0xFF, 0xFF, 'g', 'e', 't', 'i', 'n', 'f', 'o', '\n'};
 
 static portpingprobe_ctx_t *portpingprobe_ctx = NULL;
+static uint64_t portpingprobe_conn_gen = 0;
 static SDL_AtomicInt portpingprobe_status = {PORTPINGPROBE_IDLE};
 static SDL_AtomicInt portpingprobe_abort_requested = {0};
 static SDL_AtomicInt portpingprobe_worker_running = {0};
@@ -262,11 +388,11 @@ static void cl_portpingprobe_enable_changed(cvar_t *var);
 static void cl_portpingprobe_probes_changed(cvar_t *var);
 static void cl_portpingprobe_port_probes_changed(cvar_t *var);
 static void cl_portpingprobe_delay_changed(cvar_t *var);
-static double NET_PortPingProbeSingle(const portpingprobe_ctx_t *ctx, int source_port, portpingprobe_query_t query);
 static int NET_PortPingProbeWorker(void *data);
 static void NET_PortPingProbe_ClearResult(void);
 static void NET_PortPingProbe_ClearPendingSocket(void);
 static void NET_PortPingProbe_FreeContext(portpingprobe_ctx_t *ctx);
+static void NET_PortPingProbeDrainSocket(int landriver, sys_socket_t sock);
 static void NET_PortPingProbe_Shutdown(void);
 static void Datagram_ConnectResolverShutdown(void);
 
@@ -316,13 +442,12 @@ static void cl_portpingprobe_port_probes_completion(cvar_t *var, const char *par
 
 static void cl_portpingprobe_delay_completion(cvar_t *var, const char *partial)
 {
-	Con_AddToTabList("0", partial, "no delay", NULL);
-	Con_AddToTabList("1", partial, "1 ms", NULL);
-	Con_AddToTabList("5", partial, "5 ms", NULL);
+	Con_AddToTabList("0", partial, "default (10 ms min in discovery)", NULL);
 	Con_AddToTabList("10", partial, "10 ms", NULL);
 	Con_AddToTabList("25", partial, "25 ms", NULL);
 	Con_AddToTabList("50", partial, "50 ms", NULL);
 	Con_AddToTabList("100", partial, "100 ms", NULL);
+	Con_AddToTabList("250", partial, "250 ms", NULL);
 }
 
 static void cl_portpingprobe_probes_changed(cvar_t *var)
@@ -413,11 +538,18 @@ int NET_PortPingProbe_GetProgress(void)
 	return CLAMP(0, (progress_count * 100) / portpingprobe_ctx->total_work, 100);
 }
 
+void NET_PortPingProbe_NotifyConnectionChanged(void)
+{
+	portpingprobe_conn_gen++;
+}
+
 void NET_PortPingProbe_RequestAbort(void)
 {
 	portpingprobe_status_t status = NET_PortPingProbe_GetStatus();
 
-	if (status == PORTPINGPROBE_IDLE || status == PORTPINGPROBE_COMPLETED)
+	if (status == PORTPINGPROBE_IDLE)
+		return;
+	if (status == PORTPINGPROBE_COMPLETED && !portpingprobe_ctx)
 		return;
 
 	portpingprobe_abort_quiet = false;
@@ -513,19 +645,33 @@ static sys_socket_t NET_PortPingProbe_TakePendingSocket(int landriver, int *sour
 	net_probe_clientsocket = INVALID_SOCKET;
 	net_probe_clientlandriver = -1;
 	net_probe_clientport = 0;
+	if (sock != INVALID_SOCKET)
+		NET_PortPingProbeDrainSocket(landriver, sock);
 	return sock;
 }
 
 static void NET_PortPingProbe_FreeContext(portpingprobe_ctx_t *ctx)
 {
+	int i;
+
 	if (!ctx)
 		return;
 
-	if (ctx->best_socket != INVALID_SOCKET &&
-		ctx->landriver >= 0 && ctx->landriver < net_numlandrivers)
+	if (ctx->landriver >= 0 && ctx->landriver < net_numlandrivers)
 	{
-		net_landrivers[ctx->landriver].Close_Socket(ctx->best_socket);
-		ctx->best_socket = INVALID_SOCKET;
+		if (ctx->best_socket != INVALID_SOCKET)
+		{
+			net_landrivers[ctx->landriver].Close_Socket(ctx->best_socket);
+			ctx->best_socket = INVALID_SOCKET;
+		}
+		for (i = 0; i < ctx->confirmed_count; i++)
+		{
+			if (ctx->confirmed[i].socket != INVALID_SOCKET)
+			{
+				net_landrivers[ctx->landriver].Close_Socket(ctx->confirmed[i].socket);
+				ctx->confirmed[i].socket = INVALID_SOCKET;
+			}
+		}
 	}
 	if (ctx->candidates)
 	{
@@ -583,15 +729,183 @@ static double NET_PortPingProbeTime(void)
 	return SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency();
 }
 
-static qboolean NET_PortPingProbeReplyValid(const portpingprobe_ctx_t *ctx,
-	const struct qsockaddr *recvaddr, const byte *data, int length, portpingprobe_query_t query)
+static qboolean NET_PortPingProbeLandriverMatchesHostKind(const net_landriver_t *ldrv,
+	net_host_kind_t kind)
+{
+	if (!ldrv || kind == NET_HOST_DNS)
+		return true;
+
+	if (ldrv->address_family == NET_HOST_IPV4 || ldrv->address_family == NET_HOST_IPV6)
+		return ldrv->address_family == kind;
+
+	return true;
+}
+
+static void NET_PortPingProbeSleepInterruptible(unsigned long total_ms)
+{
+	double deadline;
+
+	if (total_ms == 0)
+		return;
+
+	deadline = NET_PortPingProbeTime() + total_ms / 1000.0;
+	while (!SDL_GetAtomicInt(&portpingprobe_abort_requested))
+	{
+		double remaining = deadline - NET_PortPingProbeTime();
+		unsigned long slice_ms;
+
+		if (remaining <= 0.0)
+			break;
+		slice_ms = (unsigned long)(remaining * 1000.0);
+		Sys_Sleep(CLAMP(1UL, slice_ms, 50UL));
+	}
+}
+
+static void NET_PortPingProbeWaitUntilInterruptible(double target_time)
+{
+	while (!SDL_GetAtomicInt(&portpingprobe_abort_requested))
+	{
+		double remaining = target_time - NET_PortPingProbeTime();
+		unsigned long slice_ms;
+
+		if (remaining <= 0.0)
+			break;
+		slice_ms = (unsigned long)(remaining * 1000.0);
+		Sys_Sleep(CLAMP(1UL, slice_ms, 50UL));
+	}
+}
+
+static sys_socket_t NET_PortPingProbeOpenSocket(int landriver, int port)
+{
+	if (landriver < 0 || landriver >= net_numlandrivers)
+		return INVALID_SOCKET;
+	if (net_landrivers[landriver].Open_ProbeSocket)
+		return net_landrivers[landriver].Open_ProbeSocket(port);
+	return net_landrivers[landriver].Open_Socket(port);
+}
+
+static void NET_PortPingProbeMarkPortUsed(portpingprobe_ctx_t *ctx, int port)
+{
+	if (!ctx || port < 0 || port > 65535)
+		return;
+	ctx->used_ports[port >> 6] |= ((uint64_t)1 << (port & 63));
+}
+
+static qboolean NET_PortPingProbeIsPortUsed(const portpingprobe_ctx_t *ctx, int port)
+{
+	if (!ctx || port < 0 || port > 65535)
+		return true;
+	return (ctx->used_ports[port >> 6] & ((uint64_t)1 << (port & 63))) != 0;
+}
+
+static int NET_PortPingProbePickPort(portpingprobe_ctx_t *ctx)
+{
+	int attempt;
+
+	for (attempt = 0; attempt < 128; attempt++)
+	{
+		int candidate_port;
+		ctx->random_state = ctx->random_state * 1664525u + 1013904223u;
+		candidate_port = 1024 + (int)(ctx->random_state % 64512u);
+		if (!NET_PortPingProbeIsPortUsed(ctx, candidate_port))
+		{
+			NET_PortPingProbeMarkPortUsed(ctx, candidate_port);
+			return candidate_port;
+		}
+	}
+
+	/* Linear fallback if random space is heavily marked. */
+	for (attempt = 0; attempt < 64512; attempt++)
+	{
+		int candidate_port = 1024 + ((int)(ctx->random_state + (unsigned int)attempt) % 64512);
+		if (!NET_PortPingProbeIsPortUsed(ctx, candidate_port))
+		{
+			NET_PortPingProbeMarkPortUsed(ctx, candidate_port);
+			return candidate_port;
+		}
+	}
+
+	return 0;
+}
+
+static int NET_PortPingProbeBuildPacket(const portpingprobe_ctx_t *ctx,
+	portpingprobe_query_t query, const char *challenge,
+	byte *outbuf, size_t outsize)
+{
+	if (query == PORTPINGPROBE_QUERY_GETINFO)
+	{
+		if (challenge && challenge[0])
+		{
+			int written;
+			if (outsize < 4 + 9 + strlen(challenge) + 2)
+				return 0;
+			outbuf[0] = 0xFF;
+			outbuf[1] = 0xFF;
+			outbuf[2] = 0xFF;
+			outbuf[3] = 0xFF;
+			written = q_snprintf((char *)outbuf + 4, outsize - 4, "getinfo %s\n", challenge);
+			if (written <= 0 || (size_t)(4 + written) >= outsize)
+				return 0;
+			return 4 + written;
+		}
+		if (outsize < sizeof(portpingprobe_getinfo_packet))
+			return 0;
+		memcpy(outbuf, portpingprobe_getinfo_packet, sizeof(portpingprobe_getinfo_packet));
+		return (int)sizeof(portpingprobe_getinfo_packet);
+	}
+	if (query == PORTPINGPROBE_QUERY_SERVER_INFO)
+	{
+		if (!ctx || outsize < sizeof(ctx->serverinfo_packet))
+			return 0;
+		memcpy(outbuf, ctx->serverinfo_packet, sizeof(ctx->serverinfo_packet));
+		return (int)sizeof(ctx->serverinfo_packet);
+	}
+	return 0;
+}
+
+static qboolean NET_PortPingProbeResponseHasChallenge(const byte *data, int length,
+	const char *challenge)
+{
+	static const char key[] = "\\challenge\\";
+	const size_t prefix_len = 4 + sizeof("infoResponse\n") - 1;
+	const size_t key_len = sizeof(key) - 1;
+	size_t challenge_len;
+	size_t pos;
+
+	if (!data || !challenge || !challenge[0] || length <= (int)prefix_len)
+		return false;
+
+	challenge_len = strlen(challenge);
+	if ((size_t)length < prefix_len + key_len + challenge_len)
+		return false;
+
+	for (pos = prefix_len; pos + key_len + challenge_len <= (size_t)length; pos++)
+	{
+		if (!memcmp(data + pos, key, key_len) &&
+			!memcmp(data + pos + key_len, challenge, challenge_len))
+		{
+			size_t end = pos + key_len + challenge_len;
+			if (end == (size_t)length ||
+				data[end] == '\\' || data[end] == '\n' ||
+				data[end] == '\r' || data[end] == '\0')
+				return true;
+		}
+	}
+
+	return false;
+}
+
+static qboolean NET_PortPingProbeReplyValid(int landriver, const struct qsockaddr *target_addr,
+	const struct qsockaddr *recvaddr, const byte *data, int length,
+	portpingprobe_query_t query, const char *expected_challenge)
 {
 	int control;
 
-	if (!ctx || !recvaddr || !data || length < 5)
+	if (landriver < 0 || landriver >= net_numlandrivers ||
+		!target_addr || !recvaddr || !data || length < 5)
 		return false;
-	if (net_landrivers[ctx->landriver].AddrCompare((struct qsockaddr *)recvaddr,
-		(struct qsockaddr *)&ctx->target_addr) != 0)
+	if (net_landrivers[landriver].AddrCompare((struct qsockaddr *)recvaddr,
+		(struct qsockaddr *)target_addr) != 0)
 		return false;
 
 	if (query == PORTPINGPROBE_QUERY_GETINFO)
@@ -599,9 +913,13 @@ static qboolean NET_PortPingProbeReplyValid(const portpingprobe_ctx_t *ctx,
 		static const byte header[] = {0xff, 0xff, 0xff, 0xff};
 		static const char response[] = "infoResponse\n";
 
-		return length >= (int)(sizeof(header) + sizeof(response) - 1) &&
-			!memcmp(data, header, sizeof(header)) &&
-			!memcmp(data + sizeof(header), response, sizeof(response) - 1);
+		if (length < (int)(sizeof(header) + sizeof(response) - 1) ||
+			memcmp(data, header, sizeof(header)) ||
+			memcmp(data + sizeof(header), response, sizeof(response) - 1))
+			return false;
+		if (expected_challenge && expected_challenge[0])
+			return NET_PortPingProbeResponseHasChallenge(data, length, expected_challenge);
+		return true;
 	}
 
 	if (query != PORTPINGPROBE_QUERY_SERVER_INFO)
@@ -613,47 +931,79 @@ static qboolean NET_PortPingProbeReplyValid(const portpingprobe_ctx_t *ctx,
 		(control & NETFLAG_LENGTH_MASK) == length && data[4] == CCREP_SERVER_INFO;
 }
 
+static void NET_PortPingProbeDrainSocket(int landriver, sys_socket_t sock)
+{
+	struct qsockaddr recvaddr;
+	byte recvbuf[2048];
+	net_landriver_t *ldrv;
+
+	if (sock == INVALID_SOCKET || landriver < 0 || landriver >= net_numlandrivers)
+		return;
+	ldrv = &net_landrivers[landriver];
+	while (ldrv->Read(sock, recvbuf, sizeof(recvbuf), &recvaddr) > 0)
+		;
+}
+
+static double NET_PortPingProbeAdaptiveTimeout(double baseline_rtt, double baseline_jitter)
+{
+	if (baseline_rtt <= 0.0)
+		return PORTPINGPROBE_TIMEOUT_MAX;
+	return CLAMP(PORTPINGPROBE_TIMEOUT_MIN,
+		baseline_rtt * 3.0 + baseline_jitter * 4.0 + 0.10,
+		PORTPINGPROBE_TIMEOUT_MAX);
+}
+
 static double NET_PortPingProbeSocket(const portpingprobe_ctx_t *ctx, sys_socket_t sock,
-	portpingprobe_query_t query)
+	portpingprobe_query_t query, const char *send_challenge, qboolean expect_challenge,
+	double probe_timeout, qboolean drain_before_send, double *out_sent_time,
+	qboolean *out_send_failed)
 {
 	net_landriver_t *ldrv;
 	struct qsockaddr recvaddr;
 	byte recvbuf[2048];
-	const byte *packet;
+	byte packet[64];
 	int packet_size;
 	double start_time;
+	int written;
+
+	if (out_sent_time)
+		*out_sent_time = 0.0;
+	if (out_send_failed)
+		*out_send_failed = false;
 
 	if (!ctx || sock == INVALID_SOCKET)
 		return -1;
 
 	ldrv = &net_landrivers[ctx->landriver];
-	if (query == PORTPINGPROBE_QUERY_GETINFO)
-	{
-		packet = portpingprobe_getinfo_packet;
-		packet_size = sizeof(portpingprobe_getinfo_packet);
-	}
-	else if (query == PORTPINGPROBE_QUERY_SERVER_INFO)
-	{
-		packet = ctx->serverinfo_packet;
-		packet_size = sizeof(ctx->serverinfo_packet);
-	}
-	else
-	{
+	packet_size = NET_PortPingProbeBuildPacket(ctx, query, send_challenge, packet, sizeof(packet));
+	if (packet_size <= 0)
 		return -1;
-	}
 
-	/* Drain any delayed response before starting a new timed sample. */
-	while (ldrv->Read(sock, recvbuf, sizeof(recvbuf), &recvaddr) > 0)
-		;
+	if (drain_before_send)
+		NET_PortPingProbeDrainSocket(ctx->landriver, sock);
 
 	start_time = NET_PortPingProbeTime();
-	if (ldrv->Write(sock, (byte *)packet, packet_size, (struct qsockaddr *)&ctx->target_addr) == -1)
+	written = ldrv->Write(sock, packet, packet_size, (struct qsockaddr *)&ctx->target_addr);
+	if (written == 0 && !SDL_GetAtomicInt(&portpingprobe_abort_requested))
+	{
+		/* Transient local send buffer pressure (EWOULDBLOCK / ENOBUFS): retry once. */
+		NET_PortPingProbeSleepInterruptible(5);
+		start_time = NET_PortPingProbeTime();
+		written = ldrv->Write(sock, packet, packet_size, (struct qsockaddr *)&ctx->target_addr);
+	}
+	if (written != packet_size)
+	{
+		if (out_send_failed)
+			*out_send_failed = true;
 		return -1;
+	}
+	if (out_sent_time)
+		*out_sent_time = start_time;
 
 	for (;;)
 	{
 		double now = NET_PortPingProbeTime();
-		double remaining = PORTPINGPROBE_TIMEOUT - (now - start_time);
+		double remaining = probe_timeout - (now - start_time);
 		double wait_time;
 		fd_set readfds;
 		struct timeval timeout;
@@ -670,6 +1020,10 @@ static double NET_PortPingProbeSocket(const portpingprobe_ctx_t *ctx, sys_socket
 			timeout.tv_usec = 1;
 
 		FD_ZERO(&readfds);
+#ifndef _WIN32
+		if (sock >= FD_SETSIZE)
+			return -1;
+#endif
 		FD_SET(sock, &readfds);
 #ifdef _WIN32
 		selected = selectsocket(0, &readfds, NULL, NULL, &timeout);
@@ -691,40 +1045,16 @@ static double NET_PortPingProbeSocket(const portpingprobe_ctx_t *ctx, sys_socket
 		if (selected == 0 || !FD_ISSET(sock, &readfds))
 			continue;
 
-		ret = ldrv->Read(sock, recvbuf, sizeof(recvbuf), &recvaddr);
+		while ((ret = ldrv->Read(sock, recvbuf, sizeof(recvbuf), &recvaddr)) > 0)
+		{
+			double reply_time = NET_PortPingProbeTime();
+			if (NET_PortPingProbeReplyValid(ctx->landriver, &ctx->target_addr,
+				&recvaddr, recvbuf, ret, query, expect_challenge ? send_challenge : NULL))
+				return reply_time - start_time;
+		}
 		if (ret < 0)
 			return -1;
-		if (ret > 0 && NET_PortPingProbeReplyValid(ctx, &recvaddr, recvbuf, ret, query))
-			return NET_PortPingProbeTime() - start_time;
 	}
-}
-
-static double NET_PortPingProbeSingle(const portpingprobe_ctx_t *ctx, int source_port,
-	portpingprobe_query_t query)
-{
-	sys_socket_t sock;
-	double rtt;
-
-	if (!ctx)
-		return -1;
-
-	sock = net_landrivers[ctx->landriver].Open_Socket(source_port);
-	if (sock == INVALID_SOCKET)
-		return -1;
-	rtt = NET_PortPingProbeSocket(ctx, sock, query);
-	net_landrivers[ctx->landriver].Close_Socket(sock);
-	return rtt;
-}
-
-static portpingprobe_query_t NET_PortPingProbeDetectQuery(const portpingprobe_ctx_t *ctx,
-	sys_socket_t sock)
-{
-	if (NET_PortPingProbeSocket(ctx, sock, PORTPINGPROBE_QUERY_GETINFO) >= 0)
-		return PORTPINGPROBE_QUERY_GETINFO;
-	if (!SDL_GetAtomicInt(&portpingprobe_abort_requested) &&
-		NET_PortPingProbeSocket(ctx, sock, PORTPINGPROBE_QUERY_SERVER_INFO) >= 0)
-		return PORTPINGPROBE_QUERY_SERVER_INFO;
-	return PORTPINGPROBE_QUERY_NONE;
 }
 
 static int NET_PortPingProbeCompareDouble(const void *left, const void *right)
@@ -737,12 +1067,12 @@ static int NET_PortPingProbeCompareDouble(const void *left, const void *right)
 static void NET_PortPingProbeCalculateSampleStats(const double *samples, int count,
 	double *median_rtt, double *jitter)
 {
-	double sorted[PORTPINGPROBE_MAX_PORT_PROBES];
-	double deviations[PORTPINGPROBE_MAX_PORT_PROBES];
+	double sorted[PORTPINGPROBE_PAIRED_PROBES];
+	double deviations[PORTPINGPROBE_PAIRED_PROBES];
 	int middle;
 	int i;
 
-	if (!samples || count <= 0 || count > PORTPINGPROBE_MAX_PORT_PROBES ||
+	if (!samples || count <= 0 || count > (int)countof(sorted) ||
 		!median_rtt || !jitter)
 		return;
 
@@ -763,11 +1093,54 @@ static void NET_PortPingProbeCalculateSampleStats(const double *samples, int cou
 
 static void NET_PortPingProbeCalculateStats(portpingprobe_candidate_t *candidate)
 {
+	int i;
+
 	if (!candidate || candidate->replies <= 0)
 		return;
 
 	NET_PortPingProbeCalculateSampleStats(candidate->samples, candidate->replies,
 		&candidate->median_rtt, &candidate->jitter);
+	candidate->min_rtt = candidate->samples[0];
+	for (i = 1; i < candidate->replies; i++)
+	{
+		if (candidate->samples[i] < candidate->min_rtt)
+			candidate->min_rtt = candidate->samples[i];
+	}
+}
+
+static void NET_PortPingProbeComputeDiscoverySpread(portpingprobe_ctx_t *ctx)
+{
+	double rtts[1000];
+	int count = 0;
+	int i;
+
+	if (!ctx || !ctx->candidates || ctx->num_probes <= 0)
+		return;
+
+	for (i = 0; i < ctx->num_probes && count < (int)countof(rtts); i++)
+	{
+		if (ctx->candidates[i].discovery_rtt >= 0.0)
+			rtts[count++] = ctx->candidates[i].discovery_rtt;
+	}
+
+	if (count <= 0)
+		return;
+
+	qsort(rtts, count, sizeof(rtts[0]), NET_PortPingProbeCompareDouble);
+	ctx->discovery_min_rtt = rtts[0];
+	ctx->discovery_p10_rtt = rtts[(count - 1) / 10];
+	ctx->discovery_median_rtt = (count & 1)
+		? rtts[count / 2]
+		: (rtts[count / 2 - 1] + rtts[count / 2]) * 0.5;
+	ctx->discovery_p90_rtt = rtts[((count - 1) * 9) / 10];
+
+	Con_DPrintf("Port probe discovery spread (%d/%d responsive%s): min %.2f ms, p10 %.2f ms, median %.2f ms, p90 %.2f ms\n",
+		count, ctx->probed_ports,
+		ctx->discovery_stopped_early ? ", early stop" : "",
+		ctx->discovery_min_rtt * 1000.0,
+		ctx->discovery_p10_rtt * 1000.0,
+		ctx->discovery_median_rtt * 1000.0,
+		ctx->discovery_p90_rtt * 1000.0);
 }
 
 static void NET_PortPingProbe_CapturePrint(void *data, const char *text, qboolean developer_only)
@@ -804,80 +1177,440 @@ static void NET_PortPingProbe_PrintLog(const portpingprobe_ctx_t *ctx)
 		Con_SafePrintf("Port ping probe omitted %u log messages\n", ctx->log_dropped);
 }
 
-static int NET_PortPingProbeWorker(void *data)
+static void NET_PortPingProbeCloseEndpointSocket(portpingprobe_endpoint_t *endpoint)
 {
-	portpingprobe_ctx_t *ctx = data;
-	int finalists[PORTPINGPROBE_FINALISTS];
-	int progress = 0;
+	if (!endpoint || endpoint->socket == INVALID_SOCKET)
+		return;
+	if (endpoint->landriver >= 0 && endpoint->landriver < net_numlandrivers)
+		net_landrivers[endpoint->landriver].Close_Socket(endpoint->socket);
+	endpoint->socket = INVALID_SOCKET;
+}
+
+static void NET_PortPingProbeFinishEndpoint(portpingprobe_endpoint_t *endpoint, int *progress)
+{
+	int remaining_samples;
+
+	if (!endpoint || endpoint->state == PORTPINGPROBE_EP_DONE)
+		return;
+
+	remaining_samples = PORTPINGPROBE_ENDPOINT_PROBES - endpoint->sample_index;
+	if (remaining_samples > 0)
+	{
+		*progress += remaining_samples;
+		SDL_SetAtomicInt(&portpingprobe_progress, *progress);
+	}
+	endpoint->sample_index = PORTPINGPROBE_ENDPOINT_PROBES;
+	endpoint->sample_inflight = false;
+	endpoint->state = PORTPINGPROBE_EP_DONE;
+	NET_PortPingProbeCloseEndpointSocket(endpoint);
+}
+
+static int NET_PortPingProbeSelectEndpoint(portpingprobe_ctx_t *ctx, int *progress)
+{
+	const double delay_sec = ctx->delay_ms / 1000.0;
 	int best_endpoint = -1;
-	int best_index = -1;
-	double best_score = 0;
-	int required_replies;
-	int round;
+	double best_score = 0.0;
 	int i;
 
-	if (!ctx)
-		return 0;
-
-	/* The socket drivers can also print on errors. Hand all messages back with the result. */
-	Con_SetThreadPrintCapture(NET_PortPingProbe_CapturePrint, ctx);
-
-	/* DNS may block for seconds on a broken resolver, so endpoint discovery is
-	 * part of the worker too. The landriver table stays alive until this thread
-	 * is joined by NET_PortPingProbe_Shutdown. */
-	for (i = 0; i < net_numlandrivers; i++)
-	{
-		portpingprobe_endpoint_t *endpoint;
-
-		if (SDL_GetAtomicInt(&portpingprobe_abort_requested))
-			goto finished;
-		if (!net_landrivers[i].initialized ||
-			!net_landrivers[i].GetAddrFromName ||
-			ctx->endpoint_count >= MAX_NET_DRIVERS)
-			continue;
-		endpoint = &ctx->endpoints[ctx->endpoint_count];
-		if (net_landrivers[i].GetAddrFromName(ctx->resolve_address,
-			&endpoint->addr) == -1)
-			continue;
-		endpoint->landriver = i;
-		endpoint->socket = INVALID_SOCKET;
-		ctx->endpoint_count++;
-	}
-
-	/* Keep the published work total stable while accounting for enabled
-	 * address families that did not resolve to a usable endpoint. */
-	progress += (ctx->enabled_endpoint_count - ctx->endpoint_count) *
-		PORTPINGPROBE_ENDPOINT_PROBES;
-	SDL_SetAtomicInt(&portpingprobe_progress, progress);
-
-	/* Select the destination first. Source-port results are meaningful only for
-	 * the exact address family and route that will be used by the connection. */
 	for (i = 0; i < ctx->endpoint_count; i++)
 	{
 		portpingprobe_endpoint_t *endpoint = &ctx->endpoints[i];
-		int sample;
+		byte packet[64];
+		int packet_size;
+		int written;
+		double now;
 
-		ctx->landriver = endpoint->landriver;
-		ctx->target_addr = endpoint->addr;
-		endpoint->socket = net_landrivers[endpoint->landriver].Open_Socket(0);
-		endpoint->query = NET_PortPingProbeDetectQuery(ctx, endpoint->socket);
-
-		for (sample = 0; sample < PORTPINGPROBE_ENDPOINT_PROBES; sample++)
+		endpoint->query = PORTPINGPROBE_QUERY_NONE;
+		endpoint->supports_challenge = false;
+		endpoint->state = PORTPINGPROBE_EP_DETECTING;
+		endpoint->getinfo_sent = false;
+		endpoint->serverinfo_sent = false;
+		endpoint->detect_local_retries = 0;
+		endpoint->detect_next_retry = 0.0;
+		endpoint->detect_rtt = 0.0;
+		endpoint->sample_index = 0;
+		endpoint->sample_inflight = false;
+		endpoint->sample_challenge[0] = '\0';
+		endpoint->sample_started = 0.0;
+		endpoint->sample_local_retries = 0;
+		endpoint->replies = 0;
+		endpoint->socket = NET_PortPingProbeOpenSocket(endpoint->landriver, 0);
+		if (endpoint->socket == INVALID_SOCKET)
 		{
-			double rtt = -1;
-
-			if (SDL_GetAtomicInt(&portpingprobe_abort_requested))
-				goto finished;
-			if (endpoint->query != PORTPINGPROBE_QUERY_NONE)
-				rtt = NET_PortPingProbeSocket(ctx, endpoint->socket, endpoint->query);
-			if (rtt >= 0)
-				endpoint->samples[endpoint->replies++] = rtt;
-			SDL_SetAtomicInt(&portpingprobe_progress, ++progress);
-
-			if (ctx->delay_ms > 0)
-				Sys_Sleep(ctx->delay_ms);
+			NET_PortPingProbeFinishEndpoint(endpoint, progress);
+			continue;
 		}
 
+		packet_size = NET_PortPingProbeBuildPacket(ctx, PORTPINGPROBE_QUERY_GETINFO,
+			"p1", packet, sizeof(packet));
+		now = NET_PortPingProbeTime();
+		endpoint->detect_started = now;
+		endpoint->detect_getinfo_sent = now;
+		written = (packet_size > 0)
+			? net_landrivers[endpoint->landriver].Write(endpoint->socket,
+				packet, packet_size, &endpoint->addr)
+			: -1;
+		if (written == packet_size)
+		{
+			endpoint->getinfo_sent = true;
+		}
+		else if (written == 0)
+		{
+			endpoint->detect_local_retries = 1;
+			endpoint->detect_next_retry = now + 0.010;
+		}
+		else
+		{
+			NET_PortPingProbeFinishEndpoint(endpoint, progress);
+		}
+	}
+
+	for (;;)
+	{
+		double now = NET_PortPingProbeTime();
+		double wait_time = PORTPINGPROBE_SELECT_SLICE;
+		fd_set readfds;
+		int active_endpoints = 0;
+		int waiting_sockets = 0;
+#ifndef _WIN32
+		sys_socket_t maxfd = 0;
+#endif
+
+		if (SDL_GetAtomicInt(&portpingprobe_abort_requested))
+			return -1;
+
+		FD_ZERO(&readfds);
+
+		for (i = 0; i < ctx->endpoint_count; i++)
+		{
+			portpingprobe_endpoint_t *endpoint = &ctx->endpoints[i];
+			net_landriver_t *ldrv;
+
+			if (endpoint->state == PORTPINGPROBE_EP_DONE)
+				continue;
+
+			ldrv = &net_landrivers[endpoint->landriver];
+			if (endpoint->state == PORTPINGPROBE_EP_DETECTING)
+			{
+				double elapsed = now - endpoint->detect_started;
+
+				if (!endpoint->getinfo_sent)
+				{
+					if (elapsed >= PORTPINGPROBE_TIMEOUT_MAX ||
+						endpoint->detect_local_retries > PORTPINGPROBE_MAX_LOCAL_SEND_RETRIES)
+					{
+						NET_PortPingProbeFinishEndpoint(endpoint, progress);
+						continue;
+					}
+					if (now >= endpoint->detect_next_retry)
+					{
+						byte packet[64];
+						int packet_size = NET_PortPingProbeBuildPacket(ctx,
+							PORTPINGPROBE_QUERY_GETINFO, "p1", packet, sizeof(packet));
+						int written = (packet_size > 0)
+							? ldrv->Write(endpoint->socket, packet, packet_size, &endpoint->addr)
+							: -1;
+						if (written == packet_size)
+						{
+							endpoint->getinfo_sent = true;
+							endpoint->detect_getinfo_sent = now;
+						}
+						else if (written == 0)
+						{
+							endpoint->detect_local_retries++;
+							endpoint->detect_next_retry = now + 0.010;
+							if (endpoint->detect_local_retries > PORTPINGPROBE_MAX_LOCAL_SEND_RETRIES)
+							{
+								NET_PortPingProbeFinishEndpoint(endpoint, progress);
+								continue;
+							}
+						}
+						else
+						{
+							NET_PortPingProbeFinishEndpoint(endpoint, progress);
+							continue;
+						}
+					}
+					if (!endpoint->getinfo_sent)
+						wait_time = q_min(wait_time, q_max(0.0, endpoint->detect_next_retry - now));
+				}
+
+				if (!endpoint->serverinfo_sent && elapsed >= PORTPINGPROBE_PROTOCOL_STAGGER &&
+					now >= endpoint->detect_next_retry)
+				{
+					int written = ldrv->Write(endpoint->socket, ctx->serverinfo_packet,
+						sizeof(ctx->serverinfo_packet), &endpoint->addr);
+					if (written == (int)sizeof(ctx->serverinfo_packet))
+					{
+						endpoint->serverinfo_sent = true;
+						endpoint->detect_serverinfo_sent = now;
+					}
+					else if (written == 0)
+					{
+						endpoint->detect_local_retries++;
+						endpoint->detect_next_retry = now + 0.010;
+						if (endpoint->detect_local_retries > PORTPINGPROBE_MAX_LOCAL_SEND_RETRIES)
+						{
+							if (!endpoint->getinfo_sent)
+							{
+								NET_PortPingProbeFinishEndpoint(endpoint, progress);
+								continue;
+							}
+							endpoint->serverinfo_sent = true;
+						}
+					}
+					else
+					{
+						NET_PortPingProbeFinishEndpoint(endpoint, progress);
+						continue;
+					}
+				}
+
+				if (elapsed >= PORTPINGPROBE_TIMEOUT_MAX)
+				{
+					NET_PortPingProbeFinishEndpoint(endpoint, progress);
+					continue;
+				}
+
+				if (!endpoint->serverinfo_sent)
+				{
+					double stagger_wait = q_max(0.0, PORTPINGPROBE_PROTOCOL_STAGGER - elapsed);
+					if (endpoint->detect_next_retry > now)
+						stagger_wait = q_max(stagger_wait, endpoint->detect_next_retry - now);
+					wait_time = q_min(wait_time, stagger_wait);
+				}
+				wait_time = q_min(wait_time, q_max(0.0, PORTPINGPROBE_TIMEOUT_MAX - elapsed));
+			}
+			else if (endpoint->state == PORTPINGPROBE_EP_SAMPLING)
+			{
+				if (endpoint->sample_inflight && now >= endpoint->sample_deadline)
+				{
+					double cooldown_end = endpoint->supports_challenge
+						? now
+						: endpoint->sample_sent + PORTPINGPROBE_TIMEOUT_MAX;
+
+					endpoint->sample_inflight = false;
+					endpoint->sample_started = 0.0;
+					endpoint->sample_local_retries = 0;
+					endpoint->sample_index++;
+					SDL_SetAtomicInt(&portpingprobe_progress, ++(*progress));
+					if (endpoint->sample_index >= PORTPINGPROBE_ENDPOINT_PROBES)
+					{
+						NET_PortPingProbeFinishEndpoint(endpoint, progress);
+						continue;
+					}
+					endpoint->next_send_time = q_max(now + delay_sec, cooldown_end);
+				}
+
+				if (!endpoint->sample_inflight)
+				{
+					if (now >= endpoint->next_send_time)
+					{
+						byte packet[64];
+						int packet_size;
+						int written;
+						double sample_timeout;
+
+						if (endpoint->sample_started <= 0.0)
+							endpoint->sample_started = now;
+
+						NET_PortPingProbeDrainSocket(endpoint->landriver, endpoint->socket);
+						if (endpoint->query == PORTPINGPROBE_QUERY_GETINFO)
+						{
+							if (endpoint->supports_challenge)
+								q_snprintf(endpoint->sample_challenge, sizeof(endpoint->sample_challenge),
+									"p%u", ++ctx->probe_token);
+							else
+								q_strlcpy(endpoint->sample_challenge, "p1", sizeof(endpoint->sample_challenge));
+						}
+						else
+						{
+							endpoint->sample_challenge[0] = '\0';
+						}
+
+						packet_size = NET_PortPingProbeBuildPacket(ctx, endpoint->query,
+							endpoint->sample_challenge, packet, sizeof(packet));
+						sample_timeout = NET_PortPingProbeAdaptiveTimeout(endpoint->detect_rtt, 0.0);
+						endpoint->sample_sent = NET_PortPingProbeTime();
+						written = (packet_size > 0)
+							? ldrv->Write(endpoint->socket, packet, packet_size, &endpoint->addr)
+							: -1;
+						if (written == 0 &&
+							endpoint->sample_local_retries < PORTPINGPROBE_MAX_LOCAL_SEND_RETRIES &&
+							(endpoint->sample_sent - endpoint->sample_started) < PORTPINGPROBE_TIMEOUT_MAX)
+						{
+							/* Bounded retry under transient local send buffer pressure. */
+							endpoint->sample_local_retries++;
+							endpoint->next_send_time = endpoint->sample_sent + 0.010;
+						}
+						else if (written != packet_size)
+						{
+							endpoint->sample_started = 0.0;
+							endpoint->sample_local_retries = 0;
+							endpoint->sample_index++;
+							SDL_SetAtomicInt(&portpingprobe_progress, ++(*progress));
+							if (endpoint->sample_index >= PORTPINGPROBE_ENDPOINT_PROBES)
+							{
+								NET_PortPingProbeFinishEndpoint(endpoint, progress);
+								continue;
+							}
+							endpoint->next_send_time = endpoint->sample_sent + delay_sec;
+						}
+						else
+						{
+							endpoint->sample_inflight = true;
+							endpoint->sample_started = 0.0;
+							endpoint->sample_local_retries = 0;
+							endpoint->sample_deadline = endpoint->sample_sent + sample_timeout;
+						}
+					}
+
+					if (!endpoint->sample_inflight)
+						wait_time = q_min(wait_time, q_max(0.0, endpoint->next_send_time - now));
+				}
+
+				if (endpoint->sample_inflight)
+					wait_time = q_min(wait_time, q_max(0.0, endpoint->sample_deadline - now));
+			}
+
+			active_endpoints++;
+			if (endpoint->socket != INVALID_SOCKET &&
+				((endpoint->state == PORTPINGPROBE_EP_DETECTING &&
+				  (endpoint->getinfo_sent || endpoint->serverinfo_sent)) ||
+				 endpoint->sample_inflight))
+			{
+#ifndef _WIN32
+				if (endpoint->socket >= FD_SETSIZE)
+				{
+					NET_PortPingProbeFinishEndpoint(endpoint, progress);
+					active_endpoints--;
+					continue;
+				}
+				if (endpoint->socket > maxfd)
+					maxfd = endpoint->socket;
+#endif
+				FD_SET(endpoint->socket, &readfds);
+				waiting_sockets++;
+			}
+		}
+
+		if (active_endpoints == 0)
+			break;
+
+		if (waiting_sockets == 0)
+		{
+			unsigned long sleep_ms = (unsigned long)(wait_time * 1000.0);
+			Sys_Sleep(CLAMP(1UL, sleep_ms, 50UL));
+			continue;
+		}
+
+		{
+			struct timeval timeout;
+			int selected;
+
+			timeout.tv_sec = (long)wait_time;
+			timeout.tv_usec = (long)((wait_time - timeout.tv_sec) * 1000000.0);
+			if (timeout.tv_sec == 0 && timeout.tv_usec <= 0)
+				timeout.tv_usec = 1;
+
+#ifdef _WIN32
+			selected = selectsocket(0, &readfds, NULL, NULL, &timeout);
+#else
+			selected = selectsocket((int)(maxfd + 1), &readfds, NULL, NULL, &timeout);
+#endif
+			if (selected == SOCKET_ERROR)
+			{
+				int err = SOCKETERRNO;
+#ifdef _WIN32
+				if (err == WSAEINTR)
+#else
+				if (err == EINTR)
+#endif
+					continue;
+				Con_DPrintf("Port ping probe endpoint select failed: %s\n", socketerror(err));
+				return -1;
+			}
+			if (selected == 0)
+				continue;
+		}
+
+		for (i = 0; i < ctx->endpoint_count; i++)
+		{
+			portpingprobe_endpoint_t *endpoint = &ctx->endpoints[i];
+			net_landriver_t *ldrv;
+			struct qsockaddr recvaddr;
+			byte recvbuf[2048];
+			int ret;
+
+			if (endpoint->state == PORTPINGPROBE_EP_DONE ||
+				endpoint->socket == INVALID_SOCKET ||
+				!FD_ISSET(endpoint->socket, &readfds))
+				continue;
+
+			ldrv = &net_landrivers[endpoint->landriver];
+			while ((ret = ldrv->Read(endpoint->socket, recvbuf, sizeof(recvbuf), &recvaddr)) > 0)
+			{
+				double reply_time = NET_PortPingProbeTime();
+
+				if (endpoint->state == PORTPINGPROBE_EP_DETECTING)
+				{
+					if (NET_PortPingProbeReplyValid(endpoint->landriver, &endpoint->addr,
+						&recvaddr, recvbuf, ret, PORTPINGPROBE_QUERY_GETINFO, NULL))
+					{
+						endpoint->query = PORTPINGPROBE_QUERY_GETINFO;
+						endpoint->supports_challenge = NET_PortPingProbeResponseHasChallenge(
+							recvbuf, ret, "p1");
+						endpoint->detect_rtt = reply_time - endpoint->detect_getinfo_sent;
+					}
+					else if (endpoint->serverinfo_sent &&
+						NET_PortPingProbeReplyValid(endpoint->landriver, &endpoint->addr,
+							&recvaddr, recvbuf, ret, PORTPINGPROBE_QUERY_SERVER_INFO, NULL))
+					{
+						endpoint->query = PORTPINGPROBE_QUERY_SERVER_INFO;
+						endpoint->supports_challenge = false;
+						endpoint->detect_rtt = reply_time - endpoint->detect_serverinfo_sent;
+					}
+					else
+					{
+						continue;
+					}
+
+					endpoint->state = PORTPINGPROBE_EP_SAMPLING;
+					endpoint->sample_index = 0;
+					endpoint->sample_inflight = false;
+					endpoint->next_send_time = reply_time + delay_sec;
+					break;
+				}
+
+				if (endpoint->state == PORTPINGPROBE_EP_SAMPLING && endpoint->sample_inflight &&
+					NET_PortPingProbeReplyValid(endpoint->landriver, &endpoint->addr,
+						&recvaddr, recvbuf, ret, endpoint->query,
+						endpoint->supports_challenge ? endpoint->sample_challenge : NULL))
+				{
+					endpoint->samples[endpoint->replies++] = reply_time - endpoint->sample_sent;
+					endpoint->sample_inflight = false;
+					endpoint->sample_index++;
+					SDL_SetAtomicInt(&portpingprobe_progress, ++(*progress));
+					if (endpoint->sample_index >= PORTPINGPROBE_ENDPOINT_PROBES)
+					{
+						NET_PortPingProbeFinishEndpoint(endpoint, progress);
+					}
+					else
+					{
+						endpoint->next_send_time = reply_time + delay_sec;
+					}
+					break;
+				}
+			}
+
+			if (ret < 0 && endpoint->state != PORTPINGPROBE_EP_DONE)
+				NET_PortPingProbeFinishEndpoint(endpoint, progress);
+		}
+	}
+
+	for (i = 0; i < ctx->endpoint_count; i++)
+	{
+		portpingprobe_endpoint_t *endpoint = &ctx->endpoints[i];
 		if (endpoint->replies >= 2)
 		{
 			double score;
@@ -905,13 +1638,450 @@ static int NET_PortPingProbeWorker(void *data)
 				net_landrivers[endpoint->landriver].name,
 				endpoint->replies, PORTPINGPROBE_ENDPOINT_PROBES);
 		}
+	}
 
-		if (endpoint->socket != INVALID_SOCKET)
+	return best_endpoint;
+}
+
+static void NET_PortPingProbeConsiderFinalist(portpingprobe_ctx_t *ctx, int finalists[PORTPINGPROBE_FINALISTS],
+	int candidate_index)
+{
+	portpingprobe_candidate_t *candidate = &ctx->candidates[candidate_index];
+	int position;
+	int move;
+
+	for (position = 0; position < ctx->finalist_count; position++)
+	{
+		if (candidate->discovery_rtt < ctx->candidates[finalists[position]].discovery_rtt)
+			break;
+	}
+
+	if (position < PORTPINGPROBE_FINALISTS)
+	{
+		if (ctx->finalist_count == PORTPINGPROBE_FINALISTS)
 		{
-			net_landrivers[endpoint->landriver].Close_Socket(endpoint->socket);
-			endpoint->socket = INVALID_SOCKET;
+			portpingprobe_candidate_t *evicted = &ctx->candidates[finalists[PORTPINGPROBE_FINALISTS - 1]];
+			if (evicted->socket != INVALID_SOCKET)
+			{
+				net_landrivers[ctx->landriver].Close_Socket(evicted->socket);
+				evicted->socket = INVALID_SOCKET;
+			}
+		}
+		else
+		{
+			ctx->finalist_count++;
+		}
+
+		for (move = ctx->finalist_count - 1; move > position; move--)
+			finalists[move] = finalists[move - 1];
+		finalists[position] = candidate_index;
+		/* Keep finalist socket open across discovery into confirmation. */
+	}
+	else if (candidate->socket != INVALID_SOCKET)
+	{
+		net_landrivers[ctx->landriver].Close_Socket(candidate->socket);
+		candidate->socket = INVALID_SOCKET;
+	}
+}
+
+static qboolean NET_PortPingProbeRunDiscovery(portpingprobe_ctx_t *ctx,
+	int finalists[PORTPINGPROBE_FINALISTS], double discovery_timeout, int *progress)
+{
+	net_landriver_t *ldrv = &net_landrivers[ctx->landriver];
+	portpingprobe_inflight_t inflight[PORTPINGPROBE_MAX_CONCURRENT];
+	int inflight_count = 0;
+	int next_candidate = 0;
+	const double base_interval = q_max(PORTPINGPROBE_MIN_SEND_INTERVAL, ctx->delay_ms / 1000.0);
+	const double max_backoff_interval = q_max(PORTPINGPROBE_MAX_BACKOFF_INTERVAL, base_interval * 4.0);
+	double send_interval = base_interval;
+	int active_concurrent = PORTPINGPROBE_MAX_CONCURRENT;
+	double next_send_time = 0.0;
+	int consecutive_timeouts = 0;
+	int consecutive_replies = 0;
+	int candidate_local_retries = 0;
+	int consecutive_local_send_fails = 0;
+	qboolean stop_launching = false;
+
+	if (ctx->query == PORTPINGPROBE_QUERY_NONE)
+		return false;
+
+	while ((!stop_launching && next_candidate < ctx->num_probes) || inflight_count > 0)
+	{
+		double now;
+		double wait_time = PORTPINGPROBE_SELECT_SLICE;
+		fd_set readfds;
+		int k;
+#ifndef _WIN32
+		sys_socket_t maxfd = 0;
+#endif
+
+		if (SDL_GetAtomicInt(&portpingprobe_abort_requested))
+			return false;
+
+		now = NET_PortPingProbeTime();
+		while (!stop_launching && next_candidate < ctx->num_probes &&
+			inflight_count < active_concurrent && now >= next_send_time)
+		{
+			int idx = next_candidate;
+			portpingprobe_candidate_t *candidate = &ctx->candidates[idx];
+			sys_socket_t sock = candidate->socket;
+			byte packet[64];
+			char challenge[24];
+			int packet_size;
+			int bind_attempt;
+			int written;
+			double sent_time;
+
+			if (sock == INVALID_SOCKET)
+			{
+				for (bind_attempt = 0; bind_attempt <= PORTPINGPROBE_BIND_RETRIES; bind_attempt++)
+				{
+					if (candidate->port <= 0)
+						break;
+					sock = NET_PortPingProbeOpenSocket(ctx->landriver, candidate->port);
+					if (sock != INVALID_SOCKET)
+					{
+#ifndef _WIN32
+						if (sock >= FD_SETSIZE)
+						{
+							ldrv->Close_Socket(sock);
+							sock = INVALID_SOCKET;
+							break;
+						}
+#endif
+						break;
+					}
+
+					if (bind_attempt < PORTPINGPROBE_BIND_RETRIES)
+					{
+						int replacement = NET_PortPingProbePickPort(ctx);
+						if (replacement <= 0)
+							break;
+						candidate->port = replacement;
+						ctx->bind_replacements++;
+					}
+				}
+
+				if (sock == INVALID_SOCKET)
+				{
+					next_candidate++;
+					candidate_local_retries = 0;
+					SDL_SetAtomicInt(&portpingprobe_progress, ++(*progress));
+					continue;
+				}
+				candidate->socket = sock;
+			}
+
+			/* Match the exact getinfo format confirmed during endpoint detection. */
+			if (ctx->query == PORTPINGPROBE_QUERY_GETINFO)
+			{
+				if (ctx->supports_challenge)
+					q_snprintf(challenge, sizeof(challenge), "p%u", ++ctx->probe_token);
+				else
+					q_strlcpy(challenge, "p1", sizeof(challenge));
+			}
+			else
+			{
+				challenge[0] = '\0';
+			}
+
+			packet_size = NET_PortPingProbeBuildPacket(ctx, ctx->query,
+				challenge[0] ? challenge : NULL, packet, sizeof(packet));
+			sent_time = NET_PortPingProbeTime();
+			written = (packet_size > 0)
+				? ldrv->Write(sock, packet, packet_size, &ctx->target_addr)
+				: -1;
+			if (written == 0)
+			{
+				/* Transient local send buffer pressure: retry the same port up to a
+				 * bounded limit without classifying it as a network timeout. */
+				candidate_local_retries++;
+				consecutive_local_send_fails++;
+				next_send_time = sent_time + send_interval;
+				now = sent_time;
+				if (consecutive_local_send_fails >= PORTPINGPROBE_DISCOVERY_MAX_CONSECUTIVE_SEND_FAILS)
+				{
+					int skipped;
+					ldrv->Close_Socket(sock);
+					candidate->socket = INVALID_SOCKET;
+					stop_launching = true;
+					ctx->discovery_stopped_early = true;
+					skipped = ctx->num_probes - next_candidate;
+					if (skipped > 0)
+					{
+						*progress += skipped;
+						SDL_SetAtomicInt(&portpingprobe_progress, *progress);
+					}
+					Con_DPrintf("Port probe discovery stopped early after %d consecutive local send failures\n",
+						consecutive_local_send_fails);
+					break;
+				}
+				if (candidate_local_retries > PORTPINGPROBE_DISCOVERY_LOCAL_SEND_RETRIES)
+				{
+					ldrv->Close_Socket(sock);
+					candidate->socket = INVALID_SOCKET;
+					next_candidate++;
+					candidate_local_retries = 0;
+					SDL_SetAtomicInt(&portpingprobe_progress, ++(*progress));
+				}
+				break;
+			}
+			if (written != packet_size)
+			{
+				ldrv->Close_Socket(sock);
+				candidate->socket = INVALID_SOCKET;
+				next_candidate++;
+				candidate_local_retries = 0;
+				SDL_SetAtomicInt(&portpingprobe_progress, ++(*progress));
+				continue;
+			}
+
+			next_candidate++;
+			candidate_local_retries = 0;
+			consecutive_local_send_fails = 0;
+			ctx->probed_ports++;
+			inflight[inflight_count].candidate_index = idx;
+			q_strlcpy(inflight[inflight_count].challenge,
+				ctx->supports_challenge ? challenge : "",
+				sizeof(inflight[inflight_count].challenge));
+			inflight[inflight_count].sent_time = sent_time;
+			inflight[inflight_count].deadline = sent_time + discovery_timeout;
+			inflight_count++;
+			next_send_time = sent_time + send_interval;
+			now = sent_time;
+		}
+
+		if (inflight_count == 0)
+		{
+			if (stop_launching || next_candidate >= ctx->num_probes)
+				break;
+			now = NET_PortPingProbeTime();
+			if (next_send_time > now)
+			{
+				unsigned long sleep_ms = (unsigned long)((next_send_time - now) * 1000.0);
+				Sys_Sleep(CLAMP(1UL, sleep_ms, 50UL));
+			}
+			continue;
+		}
+
+		now = NET_PortPingProbeTime();
+		FD_ZERO(&readfds);
+		for (k = 0; k < inflight_count; k++)
+		{
+			sys_socket_t sock = ctx->candidates[inflight[k].candidate_index].socket;
+			double remaining = inflight[k].deadline - now;
+			if (remaining < wait_time)
+				wait_time = q_max(0.0, remaining);
+#ifndef _WIN32
+			if (sock > maxfd)
+				maxfd = sock;
+#endif
+			FD_SET(sock, &readfds);
+		}
+		if (!stop_launching && next_candidate < ctx->num_probes &&
+			inflight_count < active_concurrent)
+		{
+			double until_send = next_send_time - now;
+			if (until_send < wait_time)
+				wait_time = q_max(0.0, until_send);
+		}
+
+		{
+			struct timeval timeout;
+			int selected;
+
+			timeout.tv_sec = (long)wait_time;
+			timeout.tv_usec = (long)((wait_time - timeout.tv_sec) * 1000000.0);
+			if (timeout.tv_sec == 0 && timeout.tv_usec <= 0)
+				timeout.tv_usec = 1;
+
+#ifdef _WIN32
+			selected = selectsocket(0, &readfds, NULL, NULL, &timeout);
+#else
+			selected = selectsocket((int)(maxfd + 1), &readfds, NULL, NULL, &timeout);
+#endif
+			if (selected == SOCKET_ERROR)
+			{
+				int err = SOCKETERRNO;
+#ifdef _WIN32
+				if (err == WSAEINTR)
+#else
+				if (err == EINTR)
+#endif
+					continue;
+				Con_DPrintf("Port ping probe discovery select failed: %s\n", socketerror(err));
+				return false;
+			}
+
+			if (selected > 0)
+			{
+				for (k = 0; k < inflight_count; )
+				{
+					int idx = inflight[k].candidate_index;
+					portpingprobe_candidate_t *candidate = &ctx->candidates[idx];
+					struct qsockaddr recvaddr;
+					byte recvbuf[2048];
+					qboolean got_reply = false;
+					double rtt = -1.0;
+					int ret = 0;
+
+					if (!FD_ISSET(candidate->socket, &readfds))
+					{
+						k++;
+						continue;
+					}
+
+					while ((ret = ldrv->Read(candidate->socket, recvbuf, sizeof(recvbuf), &recvaddr)) > 0)
+					{
+						double reply_time = NET_PortPingProbeTime();
+						if (NET_PortPingProbeReplyValid(ctx->landriver, &ctx->target_addr,
+							&recvaddr, recvbuf, ret, ctx->query,
+							inflight[k].challenge[0] ? inflight[k].challenge : NULL))
+						{
+							got_reply = true;
+							rtt = reply_time - inflight[k].sent_time;
+							break;
+						}
+					}
+
+					if (got_reply)
+					{
+						candidate->discovery_rtt = rtt;
+						ctx->responsive_ports++;
+						NET_PortPingProbeConsiderFinalist(ctx, finalists, idx);
+						inflight[k] = inflight[--inflight_count];
+						SDL_SetAtomicInt(&portpingprobe_progress, ++(*progress));
+						consecutive_timeouts = 0;
+						consecutive_replies++;
+						if (consecutive_replies >= 8)
+						{
+							if (send_interval > base_interval)
+								send_interval = q_max(base_interval, send_interval * 0.75);
+							if (active_concurrent < PORTPINGPROBE_MAX_CONCURRENT)
+								active_concurrent = q_min(PORTPINGPROBE_MAX_CONCURRENT, active_concurrent + 2);
+							consecutive_replies = 0;
+						}
+						continue;
+					}
+
+					if (ret < 0)
+					{
+						ldrv->Close_Socket(candidate->socket);
+						candidate->socket = INVALID_SOCKET;
+						inflight[k] = inflight[--inflight_count];
+						SDL_SetAtomicInt(&portpingprobe_progress, ++(*progress));
+						continue;
+					}
+
+					k++;
+				}
+			}
+		}
+
+		now = NET_PortPingProbeTime();
+		for (k = 0; k < inflight_count; )
+		{
+			if (now >= inflight[k].deadline)
+			{
+				int idx = inflight[k].candidate_index;
+				portpingprobe_candidate_t *candidate = &ctx->candidates[idx];
+				if (candidate->socket != INVALID_SOCKET)
+				{
+					ldrv->Close_Socket(candidate->socket);
+					candidate->socket = INVALID_SOCKET;
+				}
+				inflight[k] = inflight[--inflight_count];
+				SDL_SetAtomicInt(&portpingprobe_progress, ++(*progress));
+				consecutive_replies = 0;
+				consecutive_timeouts++;
+
+				if (consecutive_timeouts >= 3 && (consecutive_timeouts % 3) == 0)
+				{
+					send_interval = q_max(base_interval,
+						q_min(max_backoff_interval, send_interval * 1.5));
+					active_concurrent = q_max(PORTPINGPROBE_MIN_CONCURRENT, active_concurrent - 2);
+				}
+
+				if (!stop_launching && consecutive_timeouts >= PORTPINGPROBE_CONSECUTIVE_TIMEOUT_CUTOFF)
+				{
+					int skipped = ctx->num_probes - next_candidate;
+					stop_launching = true;
+					ctx->discovery_stopped_early = true;
+					if (skipped > 0)
+					{
+						*progress += skipped;
+						SDL_SetAtomicInt(&portpingprobe_progress, *progress);
+					}
+					Con_DPrintf("Port probe discovery stopped early after %d consecutive timeouts (%d/%d probed, %d responsive)\n",
+						consecutive_timeouts, ctx->probed_ports, ctx->num_probes, ctx->responsive_ports);
+				}
+				continue;
+			}
+			k++;
 		}
 	}
+
+	if (ctx->bind_replacements > 0)
+		Con_DPrintf("Port probe replaced %d unavailable source ports during discovery\n",
+			ctx->bind_replacements);
+
+	return true;
+}
+
+static int NET_PortPingProbeWorker(void *data)
+{
+	portpingprobe_ctx_t *ctx = data;
+	int finalists[PORTPINGPROBE_FINALISTS];
+	int progress = 0;
+	int best_endpoint = -1;
+	double adaptive_timeout = PORTPINGPROBE_TIMEOUT_MAX;
+	int required_replies;
+	int max_misses;
+	int unused_finalist_slots;
+	int round;
+	int i;
+
+	if (!ctx)
+		return 0;
+
+	/* The socket drivers can also print on errors. Hand all messages back with the result. */
+	Con_SetThreadPrintCapture(NET_PortPingProbe_CapturePrint, ctx);
+
+	/* DNS may block for seconds on a broken resolver, so endpoint discovery is
+	 * part of the worker too. The landriver table stays alive until this thread
+	 * is joined by NET_PortPingProbe_Shutdown. */
+	for (i = 0; i < net_numlandrivers; i++)
+	{
+		portpingprobe_endpoint_t *endpoint;
+
+		if (SDL_GetAtomicInt(&portpingprobe_abort_requested))
+			goto finished;
+		if (!net_landrivers[i].initialized ||
+			!net_landrivers[i].GetAddrFromName ||
+			!NET_PortPingProbeLandriverMatchesHostKind(&net_landrivers[i], ctx->address_kind) ||
+			ctx->endpoint_count >= MAX_NET_DRIVERS)
+			continue;
+		endpoint = &ctx->endpoints[ctx->endpoint_count];
+		if (net_landrivers[i].GetAddrFromName(ctx->resolve_address,
+			&endpoint->addr) == -1)
+			continue;
+		endpoint->landriver = i;
+		endpoint->socket = INVALID_SOCKET;
+		ctx->endpoint_count++;
+	}
+
+	/* Keep the published work total stable while accounting for enabled
+	 * address families that did not resolve to a usable endpoint. */
+	progress += (ctx->enabled_endpoint_count - ctx->endpoint_count) *
+		PORTPINGPROBE_ENDPOINT_PROBES;
+	SDL_SetAtomicInt(&portpingprobe_progress, progress);
+
+	/* Select the destination first (probing resolved families in parallel).
+	 * Source-port results are meaningful only for the exact address family and
+	 * route that will be used by the connection. */
+	best_endpoint = NET_PortPingProbeSelectEndpoint(ctx, &progress);
+	if (SDL_GetAtomicInt(&portpingprobe_abort_requested))
+		goto finished;
 
 	if (best_endpoint < 0)
 	{
@@ -924,51 +2094,65 @@ static int NET_PortPingProbeWorker(void *data)
 	ctx->landriver = ctx->endpoints[best_endpoint].landriver;
 	ctx->target_addr = ctx->endpoints[best_endpoint].addr;
 	ctx->query = ctx->endpoints[best_endpoint].query;
-	Con_DPrintf("Port ping probe selected %s via %s using %s replies\n",
+	ctx->supports_challenge = ctx->endpoints[best_endpoint].supports_challenge;
+	adaptive_timeout = NET_PortPingProbeAdaptiveTimeout(
+		ctx->endpoints[best_endpoint].median_rtt,
+		ctx->endpoints[best_endpoint].jitter);
+	ctx->adaptive_timeout = adaptive_timeout;
+	Con_DPrintf("Port ping probe selected %s via %s using %s replies%s (adaptive timeout %.0f ms)\n",
 		net_landrivers[ctx->landriver].AddrToString(&ctx->target_addr, false),
 		net_landrivers[ctx->landriver].name,
-		ctx->query == PORTPINGPROBE_QUERY_GETINFO ? "getinfo" : "NetQuake server-info");
+		ctx->query == PORTPINGPROBE_QUERY_GETINFO ? "getinfo" : "NetQuake server-info",
+		ctx->supports_challenge ? " with challenge" : "",
+		adaptive_timeout * 1000.0);
 
-	for (i = 0; i < ctx->num_probes; i++)
+	if (ctx->background && ctx->origin_landriver >= 0)
 	{
-		portpingprobe_candidate_t *candidate = &ctx->candidates[i];
-		int position;
-		int move;
-
-		if (SDL_GetAtomicInt(&portpingprobe_abort_requested))
-			goto finished;
-
-		candidate->discovery_rtt = NET_PortPingProbeSingle(ctx, candidate->port, ctx->query);
-		SDL_SetAtomicInt(&portpingprobe_progress, ++progress);
-		if (candidate->discovery_rtt >= 0)
+		int baseline_ep = -1;
+		for (i = 0; i < ctx->endpoint_count; i++)
 		{
-			ctx->responsive_ports++;
-			for (position = 0; position < ctx->finalist_count; position++)
+			if (ctx->endpoints[i].landriver == ctx->origin_landriver &&
+				ctx->endpoints[i].query != PORTPINGPROBE_QUERY_NONE)
 			{
-				if (candidate->discovery_rtt < ctx->candidates[finalists[position]].discovery_rtt)
-					break;
-			}
-			if (position < PORTPINGPROBE_FINALISTS)
-			{
-				if (ctx->finalist_count < PORTPINGPROBE_FINALISTS)
-					ctx->finalist_count++;
-				for (move = ctx->finalist_count - 1; move > position; move--)
-					finalists[move] = finalists[move - 1];
-				finalists[position] = i;
+				baseline_ep = i;
+				break;
 			}
 		}
-
-		if (ctx->delay_ms > 0)
-			Sys_Sleep(ctx->delay_ms);
+		if (baseline_ep >= 0)
+		{
+			double ep_timeout = NET_PortPingProbeAdaptiveTimeout(
+				ctx->endpoints[baseline_ep].median_rtt,
+				ctx->endpoints[baseline_ep].jitter);
+			ctx->baseline_landriver = ctx->endpoints[baseline_ep].landriver;
+			ctx->baseline_target_addr = ctx->endpoints[baseline_ep].addr;
+			ctx->baseline_query = ctx->endpoints[baseline_ep].query;
+			ctx->baseline_supports_challenge = ctx->endpoints[baseline_ep].supports_challenge;
+			if (ep_timeout > ctx->adaptive_timeout)
+				ctx->adaptive_timeout = ep_timeout;
+		}
 	}
 
-	for (i = 0; i < ctx->finalist_count; i++)
+	if (!NET_PortPingProbeRunDiscovery(ctx, finalists, adaptive_timeout, &progress))
+		goto finished;
+
+	NET_PortPingProbeComputeDiscoverySpread(ctx);
+
+	unused_finalist_slots = q_min(ctx->num_probes, PORTPINGPROBE_FINALISTS) - ctx->finalist_count;
+	if (unused_finalist_slots > 0)
 	{
-		portpingprobe_candidate_t *candidate = &ctx->candidates[finalists[i]];
-		candidate->socket = net_landrivers[ctx->landriver].Open_Socket(candidate->port);
+		progress += unused_finalist_slots * ctx->port_probes;
+		SDL_SetAtomicInt(&portpingprobe_progress, progress);
 	}
 
-	/* Rotate the starting candidate each round so temporal changes do not favor one port. */
+	/* Mode 1 requires 100% confirmation replies before interrupting an active
+	 * connection so a 4/5 finalist never crowds out a reliable 5/5 finalist.
+	 * Mode 2 retains the 80% threshold. */
+	required_replies = ctx->background
+		? ctx->port_probes
+		: (ctx->port_probes * 4 + 4) / 5;
+	max_misses = ctx->port_probes - required_replies;
+
+	/* Serial, rotating confirmation rounds preserve clean median/jitter scoring. */
 	for (round = 0; round < ctx->port_probes; round++)
 	{
 		int offset;
@@ -976,27 +2160,75 @@ static int NET_PortPingProbeWorker(void *data)
 		{
 			int slot = (offset + round) % ctx->finalist_count;
 			portpingprobe_candidate_t *candidate = &ctx->candidates[finalists[slot]];
+			char challenge[24];
+			double sent_time = 0.0;
+			qboolean send_failed = false;
 			double rtt = -1;
 
 			if (SDL_GetAtomicInt(&portpingprobe_abort_requested))
 				goto finished;
-			if (candidate->socket != INVALID_SOCKET)
-				rtt = NET_PortPingProbeSocket(ctx, candidate->socket, ctx->query);
+			if (candidate->eliminated || candidate->socket == INVALID_SOCKET)
+			{
+				SDL_SetAtomicInt(&portpingprobe_progress, ++progress);
+				continue;
+			}
+
+			if (!ctx->supports_challenge && candidate->cooldown_until > 0.0)
+			{
+				NET_PortPingProbeWaitUntilInterruptible(candidate->cooldown_until);
+				candidate->cooldown_until = 0.0;
+				if (SDL_GetAtomicInt(&portpingprobe_abort_requested))
+					goto finished;
+			}
+
+			if (ctx->query == PORTPINGPROBE_QUERY_GETINFO)
+			{
+				if (ctx->supports_challenge)
+					q_snprintf(challenge, sizeof(challenge), "p%u", ++ctx->probe_token);
+				else
+					q_strlcpy(challenge, "p1", sizeof(challenge));
+			}
+			else
+				challenge[0] = '\0';
+
+			rtt = NET_PortPingProbeSocket(ctx, candidate->socket, ctx->query,
+				challenge[0] ? challenge : NULL, ctx->supports_challenge,
+				adaptive_timeout, true, &sent_time, &send_failed);
 			if (rtt >= 0 && candidate->replies < PORTPINGPROBE_MAX_PORT_PROBES)
+			{
 				candidate->samples[candidate->replies++] = rtt;
+			}
+			else
+			{
+				candidate->misses++;
+				if (candidate->misses > max_misses)
+				{
+					candidate->eliminated = true;
+					net_landrivers[ctx->landriver].Close_Socket(candidate->socket);
+					candidate->socket = INVALID_SOCKET;
+				}
+				else if (!send_failed && !ctx->supports_challenge && sent_time > 0.0)
+				{
+					/* Without a challenge ID, wait out any late reply from this
+					 * timed-out probe before reusing this socket on the next round. */
+					candidate->cooldown_until = sent_time + PORTPINGPROBE_TIMEOUT_MAX;
+				}
+			}
 			SDL_SetAtomicInt(&portpingprobe_progress, ++progress);
 
 			if (ctx->delay_ms > 0)
-				Sys_Sleep(ctx->delay_ms);
+				NET_PortPingProbeSleepInterruptible(ctx->delay_ms);
 		}
 	}
 
-	required_replies = (ctx->port_probes * 4 + 4) / 5; /* at least 80 percent */
+	ctx->confirmed_count = 0;
 	for (i = 0; i < ctx->finalist_count; i++)
 	{
 		int index = finalists[i];
 		portpingprobe_candidate_t *candidate = &ctx->candidates[index];
-		double score;
+		portpingprobe_confirmed_t entry;
+		int pos;
+		int move;
 
 		if (candidate->replies < required_replies)
 		{
@@ -1005,41 +2237,58 @@ static int NET_PortPingProbeWorker(void *data)
 			continue;
 		}
 		NET_PortPingProbeCalculateStats(candidate);
-		score = candidate->median_rtt + candidate->jitter;
-		Con_DPrintf("Port probe finalist %d: discovery %.2f ms, median %.2f ms, jitter %.2f ms (%d/%d replies)\n",
-			candidate->port, candidate->discovery_rtt * 1000.0,
-			candidate->median_rtt * 1000.0, candidate->jitter * 1000.0,
-			candidate->replies, ctx->port_probes);
-		if (best_index < 0 || score < best_score ||
-			(score == best_score && candidate->replies > ctx->candidates[best_index].replies))
+		entry.port = candidate->port;
+		entry.discovery_rtt = candidate->discovery_rtt;
+		entry.median_rtt = candidate->median_rtt;
+		entry.min_rtt = candidate->min_rtt;
+		entry.jitter = candidate->jitter;
+		entry.replies = candidate->replies;
+		entry.score = candidate->median_rtt + candidate->jitter;
+		entry.socket = candidate->socket;
+		candidate->socket = INVALID_SOCKET;
+
+		Con_DPrintf("Port probe finalist %d: discovery %.2f ms, median %.2f ms, min %.2f ms, jitter %.2f ms (%d/%d replies)\n",
+			entry.port, entry.discovery_rtt * 1000.0,
+			entry.median_rtt * 1000.0, entry.min_rtt * 1000.0,
+			entry.jitter * 1000.0,
+			entry.replies, ctx->port_probes);
+
+		for (pos = 0; pos < ctx->confirmed_count; pos++)
 		{
-			best_index = index;
-			best_score = score;
+			if (entry.score < ctx->confirmed[pos].score ||
+				(entry.score == ctx->confirmed[pos].score &&
+				 entry.replies > ctx->confirmed[pos].replies))
+				break;
 		}
+		for (move = ctx->confirmed_count; move > pos; move--)
+			ctx->confirmed[move] = ctx->confirmed[move - 1];
+		ctx->confirmed[pos] = entry;
+		ctx->confirmed_count++;
 	}
 
-	if (best_index >= 0)
+	if (ctx->confirmed_count > 0 && !ctx->background)
 	{
-		portpingprobe_candidate_t *best = &ctx->candidates[best_index];
-		ctx->best_port = best->port;
-		ctx->best_rtt = best->median_rtt;
-		ctx->best_jitter = best->jitter;
-		ctx->best_replies = best->replies;
-		ctx->best_socket = best->socket;
-		best->socket = INVALID_SOCKET;
+		ctx->best_port = ctx->confirmed[0].port;
+		ctx->best_rtt = ctx->confirmed[0].median_rtt;
+		ctx->best_min_rtt = ctx->confirmed[0].min_rtt;
+		ctx->best_jitter = ctx->confirmed[0].jitter;
+		ctx->best_replies = ctx->confirmed[0].replies;
+		ctx->best_socket = ctx->confirmed[0].socket;
+		ctx->confirmed[0].socket = INVALID_SOCKET;
+		for (i = 1; i < ctx->confirmed_count; i++)
+		{
+			if (ctx->confirmed[i].socket != INVALID_SOCKET)
+			{
+				net_landrivers[ctx->landriver].Close_Socket(ctx->confirmed[i].socket);
+				ctx->confirmed[i].socket = INVALID_SOCKET;
+			}
+		}
 	}
 
 finished:
 	for (i = 0; i < ctx->endpoint_count; i++)
-	{
-		portpingprobe_endpoint_t *endpoint = &ctx->endpoints[i];
-		if (endpoint->socket != INVALID_SOCKET)
-		{
-			net_landrivers[endpoint->landriver].Close_Socket(endpoint->socket);
-			endpoint->socket = INVALID_SOCKET;
-		}
-	}
-	if (ctx->candidates)
+		NET_PortPingProbeCloseEndpointSocket(&ctx->endpoints[i]);
+	if (ctx->candidates && ctx->landriver >= 0 && ctx->landriver < net_numlandrivers)
 	{
 		for (i = 0; i < ctx->num_probes; i++)
 		{
@@ -1053,21 +2302,628 @@ finished:
 
 	if (SDL_GetAtomicInt(&portpingprobe_abort_requested))
 	{
-		if (ctx->best_socket != INVALID_SOCKET)
+		if (ctx->landriver >= 0 && ctx->landriver < net_numlandrivers)
 		{
-			net_landrivers[ctx->landriver].Close_Socket(ctx->best_socket);
-			ctx->best_socket = INVALID_SOCKET;
+			if (ctx->best_socket != INVALID_SOCKET)
+			{
+				net_landrivers[ctx->landriver].Close_Socket(ctx->best_socket);
+				ctx->best_socket = INVALID_SOCKET;
+			}
+			for (i = 0; i < ctx->confirmed_count; i++)
+			{
+				if (ctx->confirmed[i].socket != INVALID_SOCKET)
+				{
+					net_landrivers[ctx->landriver].Close_Socket(ctx->confirmed[i].socket);
+					ctx->confirmed[i].socket = INVALID_SOCKET;
+				}
+			}
 		}
-		SDL_SetAtomicInt(&portpingprobe_status, PORTPINGPROBE_ABORT);
-	}
-	else
-	{
-		SDL_SetAtomicInt(&portpingprobe_status, PORTPINGPROBE_COMPLETED);
+		ctx->worker_aborted = true;
 	}
 
+	/* Keep portpingprobe_status at PROBING/ABORT until the main thread joins this
+	 * worker and publishes portpingprobe_result, so COMPLETED always implies a
+	 * joined context and a valid result. */
 	Con_SetThreadPrintCapture(NULL, NULL);
 	SDL_SetAtomicInt(&portpingprobe_worker_running, 0);
 	return 0;
+}
+
+static void NET_PortPingProbe_ReapFinishedContext(void)
+{
+	portpingprobe_ctx_t *ctx = portpingprobe_ctx;
+
+	if (!ctx || SDL_GetAtomicInt(&portpingprobe_worker_running))
+		return;
+
+	portpingprobe_ctx = NULL;
+	if (ctx->thread)
+	{
+		SDL_WaitThread(ctx->thread, NULL);
+		ctx->thread = NULL;
+	}
+	if (portpingprobe_console_inline)
+	{
+		Con_SafePrintf("\n");
+		portpingprobe_console_inline = false;
+	}
+	NET_PortPingProbe_FreeContext(ctx);
+	SDL_SetAtomicInt(&portpingprobe_abort_requested, 0);
+	SDL_SetAtomicInt(&portpingprobe_progress, 0);
+	portpingprobe_last_percent = -1;
+	portpingprobe_abort_quiet = false;
+}
+
+typedef struct portpingprobe_rank_item_s
+{
+	double abs_diff;
+	int sign;
+} portpingprobe_rank_item_t;
+
+static int NET_PortPingProbeCompareRankItem(const void *a, const void *b)
+{
+	double da = ((const portpingprobe_rank_item_t *)a)->abs_diff;
+	double db = ((const portpingprobe_rank_item_t *)b)->abs_diff;
+	if (da < db)
+		return -1;
+	if (da > db)
+		return 1;
+	return 0;
+}
+
+qboolean NET_PortPingProbe_IsPairing(void)
+{
+	return portpingprobe_ctx != NULL && portpingprobe_ctx->pairing.active;
+}
+
+static qboolean NET_PortPingProbe_TryConsumePairedLiveReply(const qsocket_t *sock,
+	const struct qsockaddr *recvaddr, const byte *data, int length)
+{
+	portpingprobe_ctx_t *ctx = portpingprobe_ctx;
+	portpingprobe_paired_t *p;
+	double rtt;
+
+	if (!ctx || !ctx->pairing.active || !ctx->pairing.inflight ||
+		ctx->pairing.live_replied || !sock || sock != ctx->origin_netcon)
+		return false;
+
+	p = &ctx->pairing;
+	if (!NET_PortPingProbeReplyValid(ctx->baseline_landriver, &ctx->baseline_target_addr,
+		recvaddr, data, length, ctx->baseline_query,
+		ctx->baseline_supports_challenge ? p->live_challenge : NULL))
+		return false;
+
+	rtt = NET_PortPingProbeTime() - p->sent_time;
+	if (rtt < 0.0)
+		rtt = 0.0;
+	p->live_rtt = rtt;
+	p->live_replied = true;
+	return true;
+}
+
+static qboolean NET_PortPingProbeEvaluatePaired(const portpingprobe_paired_t *p,
+	qboolean sustained_loss, int cur_loss,
+	double *out_live_min, double *out_cand_min, double *out_mean_diff,
+	qboolean *out_loss_recovery, qboolean *out_try_next,
+	char *reason, size_t reason_size)
+{
+	double sorted_diff[PORTPINGPROBE_PAIRED_PROBES];
+	double sorted_live[PORTPINGPROBE_PAIRED_PROBES];
+	double sorted_cand[PORTPINGPROBE_PAIRED_PROBES];
+	portpingprobe_rank_item_t ranked[PORTPINGPROBE_PAIRED_PROBES];
+	double live_median = 0.0;
+	double live_mad = 0.0;
+	double cand_median = 0.0;
+	double cand_mad = 0.0;
+	double live_min = 0.0;
+	double cand_min = 0.0;
+	double mean_diff = 0.0;
+	double median_diff = 0.0;
+	double trimmed_diff = 0.0;
+	double wilcoxon_z = 0.0;
+	int wins = 0;
+	int losses = 0;
+	int nz_count = 0;
+	int n;
+	int i;
+
+	if (out_live_min)
+		*out_live_min = 0.0;
+	if (out_cand_min)
+		*out_cand_min = 0.0;
+	if (out_mean_diff)
+		*out_mean_diff = 0.0;
+	if (out_loss_recovery)
+		*out_loss_recovery = false;
+	if (out_try_next)
+		*out_try_next = false;
+
+	if (!p)
+		return false;
+
+	if (p->live_replies > 0)
+	{
+		memcpy(sorted_live, p->live_samples, (size_t)p->live_replies * sizeof(sorted_live[0]));
+		qsort(sorted_live, (size_t)p->live_replies, sizeof(sorted_live[0]), NET_PortPingProbeCompareDouble);
+		live_min = sorted_live[0];
+		NET_PortPingProbeCalculateSampleStats(p->live_samples, p->live_replies, &live_median, &live_mad);
+		if (out_live_min)
+			*out_live_min = live_min;
+	}
+
+	if (p->cand_replies > 0)
+	{
+		memcpy(sorted_cand, p->cand_samples, (size_t)p->cand_replies * sizeof(sorted_cand[0]));
+		qsort(sorted_cand, (size_t)p->cand_replies, sizeof(sorted_cand[0]), NET_PortPingProbeCompareDouble);
+		cand_min = sorted_cand[0];
+		NET_PortPingProbeCalculateSampleStats(p->cand_samples, p->cand_replies, &cand_median, &cand_mad);
+		if (out_cand_min)
+			*out_cand_min = cand_min;
+	}
+
+	n = p->both_count;
+	if (n < PORTPINGPROBE_PAIRED_MIN_BOTH ||
+		p->cand_replies < PORTPINGPROBE_PAIRED_MIN_CAND_REPLIES ||
+		p->cand_replies < q_min(PORTPINGPROBE_PAIRED_PROBES - 1, p->live_replies))
+	{
+		if (out_try_next && p->cand_replies < p->live_replies)
+			*out_try_next = true;
+		q_snprintf(reason, reason_size,
+			"insufficient paired replies (live %d/%d, candidate %d/%d, paired %d/%d)",
+			p->live_replies, PORTPINGPROBE_PAIRED_PROBES,
+			p->cand_replies, PORTPINGPROBE_PAIRED_PROBES,
+			n, PORTPINGPROBE_PAIRED_PROBES);
+		return false;
+	}
+
+	memcpy(sorted_diff, p->diff_samples, (size_t)n * sizeof(sorted_diff[0]));
+	qsort(sorted_diff, (size_t)n, sizeof(sorted_diff[0]), NET_PortPingProbeCompareDouble);
+	for (i = 0; i < n; i++)
+	{
+		mean_diff += sorted_diff[i];
+		if (sorted_diff[i] > 0.0005)
+			wins++;
+		else if (sorted_diff[i] < -0.0005)
+			losses++;
+		if (fabs(sorted_diff[i]) > 0.00025)
+		{
+			ranked[nz_count].abs_diff = fabs(sorted_diff[i]);
+			ranked[nz_count].sign = sorted_diff[i] > 0.0 ? 1 : -1;
+			nz_count++;
+		}
+	}
+	mean_diff /= (double)n;
+	median_diff = (n & 1) ? sorted_diff[n / 2] : (sorted_diff[n / 2 - 1] + sorted_diff[n / 2]) * 0.5;
+	for (i = 1; i < n - 1; i++)
+		trimmed_diff += sorted_diff[i];
+	trimmed_diff /= (double)(n - 2);
+
+	if (out_mean_diff)
+		*out_mean_diff = mean_diff;
+
+	if (nz_count > 0)
+	{
+		double w_plus = 0.0;
+		double mu;
+		double sd;
+
+		qsort(ranked, (size_t)nz_count, sizeof(ranked[0]), NET_PortPingProbeCompareRankItem);
+		i = 0;
+		while (i < nz_count)
+		{
+			int j = i + 1;
+			double avg_rank;
+			int k;
+
+			while (j < nz_count && fabs(ranked[j].abs_diff - ranked[i].abs_diff) <= 1e-6)
+				j++;
+			avg_rank = ((double)(i + 1) + (double)j) * 0.5;
+			for (k = i; k < j; k++)
+			{
+				if (ranked[k].sign > 0)
+					w_plus += avg_rank;
+			}
+			i = j;
+		}
+		mu = (double)nz_count * (double)(nz_count + 1) * 0.25;
+		sd = sqrt((double)nz_count * (double)(nz_count + 1) * (double)(2 * nz_count + 1) / 24.0);
+		if (sd > 0.0)
+			wilcoxon_z = (w_plus - mu) / sd;
+	}
+
+	Con_DPrintf("Port probe paired result (%d/%d pairs, live %d/%d, cand %d/%d): mean %+.2f ms, trimmed %+.2f ms, median %+.2f ms, z=%.2f (wins %d, losses %d), min %.1f vs %.1f ms, jitter %.1f vs %.1f ms, loss %d%%%s\n",
+		n, PORTPINGPROBE_PAIRED_PROBES,
+		p->live_replies, PORTPINGPROBE_PAIRED_PROBES,
+		p->cand_replies, PORTPINGPROBE_PAIRED_PROBES,
+		mean_diff * 1000.0, trimmed_diff * 1000.0, median_diff * 1000.0,
+		wilcoxon_z, wins, losses,
+		live_min * 1000.0, cand_min * 1000.0,
+		live_mad * 1000.0, cand_mad * 1000.0,
+		cur_loss, sustained_loss ? " (sustained)" : "");
+
+	if (cand_mad > live_mad + PORTPINGPROBE_MAX_JITTER_REGRESSION)
+	{
+		if (out_try_next)
+			*out_try_next = true;
+		q_snprintf(reason, reason_size,
+			"candidate jitter regressed in paired test (cand %.2f ms vs live %.2f ms)",
+			cand_mad * 1000.0, live_mad * 1000.0);
+		return false;
+	}
+
+	if (mean_diff >= PORTPINGPROBE_MIN_RECONNECT_GAIN)
+	{
+		qboolean consistent = (nz_count >= 6 &&
+			wilcoxon_z >= PORTPINGPROBE_PAIRED_WILCOXON_Z &&
+			median_diff >= PORTPINGPROBE_PAIRED_MEDIAN_MIN &&
+			trimmed_diff >= PORTPINGPROBE_PAIRED_MEDIAN_MIN);
+		qboolean pure_uplink = (losses == 0 && wins >= 2 &&
+			trimmed_diff >= PORTPINGPROBE_MIN_RECONNECT_GAIN);
+		if (consistent || pure_uplink)
+			return true;
+	}
+
+	if (sustained_loss &&
+		p->cand_replies >= PORTPINGPROBE_PAIRED_PROBES - 1 &&
+		p->cand_replies >= p->live_replies &&
+		mean_diff >= -0.002 &&
+		median_diff >= -0.005)
+	{
+		if (out_loss_recovery)
+			*out_loss_recovery = true;
+		return true;
+	}
+
+	q_snprintf(reason, reason_size,
+		"paired test showed no consistent gain (mean %+.2f ms, trimmed %+.2f ms, median %+.2f ms, z=%.2f)",
+		mean_diff * 1000.0, trimmed_diff * 1000.0, median_diff * 1000.0, wilcoxon_z);
+	return false;
+}
+
+static void NET_PortPingProbe_FinishMode1(portpingprobe_ctx_t *ctx, int selected,
+	double live_min, double cand_min, double mean_diff,
+	qboolean loss_recovery, const char *keep_reason)
+{
+	char display_addr[MAX_SERVER_ADDRESS_LEN * 2];
+
+	if (!ctx)
+		return;
+
+	portpingprobe_ctx = NULL;
+	NET_HostnameCache_FormatDetailedDisplay(ctx->connect_addr, net_hostport,
+		display_addr, sizeof(display_addr));
+
+	if (selected >= 0 && selected < ctx->confirmed_count)
+	{
+		portpingprobe_confirmed_t *winner = &ctx->confirmed[selected];
+
+		portpingprobe_result.valid = true;
+		portpingprobe_result.has_target = ctx->landriver >= 0 &&
+			ctx->landriver < net_numlandrivers && ctx->query != PORTPINGPROBE_QUERY_NONE;
+		portpingprobe_result.resolution_failed = ctx->endpoint_count == 0;
+		q_strlcpy(portpingprobe_result.connect_addr, ctx->connect_addr, sizeof(portpingprobe_result.connect_addr));
+		portpingprobe_result.landriver = ctx->landriver;
+		portpingprobe_result.target_addr = ctx->target_addr;
+		portpingprobe_result.port_probes = ctx->port_probes;
+		portpingprobe_result.responsive_ports = ctx->responsive_ports;
+		portpingprobe_result.best_port = winner->port;
+		portpingprobe_result.best_rtt = cand_min > 0.0 ? cand_min : winner->median_rtt;
+		portpingprobe_result.best_jitter = winner->jitter;
+		portpingprobe_result.best_replies = winner->replies;
+		portpingprobe_result.has_socket = winner->socket != INVALID_SOCKET;
+		portpingprobe_result.best_socket = winner->socket;
+		winner->socket = INVALID_SOCKET;
+
+		Con_DPrintf("Port probe completed for %s via %s: source port %d (paired rank #%d, gain %+.2f ms, %d/%d confirmation replies, %d responsive ports)\n",
+			display_addr,
+			net_landrivers[ctx->landriver].name,
+			winner->port, selected + 1, mean_diff * 1000.0,
+			winner->replies, ctx->port_probes, ctx->responsive_ports);
+
+		if (!loss_recovery && mean_diff >= PORTPINGPROBE_MIN_RECONNECT_GAIN)
+		{
+			int best_ms = (int)((cand_min > 0.0 ? cand_min : winner->min_rtt) * 1000.0 + 0.5);
+			int gain_ms = (int)(mean_diff * 1000.0 + 0.5);
+			int cur_ms;
+			if (gain_ms < 1)
+				gain_ms = 1;
+			cur_ms = best_ms + gain_ms;
+			Con_Printf("Better route found - %d -> %d ms (-%d ms). Reconnecting...\n",
+				cur_ms, best_ms, gain_ms);
+		}
+		else
+		{
+			Con_Printf("Better route found (port %d, %.0f ms). Reconnecting...\n",
+				winner->port, (cand_min > 0.0 ? cand_min : winner->median_rtt) * 1000.0);
+		}
+
+		SDL_SetAtomicInt(&portpingprobe_status, PORTPINGPROBE_COMPLETED);
+		Cbuf_AddText(va("connect \"%s\"\n", ctx->connect_addr));
+	}
+	else
+	{
+		Con_DPrintf("Port probe keeping current connection: %s\n",
+			(keep_reason && keep_reason[0]) ? keep_reason : "current connection is already optimal");
+		if (live_min > 0.0)
+			Con_Printf("Port probe complete - current connection retained (%.0f ms).\n",
+				live_min * 1000.0);
+		else
+			Con_Printf("Port probe complete - no meaningful improvement found.\n");
+
+		NET_PortPingProbe_ClearResult();
+		SDL_SetAtomicInt(&portpingprobe_status, PORTPINGPROBE_IDLE);
+	}
+
+	NET_PortPingProbe_FreeContext(ctx);
+	SDL_SetAtomicInt(&portpingprobe_abort_requested, 0);
+	SDL_SetAtomicInt(&portpingprobe_progress, 0);
+	portpingprobe_last_percent = -1;
+	portpingprobe_console_inline = false;
+	portpingprobe_abort_quiet = false;
+}
+
+static void NET_PortPingProbe_StartPairingCandidate(portpingprobe_ctx_t *ctx, int cand_index)
+{
+	portpingprobe_paired_t *p = &ctx->pairing;
+	int tried = p->candidates_tried + 1;
+
+	memset(p, 0, sizeof(*p));
+	p->active = true;
+	p->cand_index = cand_index;
+	p->candidates_tried = tried;
+	p->next_send_time = NET_PortPingProbeTime();
+	if (ctx->confirmed[cand_index].socket != INVALID_SOCKET)
+		NET_PortPingProbeDrainSocket(ctx->landriver, ctx->confirmed[cand_index].socket);
+	Con_DPrintf("Port probe starting paired verification on finalist %d (rank #%d, %d pairs)\n",
+		ctx->confirmed[cand_index].port, cand_index + 1, PORTPINGPROBE_PAIRED_PROBES);
+}
+
+void NET_PortPingProbe_PollPairing(void)
+{
+	portpingprobe_ctx_t *ctx = portpingprobe_ctx;
+	portpingprobe_paired_t *p;
+	portpingprobe_confirmed_t *cand;
+	double now;
+
+	if (!ctx || !ctx->pairing.active)
+		return;
+
+	if (SDL_GetAtomicInt(&portpingprobe_abort_requested) ||
+		NET_PortPingProbe_GetStatus() == PORTPINGPROBE_ABORT ||
+		cls.state != ca_connected ||
+		ctx->connect_gen != portpingprobe_conn_gen ||
+		cls.netcon != ctx->origin_netcon ||
+		!cls.netcon || cls.netcon->disconnected ||
+		cls.netcon->socket == INVALID_SOCKET ||
+		cls.netcon->landriver != ctx->baseline_landriver)
+	{
+		qboolean was_aborted = SDL_GetAtomicInt(&portpingprobe_abort_requested) != 0 ||
+			NET_PortPingProbe_GetStatus() == PORTPINGPROBE_ABORT;
+		qboolean quiet = portpingprobe_abort_quiet;
+
+		NET_PortPingProbe_ReapFinishedContext();
+		NET_PortPingProbe_ClearResult();
+		if (was_aborted)
+		{
+			if (!quiet)
+				Con_Printf("Port ping probe aborted\n");
+		}
+		else
+		{
+			Con_DPrintf("Port probe pairing cancelled after originating connection ended\n");
+		}
+		SDL_SetAtomicInt(&portpingprobe_status, PORTPINGPROBE_IDLE);
+		return;
+	}
+
+	p = &ctx->pairing;
+	if (p->cand_index < 0 || p->cand_index >= ctx->confirmed_count)
+	{
+		NET_PortPingProbe_FinishMode1(ctx, -1, 0.0, 0.0, 0.0, false, "invalid pairing candidate");
+		return;
+	}
+	cand = &ctx->confirmed[p->cand_index];
+	if (cand->socket == INVALID_SOCKET)
+	{
+		NET_PortPingProbe_FinishMode1(ctx, -1, 0.0, 0.0, 0.0, false, "candidate socket unavailable");
+		return;
+	}
+
+	now = NET_PortPingProbeTime();
+
+	if (p->inflight)
+	{
+		byte recvbuf[1024];
+		struct qsockaddr recvaddr;
+		int ret;
+
+		while ((ret = net_landrivers[ctx->landriver].Read(cand->socket,
+			recvbuf, sizeof(recvbuf), &recvaddr)) > 0)
+		{
+			if (!p->cand_replied &&
+				NET_PortPingProbeReplyValid(ctx->landriver, &ctx->target_addr,
+					&recvaddr, recvbuf, ret, ctx->query,
+					ctx->supports_challenge ? p->cand_challenge : NULL))
+			{
+				double rtt = NET_PortPingProbeTime() - p->sent_time;
+				if (rtt < 0.0)
+					rtt = 0.0;
+				p->cand_rtt = rtt;
+				p->cand_replied = true;
+			}
+		}
+
+		now = NET_PortPingProbeTime();
+		if (((p->live_replied || p->live_send_failed) &&
+			 (p->cand_replied || p->cand_send_failed)) ||
+			now >= p->deadline)
+		{
+			double gap;
+
+			if (p->live_replied && p->live_replies < PORTPINGPROBE_PAIRED_PROBES)
+				p->live_samples[p->live_replies++] = p->live_rtt;
+			if (p->cand_replied && p->cand_replies < PORTPINGPROBE_PAIRED_PROBES)
+				p->cand_samples[p->cand_replies++] = p->cand_rtt;
+			if (p->live_replied && p->cand_replied && p->both_count < PORTPINGPROBE_PAIRED_PROBES)
+				p->diff_samples[p->both_count++] = p->live_rtt - p->cand_rtt;
+
+			if ((!p->live_replied && !p->live_send_failed && !ctx->baseline_supports_challenge) ||
+				(!p->cand_replied && !p->cand_send_failed && !ctx->supports_challenge))
+			{
+				double cd = p->sent_time + PORTPINGPROBE_TIMEOUT_MAX;
+				if (cd > p->cooldown_until)
+					p->cooldown_until = cd;
+			}
+
+			p->inflight = false;
+			p->pair_index++;
+			p->local_retries = 0;
+			ctx->random_state = ctx->random_state * 1664525u + 1013904223u;
+			gap = PORTPINGPROBE_PAIRED_GAP_MIN +
+				(double)((ctx->random_state >> 16) % PORTPINGPROBE_PAIRED_GAP_SPAN_MS) * 0.001;
+			p->next_send_time = q_max(now + gap, p->cooldown_until);
+		}
+		else
+		{
+			return;
+		}
+	}
+
+	if (p->pair_index >= PORTPINGPROBE_PAIRED_PROBES)
+	{
+		double live_min = 0.0;
+		double cand_min = 0.0;
+		double mean_diff = 0.0;
+		qboolean loss_recovery = false;
+		qboolean try_next = false;
+		qboolean sustained_loss = NET_QSocketHasSustainedPacketLoss(cls.netcon,
+			PORTPINGPROBE_SUSTAINED_LOSS_PCT, PORTPINGPROBE_SUSTAINED_LOSS_SAMPLES);
+		int cur_loss = NET_QSocketGetPacketLoss(cls.netcon);
+		char reason[256] = {0};
+
+		if (NET_PortPingProbeEvaluatePaired(p, sustained_loss, cur_loss,
+			&live_min, &cand_min, &mean_diff, &loss_recovery, &try_next,
+			reason, sizeof(reason)))
+		{
+			NET_PortPingProbe_FinishMode1(ctx, p->cand_index, live_min, cand_min,
+				mean_diff, loss_recovery, NULL);
+			return;
+		}
+
+		if (try_next && p->candidates_tried < PORTPINGPROBE_PAIRED_MAX_CANDIDATES)
+		{
+			int next;
+			for (next = p->cand_index + 1; next < ctx->confirmed_count; next++)
+			{
+				if (ctx->confirmed[next].socket != INVALID_SOCKET &&
+					(p->cand_replies < p->live_replies ||
+					 ctx->confirmed[next].jitter < cand->jitter))
+				{
+					Con_DPrintf("Port probe finalist %d rejected in paired test (%s); trying finalist %d\n",
+						cand->port, reason, ctx->confirmed[next].port);
+					NET_PortPingProbe_StartPairingCandidate(ctx, next);
+					return;
+				}
+			}
+		}
+
+		NET_PortPingProbe_FinishMode1(ctx, -1, live_min, cand_min, mean_diff, false, reason);
+		return;
+	}
+
+	if (now < p->next_send_time)
+		return;
+
+	{
+		byte live_pkt[64];
+		byte cand_pkt[64];
+		int live_len;
+		int cand_len;
+		int written_first;
+		int written_second;
+		qboolean cand_first = (p->pair_index & 1) != 0;
+		double timeout = ctx->adaptive_timeout > 0.0 ? ctx->adaptive_timeout : PORTPINGPROBE_TIMEOUT_MAX;
+
+		NET_PortPingProbeDrainSocket(ctx->landriver, cand->socket);
+
+		if (ctx->baseline_query == PORTPINGPROBE_QUERY_GETINFO)
+		{
+			if (ctx->baseline_supports_challenge)
+				q_snprintf(p->live_challenge, sizeof(p->live_challenge), "bl%u", ++ctx->probe_token);
+			else
+				q_strlcpy(p->live_challenge, "p1", sizeof(p->live_challenge));
+		}
+		else
+			p->live_challenge[0] = '\0';
+
+		if (ctx->query == PORTPINGPROBE_QUERY_GETINFO)
+		{
+			if (ctx->supports_challenge)
+				q_snprintf(p->cand_challenge, sizeof(p->cand_challenge), "bc%u", ++ctx->probe_token);
+			else
+				q_strlcpy(p->cand_challenge, "p1", sizeof(p->cand_challenge));
+		}
+		else
+			p->cand_challenge[0] = '\0';
+
+		live_len = NET_PortPingProbeBuildPacket(ctx, ctx->baseline_query,
+			p->live_challenge[0] ? p->live_challenge : NULL, live_pkt, sizeof(live_pkt));
+		cand_len = NET_PortPingProbeBuildPacket(ctx, ctx->query,
+			p->cand_challenge[0] ? p->cand_challenge : NULL, cand_pkt, sizeof(cand_pkt));
+		if (live_len <= 0 || cand_len <= 0)
+		{
+			p->pair_index++;
+			p->next_send_time = now + PORTPINGPROBE_PAIRED_GAP_MIN;
+			return;
+		}
+
+		p->live_replied = false;
+		p->cand_replied = false;
+		p->live_send_failed = false;
+		p->cand_send_failed = false;
+		p->sent_time = NET_PortPingProbeTime();
+
+		if (!cand_first)
+		{
+			written_first = net_landrivers[ctx->baseline_landriver].Write(
+				cls.netcon->socket, live_pkt, live_len, &ctx->baseline_target_addr);
+			if (written_first == 0 && p->local_retries < PORTPINGPROBE_MAX_LOCAL_SEND_RETRIES)
+			{
+				p->local_retries++;
+				p->next_send_time = p->sent_time + 0.010;
+				return;
+			}
+			written_second = net_landrivers[ctx->landriver].Write(
+				cand->socket, cand_pkt, cand_len, &ctx->target_addr);
+			p->live_send_failed = (written_first != live_len);
+			p->cand_send_failed = (written_second != cand_len);
+		}
+		else
+		{
+			written_first = net_landrivers[ctx->landriver].Write(
+				cand->socket, cand_pkt, cand_len, &ctx->target_addr);
+			if (written_first == 0 && p->local_retries < PORTPINGPROBE_MAX_LOCAL_SEND_RETRIES)
+			{
+				p->local_retries++;
+				p->next_send_time = p->sent_time + 0.010;
+				return;
+			}
+			written_second = net_landrivers[ctx->baseline_landriver].Write(
+				cls.netcon->socket, live_pkt, live_len, &ctx->baseline_target_addr);
+			p->cand_send_failed = (written_first != cand_len);
+			p->live_send_failed = (written_second != live_len);
+		}
+
+		p->local_retries = 0;
+		if (p->live_send_failed && p->cand_send_failed)
+		{
+			p->pair_index++;
+			p->next_send_time = p->sent_time + PORTPINGPROBE_PAIRED_GAP_MIN;
+			return;
+		}
+		p->inflight = true;
+		p->deadline = p->sent_time + timeout;
+	}
 }
 
 qboolean NET_PortPingProbe_Start(const char *connect_addr, qboolean background)
@@ -1075,7 +2931,8 @@ qboolean NET_PortPingProbe_Start(const char *connect_addr, qboolean background)
 	portpingprobe_ctx_t *ctx;
 	char display_addr[MAX_SERVER_ADDRESS_LEN * 2];
 	net_endpoint_t endpoint;
-	unsigned int random_state;
+	net_host_kind_t address_kind = NET_HOST_DNS;
+	char resolve_address[MAX_SERVER_ADDRESS_LEN + 16];
 	int enabled_endpoints = 0;
 	int num_probes;
 	int port_probes;
@@ -1085,12 +2942,35 @@ qboolean NET_PortPingProbe_Start(const char *connect_addr, qboolean background)
 	if (!connect_addr || !connect_addr[0] || !NET_PortPingProbe_IsEnabled())
 		return false;
 
+	/* Never overwrite an active or uncollected worker context. */
+	if (portpingprobe_ctx)
+	{
+		if (SDL_GetAtomicInt(&portpingprobe_worker_running))
+			return false;
+		NET_PortPingProbe_ReapFinishedContext();
+		NET_PortPingProbe_ClearResult();
+		SDL_SetAtomicInt(&portpingprobe_status, PORTPINGPROBE_IDLE);
+	}
+
 	if (NET_PortPingProbe_GetStatus() != PORTPINGPROBE_IDLE)
 		return false;
 
+	if (NET_ParseEndpoint(connect_addr, net_hostport, &endpoint))
+	{
+		address_kind = endpoint.kind;
+		endpoint.port_explicit = true;
+		if (!NET_FormatEndpoint(&endpoint, true, resolve_address, sizeof(resolve_address)))
+			return false;
+	}
+	else
+	{
+		q_strlcpy(resolve_address, connect_addr, sizeof(resolve_address));
+	}
+
 	for (i = 0; i < net_numlandrivers; i++)
 	{
-		if (net_landrivers[i].initialized && net_landrivers[i].GetAddrFromName)
+		if (net_landrivers[i].initialized && net_landrivers[i].GetAddrFromName &&
+			NET_PortPingProbeLandriverMatchesHostKind(&net_landrivers[i], address_kind))
 			enabled_endpoints++;
 	}
 
@@ -1107,6 +2987,13 @@ qboolean NET_PortPingProbe_Start(const char *connect_addr, qboolean background)
 	ctx->delay_ms = cl_portpingprobe_delay.value > 0 ? (unsigned long)cl_portpingprobe_delay.value : 0;
 	ctx->landriver = -1;
 	ctx->background = background;
+	ctx->worker_aborted = false;
+	ctx->connect_gen = portpingprobe_conn_gen;
+	ctx->origin_netcon = background ? cls.netcon : NULL;
+	ctx->origin_landriver = -1;
+	ctx->baseline_landriver = -1;
+	ctx->adaptive_timeout = PORTPINGPROBE_TIMEOUT_MAX;
+	ctx->address_kind = address_kind;
 	memset(&ctx->target_addr, 0, sizeof(ctx->target_addr));
 	control = BigLong(NETFLAG_CTL | ((int)sizeof(ctx->serverinfo_packet) & NETFLAG_LENGTH_MASK));
 	memcpy(ctx->serverinfo_packet, &control, sizeof(control));
@@ -1114,51 +3001,51 @@ qboolean NET_PortPingProbe_Start(const char *connect_addr, qboolean background)
 	memcpy(ctx->serverinfo_packet + 5, "QUAKE", sizeof("QUAKE"));
 	ctx->serverinfo_packet[5 + sizeof("QUAKE")] = NET_PROTOCOL_VERSION;
 	ctx->query = PORTPINGPROBE_QUERY_NONE;
+	ctx->supports_challenge = false;
+	ctx->probe_token = 1;
 	ctx->enabled_endpoint_count = enabled_endpoints;
 	ctx->endpoint_count = 0;
 	ctx->candidates = Z_Malloc(num_probes * sizeof(*ctx->candidates));
 	ctx->responsive_ports = 0;
 	ctx->finalist_count = 0;
+	ctx->confirmed_count = 0;
+	for (i = 0; i < PORTPINGPROBE_FINALISTS; i++)
+		ctx->confirmed[i].socket = INVALID_SOCKET;
 	ctx->best_port = 0;
 	ctx->best_rtt = -1;
+	ctx->best_min_rtt = -1;
 	ctx->best_jitter = 0;
 	ctx->best_replies = 0;
 	ctx->best_socket = INVALID_SOCKET;
 	q_strlcpy(ctx->connect_addr, connect_addr, sizeof(ctx->connect_addr));
-	if (NET_ParseEndpoint(connect_addr, net_hostport, &endpoint))
-	{
-		endpoint.port_explicit = true;
-		if (!NET_FormatEndpoint(&endpoint, true, ctx->resolve_address,
-			sizeof(ctx->resolve_address)))
-		{
-			NET_PortPingProbe_FreeContext(ctx);
-			return false;
-		}
-	}
-	else
-	{
-		q_strlcpy(ctx->resolve_address, connect_addr,
-			sizeof(ctx->resolve_address));
-	}
+	q_strlcpy(ctx->resolve_address, resolve_address, sizeof(ctx->resolve_address));
 	ctx->thread = NULL;
 
+	/* Reserve low ports, hostport, and active client port so probes do not collide. */
+	for (i = 0; i < 1024; i++)
+		NET_PortPingProbeMarkPortUsed(ctx, i);
+	NET_PortPingProbeMarkPortUsed(ctx, net_hostport);
+	if (background && cls.state == ca_connected && cls.netcon &&
+		cls.netcon->driver == myDriverLevel && !cls.netcon->isvirtual &&
+		!cls.netcon->disconnected &&
+		cls.netcon->landriver >= 0 && cls.netcon->landriver < net_numlandrivers &&
+		cls.netcon->socket != INVALID_SOCKET)
+	{
+		struct qsockaddr local_addr;
+		ctx->origin_landriver = cls.netcon->landriver;
+		if (net_landrivers[cls.netcon->landriver].GetSocketAddr(cls.netcon->socket, &local_addr) == 0)
+		{
+			int cur_port = net_landrivers[cls.netcon->landriver].GetSocketPort(&local_addr);
+			if (cur_port > 0)
+				NET_PortPingProbeMarkPortUsed(ctx, cur_port);
+		}
+	}
+
 	/* Generate without replacement so every discovery probe covers a new port. */
-	random_state = (unsigned int)(NET_PortPingProbeTime() * 1000000.0) ^ (unsigned int)(uintptr_t)ctx;
+	ctx->random_state = (unsigned int)(NET_PortPingProbeTime() * 1000000.0) ^ (unsigned int)(uintptr_t)ctx;
 	for (i = 0; i < num_probes; i++)
 	{
-		int candidate_port;
-		int previous;
-		do
-		{
-			random_state = random_state * 1664525u + 1013904223u;
-			candidate_port = 1024 + (int)(random_state % 64512u);
-			for (previous = 0; previous < i; previous++)
-			{
-				if (ctx->candidates[previous].port == candidate_port)
-					break;
-			}
-		} while (previous != i);
-		ctx->candidates[i].port = candidate_port;
+		ctx->candidates[i].port = NET_PortPingProbePickPort(ctx);
 		ctx->candidates[i].discovery_rtt = -1;
 		ctx->candidates[i].socket = INVALID_SOCKET;
 	}
@@ -1187,15 +3074,15 @@ qboolean NET_PortPingProbe_Start(const char *connect_addr, qboolean background)
 	portpingprobe_ctx = ctx;
 	NET_HostnameCache_FormatDetailedDisplay(connect_addr, net_hostport,
 		display_addr, sizeof(display_addr));
-	Con_Printf("Probing %s to find best source port (%d unique ports, %d confirmation probes on up to %d finalists)\n",
-		display_addr,
-		num_probes, port_probes, PORTPINGPROBE_FINALISTS);
+	Con_Printf("Probing %s for best source port...\n", display_addr);
+	Con_DPrintf("Port ping probe started for %s (%d unique ports, %d confirmation probes on up to %d finalists)\n",
+		display_addr, num_probes, port_probes, PORTPINGPROBE_FINALISTS);
 	return true;
 }
 
 void NET_PortPingProbe_Frame(void)
 {
-	portpingprobe_status_t status;
+	qboolean aborted;
 	portpingprobe_ctx_t *ctx = portpingprobe_ctx;
 	int progress_percent;
 
@@ -1214,16 +3101,21 @@ void NET_PortPingProbe_Frame(void)
 		return;
 	}
 
+	if (ctx->pairing.active)
+	{
+		NET_PortPingProbe_PollPairing();
+		return;
+	}
+
 	if (ctx->thread)
 	{
 		SDL_WaitThread(ctx->thread, NULL);
 		ctx->thread = NULL;
 	}
 
-	// Take ownership here so teardown paths won't race this cleanup.
-	portpingprobe_ctx = NULL;
-
-	status = NET_PortPingProbe_GetStatus();
+	aborted = ctx->worker_aborted ||
+		SDL_GetAtomicInt(&portpingprobe_abort_requested) != 0 ||
+		NET_PortPingProbe_GetStatus() == PORTPINGPROBE_ABORT;
 	if (portpingprobe_console_inline)
 	{
 		Con_SafePrintf("\n");
@@ -1232,10 +3124,67 @@ void NET_PortPingProbe_Frame(void)
 
 	NET_PortPingProbe_PrintLog(ctx);
 
-	if (status == PORTPINGPROBE_COMPLETED)
+	if (!aborted && ctx->background)
+	{
+		qboolean has_target = ctx->landriver >= 0 &&
+			ctx->landriver < net_numlandrivers && ctx->query != PORTPINGPROBE_QUERY_NONE;
+
+		if (cls.state != ca_connected ||
+			ctx->connect_gen != portpingprobe_conn_gen ||
+			cls.netcon != ctx->origin_netcon ||
+			!cls.netcon || cls.netcon->disconnected ||
+			cls.netcon->socket == INVALID_SOCKET)
+		{
+			portpingprobe_ctx = NULL;
+			Con_DPrintf("Port probe completed after originating connection ended; discarding result\n");
+			NET_PortPingProbe_ClearResult();
+			SDL_SetAtomicInt(&portpingprobe_status, PORTPINGPROBE_IDLE);
+			NET_PortPingProbe_FreeContext(ctx);
+			SDL_SetAtomicInt(&portpingprobe_abort_requested, 0);
+			SDL_SetAtomicInt(&portpingprobe_progress, 0);
+			portpingprobe_last_percent = -1;
+			portpingprobe_console_inline = false;
+			portpingprobe_abort_quiet = false;
+			return;
+		}
+
+		if (!has_target)
+		{
+			NET_PortPingProbe_FinishMode1(ctx, -1, 0.0, 0.0, 0.0, false,
+				"no stable network endpoint found");
+			return;
+		}
+
+		if (ctx->confirmed_count <= 0)
+		{
+			NET_PortPingProbe_FinishMode1(ctx, -1, 0.0, 0.0, 0.0, false,
+				"no reliable source port found");
+			return;
+		}
+
+		if (ctx->baseline_landriver < 0 ||
+			ctx->baseline_landriver >= net_numlandrivers ||
+			ctx->baseline_query == PORTPINGPROBE_QUERY_NONE ||
+			cls.netcon->landriver != ctx->baseline_landriver)
+		{
+			NET_PortPingProbe_FinishMode1(ctx, -1, 0.0, 0.0, 0.0, false,
+				"live connection endpoint unavailable for paired comparison");
+			return;
+		}
+
+		/* Keep portpingprobe_ctx alive for head-to-head paired verification so
+		 * server tick timing cancels out before deciding whether to reconnect. */
+		NET_PortPingProbe_StartPairingCandidate(ctx, 0);
+		NET_PortPingProbe_PollPairing();
+		return;
+	}
+
+	// Take ownership here so teardown paths won't race this cleanup.
+	portpingprobe_ctx = NULL;
+
+	if (!aborted)
 	{
 		char display_addr[MAX_SERVER_ADDRESS_LEN * 2];
-		qboolean keep_connection;
 		NET_HostnameCache_FormatDetailedDisplay(ctx->connect_addr, net_hostport,
 			display_addr, sizeof(display_addr));
 		portpingprobe_result.valid = true;
@@ -1245,55 +3194,48 @@ void NET_PortPingProbe_Frame(void)
 		q_strlcpy(portpingprobe_result.connect_addr, ctx->connect_addr, sizeof(portpingprobe_result.connect_addr));
 		portpingprobe_result.landriver = ctx->landriver;
 		portpingprobe_result.target_addr = ctx->target_addr;
+		portpingprobe_result.port_probes = ctx->port_probes;
+		portpingprobe_result.responsive_ports = ctx->responsive_ports;
 		portpingprobe_result.best_port = ctx->best_port;
 		portpingprobe_result.best_rtt = ctx->best_rtt;
 		portpingprobe_result.best_jitter = ctx->best_jitter;
 		portpingprobe_result.best_replies = ctx->best_replies;
-		portpingprobe_result.port_probes = ctx->port_probes;
-		portpingprobe_result.responsive_ports = ctx->responsive_ports;
 		portpingprobe_result.has_socket = ctx->best_socket != INVALID_SOCKET;
 		portpingprobe_result.best_socket = ctx->best_socket;
 		ctx->best_socket = INVALID_SOCKET;
 
-		// Only a background re-probe has a connection worth keeping; a pre-connect
-		// probe still runs while connected to the server being left.
-		keep_connection = ctx->background && cls.state == ca_connected &&
-			!portpingprobe_result.has_target;
-		if (keep_connection)
-		{
-			Con_Printf("Port probe completed: no stable network endpoint found; keeping current connection\n");
-		}
-		else if (!portpingprobe_result.resolution_failed &&
+		if (!portpingprobe_result.resolution_failed &&
 			!portpingprobe_result.has_target)
 		{
-			Con_Printf("Port probe completed: no stable network endpoint found; falling back to normal connection selection\n");
+			Con_DPrintf("Port probe completed: no stable network endpoint found; falling back to normal connection selection\n");
+			Con_Printf("Port probe complete - falling back to default connection.\n");
 		}
 		else if (!portpingprobe_result.resolution_failed && ctx->best_port > 0)
 		{
-			Con_Printf("Port probe completed for %s via %s: source port %d, median %.2f ms, jitter %.2f ms (%d/%d replies, %d responsive ports)\n",
+			Con_DPrintf("Port probe completed for %s via %s: source port %d, median %.2f ms, min %.2f ms, jitter %.2f ms (%d/%d replies, %d responsive ports)\n",
 				display_addr,
 				net_landrivers[ctx->landriver].name,
-				ctx->best_port, ctx->best_rtt * 1000.0, ctx->best_jitter * 1000.0,
+				ctx->best_port, ctx->best_rtt * 1000.0, ctx->best_min_rtt * 1000.0,
+				ctx->best_jitter * 1000.0,
 				ctx->best_replies, ctx->port_probes, ctx->responsive_ports);
+			Con_Printf("Port probe complete - connecting via port %d (%.0f ms).\n",
+				ctx->best_port, ctx->best_rtt * 1000.0);
 		}
 		else if (!portpingprobe_result.resolution_failed)
 		{
-			Con_Printf("Port probe completed for %s via %s: no stable source port found (%d responsive), falling back to OS-assigned source port\n",
+			Con_DPrintf("Port probe completed for %s via %s: no stable source port found (%d responsive), falling back to OS-assigned source port\n",
 				display_addr,
 				net_landrivers[ctx->landriver].name, ctx->responsive_ports);
+			Con_Printf("Port probe complete - falling back to default connection.\n");
 		}
 
-		if (keep_connection)
-		{
-			NET_PortPingProbe_ClearResult();
-			SDL_SetAtomicInt(&portpingprobe_status, PORTPINGPROBE_IDLE);
-		}
-		else
-			Cbuf_AddText(va("connect \"%s\"\n", ctx->connect_addr));
+		/* Result is now populated and worker is joined; publish COMPLETED. */
+		SDL_SetAtomicInt(&portpingprobe_status, PORTPINGPROBE_COMPLETED);
+		Cbuf_AddText(va("connect \"%s\"\n", ctx->connect_addr));
 	}
 	else
 	{
-		if (status == PORTPINGPROBE_ABORT && !portpingprobe_abort_quiet)
+		if (!portpingprobe_abort_quiet)
 			Con_Printf("Port ping probe aborted\n");
 
 		NET_PortPingProbe_ClearResult();
@@ -2436,6 +4378,9 @@ int	Datagram_GetMessage (qsocket_t *sock)
 			Con_Printf("Read error\n");
 			return -1;
 		}
+
+		if (NET_PortPingProbe_TryConsumePairedLiveReply(sock, &readaddr, (const byte *)&packetBuffer, (int)length))
+			continue;
 
 		if (sfunc.AddrCompare(&readaddr, &sock->addr) != 0)
 		{
@@ -4704,6 +6649,11 @@ static qsocket_t *_Datagram_Connect (struct qsockaddr *serveraddr)
 					ret = 0;
 					continue;
 				}
+				if (net_message.cursize >= 5 && net_message.data[4] == CCREP_SERVER_INFO)
+				{
+					ret = 0;
+					continue;
+				}
 			}
 
 			now = SetNetTime();
@@ -5469,6 +7419,8 @@ net_connect_result_t NET_DatagramConnectFrame(qsocket_t **outsock, const char **
 					continue;
 
 				ret = MSG_ReadByte();
+				if (ret == CCREP_SERVER_INFO)
+					continue;
 				if (ret == CCREP_REJECT)
 				{
 					reason = MSG_ReadString();

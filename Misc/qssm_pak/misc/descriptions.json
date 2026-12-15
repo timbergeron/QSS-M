@@ -1214,13 +1214,13 @@
   },
   {
    "name": "cl_portpingprobe_delay",
-   "short": "Sets the delay in milliseconds between port ping probes. The default of 0 sends probes without delay",
-   "long": "The cl_portpingprobe_delay cvar controls the pause in milliseconds between each individual port probe when scanning for the best server port, defaulting to 0 for no delay. Setting a value like 10 or 25 throttles the probe rate, which can help avoid triggering rate-limiting or firewall rules on the server side at the cost of a longer total scan time. Suggested values from tab-completion range from 0 (fastest, no delay) up to 100 ms (most conservative), for example cl_portpingprobe_delay 25 is a reasonable middle ground. The value must be zero or positive; negative values are clamped to 0 automatically"
+   "short": "Sets extra pacing delay in milliseconds between port ping probes (discovery enforces a 10 ms minimum)",
+   "long": "The cl_portpingprobe_delay cvar controls extra pacing in milliseconds between port probes when scanning for the best server port, defaulting to 0. Discovery enforces a 10 ms minimum send interval automatically, so values from 0 to 10 ms pace discovery at 10 ms while higher values such as 25, 50, 100, or 250 ms throttle discovery further and also space endpoint and confirmation probes. The value must be zero or positive; negative values are clamped to 0 automatically"
   },
   {
    "name": "cl_portpingprobe_enable",
-   "short": "Tests multiple source ports before connecting to a server and selects the port with the lowest latency",
-   "long": "The cl_portpingprobe_enable cvar toggles the port ping probe system on or off, defaulting to 0 (disabled); set it to 1 to enable automatic scanning of source ports for the lowest-latency connection when joining a server. When enabled, the client tests multiple random source ports before connecting and selects the one with the best round-trip time, which can meaningfully reduce ping on some network paths. Setting it back to 0 immediately aborts any in-progress probe, clears cached results, and reverts to default connection behavior. Use cl_portpingprobe_enable 1 alongside companion cvars like cl_portpingprobe_probes and cl_portpingprobe_delay to tune how many ports are tested and how aggressively they are scanned"
+   "short": "Probes UDP source ports to find a lower-latency route (0 = off, 1 = probe after connecting, 2 = probe before connecting)",
+   "long": "The cl_portpingprobe_enable cvar controls UDP source-port latency probing, defaulting to 0 (disabled). Mode 1 connects immediately, probes source ports in the background, and reconnects only if a reliably faster route is found compared to the live connection. Mode 2 probes source ports before connecting so you join directly on the best confirmed port. Setting it back to 0 aborts any active probe and clears pending results. Use cl_portpingprobe_probes, cl_portpingprobe_port_probes, and cl_portpingprobe_delay to tune the scan"
   },
   {
    "name": "cl_portpingprobe_port_probes",

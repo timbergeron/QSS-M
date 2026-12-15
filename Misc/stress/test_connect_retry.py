@@ -93,6 +93,7 @@ typedef void SDL_Thread;
 #define CCREQ_CONNECT 0x01
 #define CCREP_ACCEPT 0x81
 #define CCREP_REJECT 0x82
+#define CCREP_SERVER_INFO 0x83
 #define MOD_PROQUAKE 1
 #define PQF_CHEATFREE 0x02
 #define PQF_IGNOREPORT 0x80
@@ -348,7 +349,8 @@ typedef enum {
     SIM_DP_CHALLENGE,          /* DP challenge/connect/accept server */
     SIM_DP_REJECT,             /* DP/FTE server replying "reject Server is full.\n" */
     SIM_DP_REJECT_NQ_ACCEPT,   /* Dual server rejecting DP challenge but accepting NQ */
-    SIM_QW_SERVER              /* QuakeWorld server replying c12345 */
+    SIM_QW_SERVER,             /* QuakeWorld server replying c12345 */
+    SIM_STRAY_SERVER_INFO      /* Late CCREP_SERVER_INFO arrives right before CCREP_ACCEPT */
 } sim_mode_t;
 
 typedef struct {
@@ -400,6 +402,16 @@ static void sim_enqueue(double at, const byte *data, int len) {
     memcpy(sim_queue[sim_queue_len].data, data, (size_t)len);
     sim_queue[sim_queue_len].len = len;
     sim_queue_len++;
+}
+
+static void sim_enqueue_server_info(double at) {
+    byte pkt[32];
+    const byte body[] = "\x83mock:26000\0mock\0start\0\0\x10\x03";
+    int len = 4 + (int)sizeof(body) - 1;
+    int hdr = BigLong((int)(NETFLAG_CTL | (unsigned int)len));
+    memcpy(pkt, &hdr, 4);
+    memcpy(pkt + 4, body, sizeof(body) - 1);
+    sim_enqueue(at, pkt, len);
 }
 
 static void sim_enqueue_accept(double at) {
@@ -501,6 +513,12 @@ static int mock_write(sys_socket_t sock, byte *buf, int len, struct qsockaddr *a
             } else {
                 sim_server_has_slot = false;
             }
+            return len;
+        }
+
+        if (sim_mode == SIM_STRAY_SERVER_INFO) {
+            sim_enqueue_server_info(sim_now + sim_rtt * 0.5);
+            sim_enqueue_accept(sim_now + sim_rtt);
             return len;
         }
 
@@ -686,11 +704,30 @@ int main(void) {
         NET_FreeQSocket(sock);
     }
 
+    /* 10. Late CCREP_SERVER_INFO arriving during handshake is ignored on BOTH async and sync paths. */
+    sim_reset(SIM_STRAY_SERVER_INFO, 0.04, 0.0);
+    res = run_async_connect(0.01, 10.0, &sock, &reason);
+    assert(res == NET_CONNECT_COMPLETE && sock != NULL);
+    assert(sim_ccreq_count == 1);
+    NET_FreeQSocket(sock);
+
+    {
+        struct qsockaddr addr;
+        mock_getaddr("127.0.0.1:26000", &addr);
+        sim_reset(SIM_STRAY_SERVER_INFO, 0.04, 0.0);
+        sim_auto_step = 0.01;
+        net_landriverlevel = 0;
+        sock = _Datagram_Connect(&addr);
+        assert(sock != NULL);
+        assert(sim_ccreq_count == 1);
+        NET_FreeQSocket(sock);
+    }
+
     (void)datagram_connect_abandoned_resolvers;
     (void)SDL_SetAtomicInt;
     printf("PASS: connect retry (direct 40ms, dropped CCREP_ACCEPT 440ms vs 5040ms, "
            "blackout 1.2s/2.65s/5.6s, unreachable 7.5s/12pkts, DP challenge, "
-           "DP reject reason, DP-reject->NQ fallback, QW detect, single ProQuake warning)\n");
+           "DP reject reason, DP-reject->NQ fallback, QW detect, stray CCREP_SERVER_INFO ignored, single ProQuake warning)\n");
     return 0;
 }
 '''
