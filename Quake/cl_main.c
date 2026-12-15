@@ -4242,6 +4242,7 @@ typedef struct optional_download_pending_s
 	char filename[MAX_QPATH];
 	char source[OPTIONAL_DOWNLOAD_CACHE_MAX_SOURCE];
 	web_download_result_t web_result;
+	qboolean mirror_unchecked; // a configured mirror was never asked (offline, or its probe had not finished)
 } optional_download_pending_t;
 
 static com_negative_cache_t optional_download_cache;
@@ -4401,6 +4402,25 @@ static qboolean CL_OptionalDownloadCache_ShouldSkip(const char *filename)
 	return true;
 }
 
+/* Starts a fresh attempt. mirror_unchecked is captured here rather than when the
+ * result is recorded, since a probe can finish while the server is replying. */
+static void CL_OptionalDownloadCache_BeginAttempt(const char *filename, qboolean mirror_unchecked)
+{
+	char source[OPTIONAL_DOWNLOAD_CACHE_MAX_SOURCE];
+
+	CL_OptionalDownloadCache_ClearPending();
+	if (!CL_DownloadNameIsLoc(filename) ||
+		!CL_OptionalDownloadCache_SourceKey(source, sizeof(source)))
+	{
+		return;
+	}
+
+	q_strlcpy(optional_download_pending.filename, filename, sizeof(optional_download_pending.filename));
+	q_strlcpy(optional_download_pending.source, source, sizeof(optional_download_pending.source));
+	optional_download_pending.web_result = WEB_DOWNLOAD_RESULT_NONE;
+	optional_download_pending.mirror_unchecked = mirror_unchecked;
+}
+
 static void CL_OptionalDownloadCache_NoteWebFailure(const char *filename, web_download_result_t web_result)
 {
 	char source[OPTIONAL_DOWNLOAD_CACHE_MAX_SOURCE];
@@ -4415,6 +4435,8 @@ static void CL_OptionalDownloadCache_NoteWebFailure(const char *filename, web_do
 	if (!CL_OptionalDownloadCache_SourceKey(source, sizeof(source)))
 		return;
 
+	if (!CL_OptionalDownloadCache_PendingMatches(filename, source))
+		optional_download_pending.mirror_unchecked = false;
 	q_strlcpy(optional_download_pending.filename, filename, sizeof(optional_download_pending.filename));
 	q_strlcpy(optional_download_pending.source, source, sizeof(optional_download_pending.source));
 	optional_download_pending.web_result = web_result;
@@ -4423,7 +4445,8 @@ static void CL_OptionalDownloadCache_NoteWebFailure(const char *filename, web_do
 static com_negative_cache_result_t CL_OptionalDownloadCache_ResultForServerMissing(const char *filename, const char *source)
 {
 	if (CL_OptionalDownloadCache_PendingMatches(filename, source) &&
-		!CL_WebDownloadResultIsPersistentMiss(optional_download_pending.web_result))
+		(optional_download_pending.mirror_unchecked ||
+		 optional_download_pending.web_result == WEB_DOWNLOAD_RESULT_TRANSIENT))
 	{
 		return COM_NEGATIVE_CACHE_TRANSIENT;
 	}
@@ -4438,12 +4461,14 @@ static void CL_OptionalDownloadCache_RecordNoServerFallback(const char *filename
 
 	if (!CL_DownloadNameIsLoc(filename) ||
 		!CL_OptionalDownloadCache_SourceKey(source, sizeof(source)) ||
-		!CL_OptionalDownloadCache_PendingMatches(filename, source))
+		!CL_OptionalDownloadCache_PendingMatches(filename, source) ||
+		optional_download_pending.web_result == WEB_DOWNLOAD_RESULT_NONE) // nothing was asked, so nothing was learned
 	{
 		return;
 	}
 
-	result = CL_WebDownloadResultIsPersistentMiss(optional_download_pending.web_result) ?
+	result = (!optional_download_pending.mirror_unchecked &&
+		CL_WebDownloadResultIsPersistentMiss(optional_download_pending.web_result)) ?
 		COM_NEGATIVE_CACHE_MISSING :
 		COM_NEGATIVE_CACHE_TRANSIENT;
 	CL_OptionalDownloadCache_Update(filename, source, result, time(NULL));
@@ -6687,12 +6712,26 @@ qboolean CL_CheckDownload(const char *filename)
 	{
 		const char *urls[2];
 		int url_count = 0;
+		qboolean mirror_unchecked = false;
 		web_download_result_t start_result = WEB_DOWNLOAD_RESULT_NONE;
 
-		if (webcheck && cl_web_download_url.string != NULL && cl_web_download_url.string[0] != '\0') // only run if server is verified
-			urls[url_count++] = cl_web_download_url.string;
-		if (web2check && cl_web_download_url2.string != NULL && cl_web_download_url2.string[0] != '\0') // only run if server is verified
-			urls[url_count++] = cl_web_download_url2.string;
+		if (cl_web_download_url.string != NULL && cl_web_download_url.string[0] != '\0')
+		{
+			if (webcheck) // only run if server is verified
+				urls[url_count++] = cl_web_download_url.string;
+			else
+				mirror_unchecked = true;
+		}
+		if (cl_web_download_url2.string != NULL && cl_web_download_url2.string[0] != '\0')
+		{
+			if (web2check) // only run if server is verified
+				urls[url_count++] = cl_web_download_url2.string;
+			else
+				mirror_unchecked = true;
+		}
+
+		if (is_loc)
+			CL_OptionalDownloadCache_BeginAttempt(filename, mirror_unchecked);
 
 		if (url_count > 0)
 		{
