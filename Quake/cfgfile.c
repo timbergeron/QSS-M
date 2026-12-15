@@ -707,6 +707,16 @@ static qboolean CFGConv_Sensitive (const char *text)
 	return false;
 }
 
+qboolean CFG_IsCredential (const char *name)
+{
+	return CFGConv_Credential (name, Cvar_FindVar (name));
+}
+
+qboolean CFG_MentionsCredential (const char *text)
+{
+	return CFGConv_Sensitive (text);
+}
+
 /* review: the player may miss it (a lost binding or a value that did not
  * convert); otherwise QSS-M has no use for it */
 static void CFGConv_Report (cfgconv_t *ctx, const char *line, const char *why, qboolean review)

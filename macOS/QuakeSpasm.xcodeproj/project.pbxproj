@@ -99,6 +99,7 @@
 		664D98D519CF6B78000D395C /* snd_mp3.c in Sources */ = {isa = PBXBuildFile; fileRef = 4854B1B01340C646004C9F45 /* snd_mp3.c */; };
 		664D98D719CF6B78000D395C /* snd_umx.c in Sources */ = {isa = PBXBuildFile; fileRef = 4818B0B012D5BA1A006DD66E /* snd_umx.c */; };
 		664D98D819CF6B78000D395C /* cfgfile.c in Sources */ = {isa = PBXBuildFile; fileRef = B021C20714A5FF7E003F18D6 /* cfgfile.c */; };
+		CF6A15700000000000000A02 /* cfghistory.c in Sources */ = {isa = PBXBuildFile; fileRef = CF6A15700000000000000A01 /* cfghistory.c */; };
 		664D98D919CF6B78000D395C /* strlcat.c in Sources */ = {isa = PBXBuildFile; fileRef = 48A7C1FA14AA34940011B754 /* strlcat.c */; };
 		664D98DA19CF6B78000D395C /* strlcpy.c in Sources */ = {isa = PBXBuildFile; fileRef = 48A7C1FB14AA34940011B754 /* strlcpy.c */; };
 		664D98DB19CF6B78000D395C /* snd_opus.c in Sources */ = {isa = PBXBuildFile; fileRef = 4885A84A179740A0000EC703 /* snd_opus.c */; };
@@ -449,7 +450,9 @@
 		93C700612944122600FDFB9D /* libogg.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; name = libogg.a; path = libs_universal/libogg.a; sourceTree = "<group>"; };
 		93C700622944122600FDFB9D /* libopus.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; name = libopus.a; path = libs_universal/libopus.a; sourceTree = "<group>"; };
 		B021C20714A5FF7E003F18D6 /* cfgfile.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = cfgfile.c; path = ../Quake/cfgfile.c; sourceTree = SOURCE_ROOT; };
+		CF6A15700000000000000A01 /* cfghistory.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = cfghistory.c; path = ../Quake/cfghistory.c; sourceTree = SOURCE_ROOT; };
 		B021C20814A5FF7E003F18D6 /* cfgfile.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = cfgfile.h; path = ../Quake/cfgfile.h; sourceTree = SOURCE_ROOT; };
+		CF6A15700000000000000A03 /* cfghistory.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = cfghistory.h; path = ../Quake/cfghistory.h; sourceTree = SOURCE_ROOT; };
 		FD07DF922782B4CB005CB9D9 /* iplog.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = iplog.h; path = ../Quake/iplog.h; sourceTree = "<group>"; };
 		FD07DF932782B4E3005CB9D9 /* iplog.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = iplog.c; path = ../Quake/iplog.c; sourceTree = "<group>"; };
 		FD07DF952782B4FE005CB9D9 /* location.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = location.h; path = ../Quake/location.h; sourceTree = "<group>"; };
@@ -654,6 +657,7 @@
 			children = (
 				483A77DE0D2EE8FB00CB2E4C /* Headers */,
 				B021C20714A5FF7E003F18D6 /* cfgfile.c */,
+				CF6A15700000000000000A01 /* cfghistory.c */,
 				85C58F432B9D79580010F658 /* json.c */,
 				483A78100D2EEA5400CB2E4C /* chase.c */,
 				D500118CB5D915E4E9F1219C /* clipboard_sdl.c */,
@@ -810,6 +814,7 @@
 			children = (
 				6348AF7E26EA438E00E036E2 /* arch_def.h */,
 				B021C20814A5FF7E003F18D6 /* cfgfile.h */,
+				CF6A15700000000000000A03 /* cfghistory.h */,
 				483A77E60D2EE97700CB2E4C /* cmd.h */,
 				483A77E70D2EE97700CB2E4C /* common.h */,
 				483A77E80D2EE97700CB2E4C /* console.h */,
@@ -1122,6 +1127,7 @@
 				85AC9B2C2A70521E00228EF3 /* pmove.c in Sources */,
 				664D98D719CF6B78000D395C /* snd_umx.c in Sources */,
 				664D98D819CF6B78000D395C /* cfgfile.c in Sources */,
+				CF6A15700000000000000A02 /* cfghistory.c in Sources */,
 				20AC0C3144322B2F02925415 /* json.c in Sources */,
 				6E1E4972589866F29E075A03 /* md5.c in Sources */,
 				E20E9F2EB9F085F115BA87C4 /* sha1.c in Sources */,

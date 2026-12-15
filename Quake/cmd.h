@@ -168,6 +168,7 @@ void	Cmd_Print (const char *text);
 qboolean Cmd_IsReservedName (const char* name); // woods #iwtabcomplete
 
 void Alias_WriteAliases(FILE* f); // woods #serveralias
+void Alias_ForEachOwn(void (*fn)(const char* name, const char* value, void* data), void* data); // woods #cfghistory
 
 #endif	/* _QUAKE_CMD_H */
 

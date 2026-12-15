@@ -755,6 +755,31 @@ void RemoveTrailingNewline(char* str)
 	}
 }
 
+// the player's own aliases, as opposed to ones a server defined
+static qboolean Alias_IsOwn(const cmdalias_t* alias)
+{
+	extern server_alias_t* server_aliases;
+
+	return alias->value[0] != '\0' && !alias->untrusted && !IsServerAlias(alias->name, server_aliases); // woods #remotecmd
+}
+
+// woods #cfghistory -- calls fn with each of the player's aliases, whether or not
+// cfg_save_aliases would save it, with its value as config.cfg writes it
+void Alias_ForEachOwn(void (*fn)(const char* name, const char* value, void* data), void* data)
+{
+	cmdalias_t* alias;
+	char value[MAX_ALIAS_VALUE];
+
+	for (alias = cmd_alias; alias; alias = alias->next)
+	{
+		if (!Alias_IsOwn(alias))
+			continue;
+		q_strlcpy(value, alias->value, sizeof(value));
+		RemoveTrailingNewline(value);
+		fn(alias->name, value, data);
+	}
+}
+
 int CompareAliases(const void* a, const void* b) 
 {
 	cmdalias_t* alias_a = *(cmdalias_t**)a;
@@ -779,7 +804,6 @@ void Alias_WriteAliases(FILE* f)
 	int plus_count = 0, minus_count = 0, other_count = 0;
 	int i, j;
 	extern cmdalias_t* cmd_alias;
-	extern server_alias_t* server_aliases;
 
 	if (!f) {
 		fprintf(stderr, "Alias_WriteAliases: Invalid file pointer\n");
@@ -794,7 +818,7 @@ void Alias_WriteAliases(FILE* f)
 	// Gather and categorize the aliases
 	for (alias = cmd_alias; alias; alias = alias->next) {
 		if (alias->value[0] != '\0') {
-			if (alias->untrusted || IsServerAlias(alias->name, server_aliases)) { // woods #remotecmd
+			if (!Alias_IsOwn(alias)) {
 				continue; // Skip server aliases
 			}
 			if (cfg_save_aliases.value == 1 && Alias_NameCollides(alias->name))

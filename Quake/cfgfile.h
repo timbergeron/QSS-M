@@ -44,4 +44,10 @@ char* CFG_ReadCvarValue (const char* var_name); // woods #webdl
 void CFG_Convert_f (void); // woods #cfgconvert
 // cfg_convert: converts an ezQuake, Qrack, FTE or DarkPlaces config for review and manual exec.
 
+qboolean CFG_IsCredential (const char *name); // woods #cfghistory
+// true if a cvar by this name holds a password.
+
+qboolean CFG_MentionsCredential (const char *text); // woods #cfghistory
+// true if any command in the text, such as a bind or alias, names a password.
+
 #endif	/* __CFGFILE_H */

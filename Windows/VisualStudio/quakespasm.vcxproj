@@ -219,6 +219,7 @@
     <ClCompile Include="..\..\Quake\bgmusic.c" />
     <ClCompile Include="..\..\Quake\cd_null.c" />
     <ClCompile Include="..\..\Quake\cfgfile.c" />
+    <ClCompile Include="..\..\Quake\cfghistory.c" />
     <ClCompile Include="..\..\Quake\chase.c" />
     <ClCompile Include="..\..\Quake\cl_demo.c" />
     <ClCompile Include="..\..\Quake\cl_input.c" />
@@ -341,6 +342,7 @@
     <ClInclude Include="..\..\Quake\bspfile.h" />
     <ClInclude Include="..\..\Quake\cdaudio.h" />
     <ClInclude Include="..\..\Quake\cfgfile.h" />
+    <ClInclude Include="..\..\Quake\cfghistory.h" />
     <ClInclude Include="..\..\Quake\client.h" />
     <ClInclude Include="..\..\Quake\cl_translate.h" />
     <ClInclude Include="..\..\Quake\cmd.h" />

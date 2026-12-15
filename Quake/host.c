@@ -43,6 +43,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "pmove.h"
 #include "f_modified.h"
 #include "cfgfile.h"
+#include "cfghistory.h" // woods #cfghistory
 #include <setjmp.h>
 #include "time.h" // woods #cfgbackup
 
@@ -2510,6 +2511,8 @@ void Host_BackupConfiguration(void)
 	char str[24];
 	time_t systime = time(0);
 	struct tm loct = *localtime(&systime);
+
+	CfgHistory_Stop (); // woods #cfghistory -- it may be reading the backup this replaces
 
 	// dedicated servers initialize the host but don't parse and set the
 	// config.cfg cvars

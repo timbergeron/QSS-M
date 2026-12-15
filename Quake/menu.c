@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "q_ctype.h" // woods #modsmenu (iw)
 #include "q_hash.h"
 #include "net_curl.h" // woods #serversmenu
+#include "cfghistory.h" // woods #cfghistory
 #include <zlib.h>
 #include "json.h" // woods #serversmenu
 #include "update.h"
@@ -32309,6 +32310,7 @@ typedef struct
 	char name[64];
 	char date[32];
 	qboolean active;
+	int hist; // index into the config history, or -1 if this isn't a dated backup
 } resetconfigitem_t;
 
 static struct
@@ -32323,6 +32325,18 @@ static struct
 	int* filtered_indices;
 	char				status_message[128]; // Add status message
 	double				status_time; // Time when status was set
+
+	// woods #cfghistory -- the changes view of one backup
+	qboolean			detail;
+	qboolean			detail_live;		// compared with the current settings, not the previous backup
+	int					detail_item;		// index into items
+	menulist_t			detail_list;
+	cfgchange_t*		live_changes;		// vector
+	qboolean			live_failed;
+	int					live_refresh_frame;	// compare again once a queued command has run
+	int					hist_count;
+	int					hist_progress;		// progress the filter last saw
+	double				hist_refilter_time;
 } resetconfigmenu;
 static menu_textfield_t resetconfig_search_field;
 
@@ -32333,7 +32347,7 @@ static qboolean M_ResetConfig_ShowSearchBox(void)
 
 static qboolean M_ResetConfig_MouseInSearchBox(void)
 {
-	return M_ResetConfig_ShowSearchBox() &&
+	return !resetconfigmenu.detail && M_ResetConfig_ShowSearchBox() &&
 		m_mousex >= RESETCONFIG_SEARCH_BOX_X &&
 		m_mousex <= RESETCONFIG_SEARCH_BOX_X + (RESETCONFIG_SEARCH_BOX_COLS + 2) * 8 &&
 		m_mousey >= RESETCONFIG_SEARCH_BOX_Y &&
@@ -32346,12 +32360,13 @@ static void M_ResetConfig_Add(const char* name, const char* date)
 	q_strlcpy(tempConfig.name, name, sizeof(tempConfig.name));
 	q_strlcpy(tempConfig.date, date, sizeof(tempConfig.date));
 	tempConfig.active = false;
+	tempConfig.hist = -1;
 
 	// Find insertion position for date sorting (newest first)
-	int insertPos = 0;
 	int currentCount = VEC_SIZE(resetconfigmenu.items);
+	int insertPos = q_min(1, currentCount); // the default config is added first and stays there
 
-	for (int i = 0; i < currentCount; i++)
+	for (int i = insertPos; i < currentCount; i++)
 	{
 		if (q_sortdemos(date, resetconfigmenu.items[i].date) > 0) // If new date is newer
 		{
@@ -32381,17 +32396,122 @@ static void M_ResetConfig_Add(const char* name, const char* date)
 	}
 }
 
+// woods #cfghistory -- "config-12-14-2026" is the only name that says which day it was
+static qboolean M_ResetConfig_IsDated(const char* name)
+{
+	int i;
+
+	if (strncmp(name, "config-", 7) || strlen(name) != 17)
+		return false;
+	for (i = 7; i < 17; i++)
+		if ((i == 9 || i == 12) ? name[i] != '-' : !q_isdigit(name[i]))
+			return false;
+	return true;
+}
+
+static const char* M_ResetConfig_ItemDate(const resetconfigitem_t* item)
+{
+	return item->hist >= 0 ? item->name + 7 : item->name;
+}
+
+static const resetconfigitem_t* M_ResetConfig_ItemForHistory(int hist)
+{
+	int i;
+
+	for (i = 0; i < (int)VEC_SIZE(resetconfigmenu.items); i++)
+		if (resetconfigmenu.items[i].hist == hist)
+			return &resetconfigmenu.items[i];
+	return NULL;
+}
+
+static void M_ResetConfig_StartHistory(void)
+{
+	const char** paths = NULL;
+	char* path;
+	size_t len;
+	int i;
+
+	resetconfigmenu.hist_count = 0;
+	for (i = 0; i < (int)VEC_SIZE(resetconfigmenu.items); i++)
+	{
+		resetconfigitem_t* item = &resetconfigmenu.items[i];
+		if (!M_ResetConfig_IsDated(item->name))
+			continue;
+		len = strlen(com_gamedir) + strlen(item->name) + 16;
+		path = (char*)malloc(len);
+		if (!path)
+			break;
+		q_snprintf(path, len, "%s/backups/%s.cfg", com_gamedir, item->name);
+		item->hist = resetconfigmenu.hist_count++;
+		VEC_PUSH(paths, path);
+	}
+
+	CfgHistory_Start(paths, resetconfigmenu.hist_count);
+
+	for (i = 0; i < resetconfigmenu.hist_count; i++)
+		free((void*)paths[i]);
+	VEC_FREE(paths);
+	resetconfigmenu.hist_progress = CfgHistory_Progress();
+	resetconfigmenu.hist_refilter_time = realtime;
+}
+
+static const char* M_ResetConfig_ChangeName(const cfgchange_t* c)
+{
+	return c->type == CFGSETTING_BIND ? va("bind %s", c->name) : c->type == CFGSETTING_ALIAS ? va("alias %s", c->name) : c->name;
+}
+
+// The search text also finds backups where a setting by that name changed.
+// Returns how many did, and the first one.
+#define RESETCONFIG_SETTING_SEARCH_MIN	2
+static int M_ResetConfig_FindSetting(const resetconfigitem_t* item, const cfgchange_t** first)
+{
+	const cfgchange_t* changes;
+	int i, count = 0;
+
+	*first = NULL;
+	if (item->hist < 0 || resetconfigmenu.list.search.len < RESETCONFIG_SETTING_SEARCH_MIN)
+		return 0;
+	CfgHistory_Get(item->hist, &changes, NULL);
+	for (i = 0; i < (int)VEC_SIZE(changes); i++)
+	{
+		if (!q_strcasestr(M_ResetConfig_ChangeName(&changes[i]), resetconfigmenu.list.search.text))
+			continue;
+		if (!count++)
+			*first = &changes[i];
+	}
+	return count;
+}
+
+static qboolean M_ResetConfig_MatchesDate(const resetconfigitem_t* item)
+{
+	const char* search = resetconfigmenu.list.search.text;
+
+	// every backup is called "config-", so that part alone doesn't match
+	if (item->hist >= 0 && q_strncasecmp(search, "config-", 7))
+		return q_strcasestr(item->name + 7, search) || q_strcasestr(item->date, search);
+	return q_strcasestr(item->name, search) || q_strcasestr(item->date, search);
+}
+
+// The same, but only for a row that is in the list because of the setting. One
+// that also matches by date stays a normal row, so "12" lists December.
+static int M_ResetConfig_RowSetting(const resetconfigitem_t* item, const cfgchange_t** first)
+{
+	*first = NULL;
+	return M_ResetConfig_MatchesDate(item) ? 0 : M_ResetConfig_FindSetting(item, first);
+}
+
 static void M_ResetConfig_Refilter(void)
 {
 	int i;
+	const cfgchange_t* change;
 	int itemCount = VEC_SIZE(resetconfigmenu.items);
 	VEC_CLEAR(resetconfigmenu.filtered_indices);
 
 	for (i = 0; i < itemCount; i++)
 	{
 		if (resetconfigmenu.list.search.len == 0 ||
-			q_strcasestr(resetconfigmenu.items[i].name, resetconfigmenu.list.search.text) ||
-			q_strcasestr(resetconfigmenu.items[i].date, resetconfigmenu.list.search.text))
+			M_ResetConfig_MatchesDate(&resetconfigmenu.items[i]) ||
+			M_ResetConfig_FindSetting(&resetconfigmenu.items[i], &change))
 		{
 			VEC_PUSH(resetconfigmenu.filtered_indices, i);
 		}
@@ -32406,6 +32526,36 @@ static void M_ResetConfig_Refilter(void)
 		resetconfigmenu.list.cursor = 0;
 
 	M_List_CenterCursor(&resetconfigmenu.list);
+}
+
+// Adds search hits as the history is read, without moving the selection.
+static void M_ResetConfig_UpdateHistory(void)
+{
+	menulist_t* list = &resetconfigmenu.list;
+	int progress = CfgHistory_Progress();
+	int item, scroll, i;
+
+	if (progress == resetconfigmenu.hist_progress ||
+		(progress < resetconfigmenu.hist_count && fabs(realtime - resetconfigmenu.hist_refilter_time) < 0.1))
+		return;
+	resetconfigmenu.hist_progress = progress;
+	resetconfigmenu.hist_refilter_time = realtime;
+	if (list->search.len < RESETCONFIG_SETTING_SEARCH_MIN)
+		return;
+
+	item = list->numitems > 0 && list->cursor >= 0 ? resetconfigmenu.filtered_indices[list->cursor] : -1;
+	scroll = list->scroll;
+	M_ResetConfig_Refilter();
+	list->scroll = CLAMP(0, scroll, q_max(0, list->numitems - list->viewsize));
+	for (i = 0; i < list->numitems; i++)
+	{
+		if (resetconfigmenu.filtered_indices[i] == item)
+		{
+			list->cursor = i;
+			break;
+		}
+	}
+	// a scrolled-away selection stays where it is, as with the mouse wheel
 }
 
 static void M_ResetConfig_SyncSearchField(void)
@@ -32568,6 +32718,10 @@ static void M_ResetConfig_Init(void)
 	}
 #endif
 
+	resetconfigmenu.detail = resetconfigmenu.detail_live = false; // woods #cfghistory
+	resetconfigmenu.live_refresh_frame = 0;
+	CfgHistory_FreeChanges(&resetconfigmenu.live_changes);
+	M_ResetConfig_StartHistory();
 	M_ResetConfig_Refilter();
 	M_TextField_Init(&resetconfig_search_field,
 		resetconfigmenu.list.search.text,
@@ -32589,12 +32743,464 @@ void M_Menu_ResetConfig_f(void)
 	M_ResetConfig_Init();
 }
 
+/*
+==================
+Reset Config Menu, changes view -- woods #cfghistory
+==================
+*/
+
+#define RESETCONFIG_DETAIL_Y	(m_top + 48)	// one heading row more than the list
+#define MAX_VIS_RESETCONFIG_DETAIL	(MAX_VIS_RESETCONFIG - 2)
+
+static const resetconfigitem_t* M_ResetConfig_SelectedItem(void)
+{
+	const menulist_t* list = &resetconfigmenu.list;
+
+	if (list->cursor < 0 || list->cursor >= list->numitems)
+		return NULL;
+	return &resetconfigmenu.items[resetconfigmenu.filtered_indices[list->cursor]];
+}
+
+static qboolean M_ResetConfig_IsDefault(const resetconfigitem_t* item)
+{
+	return !strcmp(item->name, "default config");
+}
+
+// Whether there is, or may still turn out to be, an older backup to compare with.
+static qboolean M_ResetConfig_HasHistory(const resetconfigitem_t* item)
+{
+	cfghistorystatus_t status = CfgHistory_Get(item->hist, NULL, NULL);
+	return status == CFGHISTORY_READY || status == CFGHISTORY_PENDING;
+}
+
+static const cfgchange_t* M_ResetConfig_DetailChanges(void)
+{
+	const cfgchange_t* changes;
+
+	if (resetconfigmenu.detail_live)
+		return resetconfigmenu.live_changes;
+	CfgHistory_Get(resetconfigmenu.items[resetconfigmenu.detail_item].hist, &changes, NULL);
+	return changes;
+}
+
+static const cfgchange_t* M_ResetConfig_SelectedChange(void)
+{
+	const cfgchange_t* changes = M_ResetConfig_DetailChanges();
+	int cursor = resetconfigmenu.detail_list.cursor;
+
+	return cursor >= 0 && cursor < (int)VEC_SIZE(changes) ? &changes[cursor] : NULL;
+}
+
+// The value Enter puts back: what it was before the change, or what the backup has.
+static const char* M_ResetConfig_ApplyValue(const cfgchange_t* c)
+{
+	return resetconfigmenu.detail_live ? c->newvalue : c->oldvalue;
+}
+
+static const char* M_ResetConfig_ValueText(const cfgchange_t* c, const char* value)
+{
+	if (!value)
+		return "(none)";
+	if (!*value)
+		return "(empty)";
+	return CfgHistory_IsSecret(c) ? "(hidden)" : value;
+}
+
+static void M_ResetConfig_CompareLive(void)
+{
+	CfgHistory_FreeChanges(&resetconfigmenu.live_changes);
+	resetconfigmenu.live_failed = !CfgHistory_CompareLive(va("%s/backups/%s.cfg", com_gamedir,
+		resetconfigmenu.items[resetconfigmenu.detail_item].name), &resetconfigmenu.live_changes);
+	resetconfigmenu.live_refresh_frame = 0;
+	M_Ticker_Init(&resetconfigmenu.ticker); // another row may be under the cursor now
+}
+
+static void M_ResetConfig_SetDetailMode(qboolean live)
+{
+	resetconfigmenu.detail_live = live;
+	resetconfigmenu.detail_list.cursor = 0;
+	resetconfigmenu.detail_list.scroll = 0;
+	resetconfigmenu.detail_list.numitems = 0;
+	resetconfigmenu.scrollbar_grab = false;
+	M_Ticker_Init(&resetconfigmenu.ticker);
+	if (live)
+		M_ResetConfig_CompareLive();
+}
+
+static void M_ResetConfig_SelectChange(cfgsettingtype_t type, const char* name)
+{
+	const cfgchange_t* changes = M_ResetConfig_DetailChanges();
+	menulist_t* list = &resetconfigmenu.detail_list;
+	int i;
+
+	for (i = 0; i < (int)VEC_SIZE(changes); i++)
+	{
+		if (changes[i].type != type || q_strcasecmp(changes[i].name, name))
+			continue;
+		list->numitems = VEC_SIZE(changes);
+		list->cursor = i;
+		M_List_CenterCursor(list);
+		return;
+	}
+}
+
+// Switches between the two comparisons, staying on the same setting if both have it.
+static void M_ResetConfig_ToggleDetailMode(void)
+{
+	const cfgchange_t* selected = M_ResetConfig_SelectedChange();
+	cfgsettingtype_t type = CFGSETTING_CVAR;
+	char name[256] = "";
+
+	if (resetconfigmenu.detail_live && !M_ResetConfig_HasHistory(&resetconfigmenu.items[resetconfigmenu.detail_item]))
+		return;
+	if (selected)
+	{
+		type = selected->type;
+		q_strlcpy(name, selected->name, sizeof(name));
+	}
+	S_LocalSound("misc/menu1.wav");
+	M_ResetConfig_SetDetailMode(!resetconfigmenu.detail_live);
+	if (name[0])
+		M_ResetConfig_SelectChange(type, name);
+}
+
+static void M_ResetConfig_OpenDetail(void)
+{
+	const resetconfigitem_t* item = M_ResetConfig_SelectedItem();
+	const cfgchange_t* change;
+
+	if (!item || M_ResetConfig_IsDefault(item))
+		return;
+
+	S_LocalSound("misc/menu2.wav");
+	resetconfigmenu.detail = true;
+	resetconfigmenu.detail_item = (int)(item - resetconfigmenu.items);
+	resetconfigmenu.detail_list.viewsize = MAX_VIS_RESETCONFIG_DETAIL;
+	resetconfigmenu.status_message[0] = '\0';
+	M_ResetConfig_SetDetailMode(!M_ResetConfig_HasHistory(item));
+
+	// land on the setting that was searched for
+	if (M_ResetConfig_RowSetting(item, &change))
+		M_ResetConfig_SelectChange(change->type, change->name);
+}
+
+static void M_ResetConfig_CloseDetail(void)
+{
+	S_LocalSound("misc/menu2.wav");
+	resetconfigmenu.detail = false;
+	resetconfigmenu.scrollbar_grab = false;
+	resetconfigmenu.status_message[0] = '\0';
+	CfgHistory_FreeChanges(&resetconfigmenu.live_changes);
+	M_Ticker_Init(&resetconfigmenu.ticker);
+}
+
+static void M_ResetConfig_ApplyChange(void)
+{
+	const cfgchange_t* c = M_ResetConfig_SelectedChange();
+	const char* value;
+
+	if (!c)
+		return;
+	value = M_ResetConfig_ApplyValue(c);
+	if (!CfgHistory_Apply(c, value))
+	{
+		S_LocalSound("misc/menu3.wav");
+		return;
+	}
+
+	S_LocalSound("misc/menu2.wav");
+	if (value)
+		q_snprintf(resetconfigmenu.status_message, sizeof(resetconfigmenu.status_message), "%s set to %s",
+			M_ResetConfig_ChangeName(c), M_ResetConfig_ValueText(c, value));
+	else
+		q_snprintf(resetconfigmenu.status_message, sizeof(resetconfigmenu.status_message), "%s removed",
+			M_ResetConfig_ChangeName(c));
+	resetconfigmenu.status_time = realtime;
+	resetconfigmenu.live_refresh_frame = host_framecount + 2;
+}
+
+// "name old > new", with the name in the menu color unless the row is dimmed.
+// If that is longer than maxchars, skips the start that both values share, so
+// the part that changed is visible. 0 always gives the full text.
+static void M_ResetConfig_ChangeText(const cfgchange_t* c, qboolean tint, int maxchars, char* out, size_t outsize)
+{
+	const char* oldtext = M_ResetConfig_ValueText(c, c->oldvalue);
+	const char* newtext = M_ResetConfig_ValueText(c, c->newvalue);
+	const char* skipped = "";
+	size_t i, len;
+	int same = 0;
+
+	q_strlcpy(out, M_ResetConfig_ChangeName(c), outsize);
+	len = strlen(out);
+	if (tint)
+		for (i = 0; i < len; i++)
+			out[i] ^= 128;
+	if (maxchars > 0 && strcmp(oldtext, newtext) && len + strlen(oldtext) + strlen(newtext) + 5 > (size_t)maxchars)
+	{
+		while (oldtext[same] && oldtext[same] == newtext[same])
+			same++;
+		if (same > 6)
+		{
+			oldtext += same - 4; // keep a little context
+			newtext += same - 4;
+			skipped = "..";
+		}
+	}
+	q_snprintf(out + len, outsize - len, "  %s%s > %s%s", skipped, oldtext, skipped, newtext);
+}
+
+static void M_ResetConfig_DrawDimmed(int x, int y, int maxchars, const char* text)
+{
+	char buf[128];
+	int len;
+
+	maxchars = q_min((int)sizeof(buf) - 1, maxchars);
+	q_strlcpy(buf, text, maxchars + 1);
+	if ((int)strlen(text) > maxchars)
+		for (len = q_max(0, maxchars - 3); len < maxchars; len++)
+			buf[len] = '.';
+	M_PrintRGBA(x, y, buf, CL_PLColours_Parse("0xffffff"), 0.5f, false);
+}
+
+static void M_ResetConfig_DrawDetail(void)
+{
+	static char hint[128];
+	char line[2200];
+	menulist_t* list = &resetconfigmenu.detail_list;
+	const resetconfigitem_t* item = &resetconfigmenu.items[resetconfigmenu.detail_item];
+	const resetconfigitem_t* older_item;
+	const cfgchange_t* changes;
+	const cfgchange_t* selected_change;
+	const char* message = NULL;
+	cfghistorystatus_t status;
+	int x = m_left + 16, y = RESETCONFIG_DETAIL_Y, cols = M_LIST_COLS;
+	int i, older, firstvis, numvis;
+	qboolean can_toggle = !resetconfigmenu.detail_live || M_ResetConfig_HasHistory(item);
+
+	if (resetconfigmenu.detail_live && resetconfigmenu.live_refresh_frame &&
+		host_framecount >= resetconfigmenu.live_refresh_frame)
+		M_ResetConfig_CompareLive();
+
+	status = CfgHistory_Get(item->hist, NULL, &older);
+	changes = M_ResetConfig_DetailChanges();
+	list->numitems = VEC_SIZE(changes);
+	list->cursor = CLAMP(0, list->cursor, q_max(0, list->numitems - 1));
+	M_List_SetViewsize(list, MAX_VIS_RESETCONFIG_DETAIL);
+	M_List_Rescroll(list);
+
+	resetconfigmenu.x = x;
+	resetconfigmenu.y = y;
+	resetconfigmenu.cols = cols;
+
+	if (!keydown[K_MOUSE1]) // woods #mousemenu
+		resetconfigmenu.scrollbar_grab = false;
+
+	if (resetconfigmenu.prev_cursor != list->cursor)
+	{
+		resetconfigmenu.prev_cursor = list->cursor;
+		M_Ticker_Init(&resetconfigmenu.ticker);
+	}
+	else
+		M_Ticker_Update(&resetconfigmenu.ticker);
+
+	M_PrintTruncated(x, m_top + 4, (cols - 2) * 8, item->name, false);
+	M_DrawQuakeBar(x - 8, m_top + 16, cols + 2);
+
+	older_item = status == CFGHISTORY_READY ? M_ResetConfig_ItemForHistory(older) : NULL;
+	if (resetconfigmenu.detail_live)
+		M_Print(x, m_top + 32, "Loading it now would change");
+	else if (older_item)
+		M_Print(x, m_top + 32, va("Changed since %s", M_ResetConfig_ItemDate(older_item)));
+	else
+		M_Print(x, m_top + 32, "Changed since the last backup");
+	if (can_toggle)
+		M_ResetConfig_DrawDimmed(x + (cols - 2 - 5) * 8, m_top + 32, 5, "[Tab]");
+
+	if (resetconfigmenu.detail_live)
+	{
+		if (resetconfigmenu.live_failed)
+			message = "couldn't read this backup";
+		else if (!list->numitems)
+			message = "nothing, it matches your settings";
+	}
+	else if (status == CFGHISTORY_PENDING)
+		message = "reading backups...";
+	else if (status == CFGHISTORY_UNREADABLE)
+		message = "couldn't read this backup";
+	else if (status == CFGHISTORY_OLDEST)
+		message = "this is the oldest backup";
+	else if (!list->numitems)
+		message = "no changes";
+	if (message)
+		M_PrintWhite(x, y, message);
+
+	M_List_GetVisibleRange(list, &firstvis, &numvis);
+	for (i = 0; i < numvis; i++)
+	{
+		const cfgchange_t* c = &changes[firstvis + i];
+		qboolean selected = firstvis + i == list->cursor;
+
+		M_ResetConfig_ChangeText(c, !c->minor || selected, selected ? 0 : cols - 2, line, sizeof(line));
+		if (selected)
+		{
+			M_PrintScroll(x, y + i * 8, (cols - 2) * 8, line, resetconfigmenu.ticker.scroll_time, false);
+			M_DrawCharacter(x - 8, y + i * 8, 12 + ((int)(realtime * 4) & 1));
+		}
+		else if (c->minor)
+			M_ResetConfig_DrawDimmed(x, y + i * 8, cols - 2, line);
+		else
+			M_PrintTruncated(x, y + i * 8, (cols - 2) * 8, line, false);
+	}
+
+	if (M_List_GetOverflow(list) > 0)
+	{
+		M_List_DrawScrollbar(list, x + cols * 8 - 8, y);
+		if (list->scroll > 0)
+			M_DrawEllipsisBar(x, y - 8, cols);
+		if (list->scroll + list->viewsize < list->numitems)
+			M_DrawEllipsisBar(x, y + list->viewsize * 8, cols);
+	}
+
+	if (resetconfigmenu.status_message[0] && (realtime - resetconfigmenu.status_time) < 3.0)
+		M_PrintTruncated(x, y + list->viewsize * 8 + 16, cols * 8, resetconfigmenu.status_message, false);
+
+	// Say exactly what Enter does, since the two views put back different values.
+	hint[0] = '\0';
+	selected_change = M_ResetConfig_SelectedChange();
+	if (selected_change)
+	{
+		const char* value = M_ResetConfig_ApplyValue(selected_change);
+		const char* blocked = CfgHistory_Blocked(selected_change, value);
+		if (blocked)
+			q_snprintf(hint, sizeof(hint), "%s. ", blocked);
+		else if (value)
+		{
+			const char* text = M_ResetConfig_ValueText(selected_change, value);
+			q_snprintf(hint, sizeof(hint), "Enter %s %s. ", resetconfigmenu.detail_live ? "sets" : "restores",
+				strlen(text) <= 10 && !CfgHistory_IsSecret(selected_change) ? text : "it");
+		}
+		else
+			q_strlcpy(hint, "Enter removes it. ", sizeof(hint));
+	}
+	if (can_toggle)
+		q_strlcat(hint, resetconfigmenu.detail_live ? "Tab shows that day" : "Tab compares to now", sizeof(hint));
+	if (hint[0])
+		M_SetMenuHint(hint, false);
+}
+
+static void M_ResetConfig_DetailKey(int key)
+{
+	menulist_t* list = &resetconfigmenu.detail_list;
+
+	if (resetconfigmenu.scrollbar_grab)
+	{
+		if (key == K_ESCAPE || key == K_BBUTTON || key == K_MOUSE4 || key == K_MOUSE2)
+			resetconfigmenu.scrollbar_grab = false;
+		return;
+	}
+
+	if (list->numitems > 0 && M_List_Key(list, key))
+		return;
+
+	switch (key)
+	{
+	case K_ESCAPE:
+	case K_BBUTTON:
+	case K_MOUSE4:
+	case K_MOUSE2:
+	case K_BACKSPACE:
+		M_ResetConfig_CloseDetail();
+		break;
+
+	case K_TAB:
+	case K_XBUTTON:
+		M_ResetConfig_ToggleDetailMode();
+		break;
+
+	case K_ENTER:
+	case K_KP_ENTER:
+	case K_ABUTTON:
+		M_ResetConfig_ApplyChange();
+		break;
+
+	case K_MOUSE1:
+	{
+		int x = m_mousex - resetconfigmenu.x, y = m_mousey - resetconfigmenu.y;
+		if (M_List_MouseInScrollbar(list, x, y, resetconfigmenu.cols))
+		{
+			resetconfigmenu.scrollbar_grab = true;
+			M_ResetConfig_Mousemove(m_mousex, m_mousey);
+		}
+		else if (M_List_SelectClickedRow(list, x, y, resetconfigmenu.cols))
+			M_ResetConfig_ApplyChange();
+		else if (M_List_MouseInColumns(x, resetconfigmenu.cols) && y >= -16 && y < -8) // the heading
+			M_ResetConfig_ToggleDetailMode();
+		break;
+	}
+
+	default:
+		M_Ticker_Key(&resetconfigmenu.ticker, key);
+		break;
+	}
+}
+
+// Short text for the right side of a backup's row.
+static const char* M_ResetConfig_Summary(const resetconfigitem_t* item, qboolean* dim)
+{
+	const cfgchange_t* changes;
+	int i, total, minor = 0;
+
+	*dim = true;
+	if (item->hist < 0)
+		return M_ResetConfig_IsDefault(item) ? "" : "compare";
+	switch (CfgHistory_Get(item->hist, &changes, NULL))
+	{
+	case CFGHISTORY_PENDING:	return "...";
+	case CFGHISTORY_UNREADABLE:	return "unreadable";
+	case CFGHISTORY_OLDEST:		return "oldest";
+	default:					break;
+	}
+	total = VEC_SIZE(changes);
+	for (i = 0; i < total; i++)
+		minor += changes[i].minor;
+	if (!total)
+		return "no changes";
+	if (minor == total)
+		return va("%d minor", minor);
+	*dim = false;
+	return va("%d changed", total - minor);
+}
+
+// A click on the summary, or anywhere on a row that shows a setting, opens the
+// changes. Anywhere else it loads the config.
+static qboolean M_ResetConfig_ClickOpensDetail(const resetconfigitem_t* item, int xrel)
+{
+	const cfgchange_t* change;
+	qboolean dim;
+
+	if (M_ResetConfig_IsDefault(item))
+		return false;
+	if (M_ResetConfig_RowSetting(item, &change))
+		return true;
+	return xrel >= (resetconfigmenu.cols - 2 - (int)strlen(M_ResetConfig_Summary(item, &dim)) - 1) * 8;
+}
+
 void M_ResetConfig_Draw(void)
 {
 	int x, y, i, cols;
 	int firstvis, numvis;
+	qboolean show_status;
 
 	M_TextField_CheckMouseRelease();
+	if (CfgHistory_Stopped()) // the game was changed from the console, so the list is out of date
+		M_ResetConfig_Init();
+	M_ResetConfig_UpdateHistory();
+
+	if (resetconfigmenu.detail)
+	{
+		M_ResetConfig_DrawDetail();
+		return;
+	}
 
 	x = m_left + 16;
 	y = m_top + 32;
@@ -32616,7 +33222,17 @@ void M_ResetConfig_Draw(void)
 	else
 		M_Ticker_Update(&resetconfigmenu.ticker);
 
-	Draw_String(x, y - 28, "Reset Config");
+	// The search box takes the status message's place at the bottom, so the title makes room.
+	show_status = resetconfigmenu.status_message[0] && (realtime - resetconfigmenu.status_time) < 3.0;
+	if (show_status && M_ResetConfig_ShowSearchBox())
+		M_PrintTruncated(x, y - 28, (cols - 2) * 8, resetconfigmenu.status_message, false);
+	else
+		Draw_String(x, y - 28, "Reset Config");
+	if (!(show_status && M_ResetConfig_ShowSearchBox()) && CfgHistory_Progress() < resetconfigmenu.hist_count)
+	{
+		const char* text = va("reading %d/%d", CfgHistory_Progress(), resetconfigmenu.hist_count);
+		M_ResetConfig_DrawDimmed(x + (cols - 2 - (int)strlen(text)) * 8, y - 28, cols, text);
+	}
 	M_DrawQuakeBar(x - 8, y - 16, cols + 2);
 
 	M_List_GetVisibleRange(&resetconfigmenu.list, &firstvis, &numvis);
@@ -32630,6 +33246,44 @@ void M_ResetConfig_Draw(void)
 		int color = config_item->active ? 0 : 1;
 		int len = strlen(config_item->name);
 		int maxchars = (cols - 2);
+		const cfgchange_t* found;
+		int numfound = M_ResetConfig_RowSetting(config_item, &found);
+
+		if (numfound) // woods #cfghistory -- show the setting that was searched for
+		{
+			char line[2200];
+			const char* date = M_ResetConfig_ItemDate(config_item);
+			int room = maxchars - 12;
+
+			M_Print(x, y + i * 8, date);
+			if (numfound > 1)
+			{
+				const char* more = va("+%d", numfound - 1);
+				room -= (int)strlen(more) + 1;
+				M_ResetConfig_DrawDimmed(x + (maxchars - (int)strlen(more)) * 8, y + i * 8, 8, more);
+			}
+			M_ResetConfig_ChangeText(found, true, selected ? 0 : room, line, sizeof(line));
+			if (selected)
+				M_PrintScroll(x + 12 * 8, y + i * 8, room * 8, line, resetconfigmenu.ticker.scroll_time, false);
+			else
+				M_PrintTruncated(x + 12 * 8, y + i * 8, room * 8, line, false);
+			if (selected)
+				M_DrawCharacter(x - 8, y + i * 8, 12 + ((int)(realtime * 4) & 1));
+			continue;
+		}
+
+		if (!M_ResetConfig_IsDefault(config_item))
+		{
+			qboolean dim;
+			const char* summary = M_ResetConfig_Summary(config_item, &dim);
+			int sx = x + (maxchars - (int)strlen(summary)) * 8;
+
+			if (dim)
+				M_ResetConfig_DrawDimmed(sx, y + i * 8, maxchars, summary);
+			else
+				M_PrintWhite(sx, y + i * 8, summary);
+			maxchars -= (int)strlen(summary) + 1;
+		}
 
 		if (resetconfigmenu.list.search.len > 0)
 		{
@@ -32641,7 +33295,7 @@ void M_ResetConfig_Draw(void)
 			else
 			{
 				// Scrolling needed, display with scrolling and highlighting
-				M_PrintHighlightScroll(x, y + i * 8, (cols - 2) * 8,
+				M_PrintHighlightScroll(x, y + i * 8, maxchars * 8,
 					config_item->name, resetconfigmenu.list.search.text,
 					selected ? resetconfigmenu.ticker.scroll_time : 0.0);
 			}
@@ -32659,7 +33313,7 @@ void M_ResetConfig_Draw(void)
 			else
 			{
 				// Scrolling needed
-				M_PrintScroll(x, y + i * 8, (cols - 2) * 8,
+				M_PrintScroll(x, y + i * 8, maxchars * 8,
 					config_item->name,
 					selected ? resetconfigmenu.ticker.scroll_time : 0.0,
 					color);
@@ -32695,22 +33349,27 @@ void M_ResetConfig_Draw(void)
 	}
 
 	// Display status message if recent (show for 3 seconds)
-	if (resetconfigmenu.status_message[0] && (realtime - resetconfigmenu.status_time) < 3.0)
+	if (show_status && !M_ResetConfig_ShowSearchBox())
 	{
 		int status_y = y + resetconfigmenu.list.viewsize * 8 + 16;
 		M_PrintWhite(x, status_y, resetconfigmenu.status_message);
 	}
-}
 
-qboolean M_ResetConfig_Match(int index, char initial)
-{
-	int config_idx = resetconfigmenu.filtered_indices[index];
-	return q_tolower(resetconfigmenu.items[config_idx].name[0]) == initial;
+	if (M_ResetConfig_SelectedItem() && !M_ResetConfig_IsDefault(M_ResetConfig_SelectedItem()))
+		M_SetMenuHint("Enter loads it. Tab shows its changes", false);
+	else if (resetconfigmenu.hist_count)
+		M_SetMenuHint("Type a setting to see when it changed", false);
 }
 
 void M_ResetConfig_Key(int key)
 {
 	int x, y; // woods #mousemenu
+
+	if (resetconfigmenu.detail)
+	{
+		M_ResetConfig_DetailKey(key);
+		return;
+	}
 
 	if (resetconfigmenu.scrollbar_grab)
 	{
@@ -32736,9 +33395,6 @@ void M_ResetConfig_Key(int key)
 	if (M_List_Key(&resetconfigmenu.list, key))
 		return;
 
-	if (M_List_CycleMatch(&resetconfigmenu.list, key, M_ResetConfig_Match))
-		return;
-
 	if (M_Ticker_Key(&resetconfigmenu.ticker, key))
 		return;
 
@@ -32754,6 +33410,11 @@ void M_ResetConfig_Key(int key)
 			M_Menu_Main_f();
 		break;
 
+	case K_TAB: // woods #cfghistory
+	case K_XBUTTON:
+		M_ResetConfig_OpenDetail();
+		break;
+
 	case K_ENTER:
 	case K_KP_ENTER:
 	case K_ABUTTON:
@@ -32764,7 +33425,7 @@ void M_ResetConfig_Key(int key)
 			resetconfigitem_t* config_item = &resetconfigmenu.items[config_idx];
 
 			// Check if this is the default config option
-			if (!strcmp(config_item->name, "default config"))
+			if (M_ResetConfig_IsDefault(config_item))
 			{
 				if (SCR_ModalMessage("This will reset all controls\n"
 					"and stored vars. Continue? (^my^m/^mn^m)\n", 15.0f))
@@ -32777,7 +33438,9 @@ void M_ResetConfig_Key(int key)
 					resetconfigmenu.status_time = realtime;
 				}
 			}
-			else
+			else if (SCR_ModalMessage(va("Load %s?\n"
+				"This replaces all controls\n"
+				"and stored vars. (^my^m/^mn^m)\n", config_item->name), 15.0f))
 			{
 				// Execute the config file
 				char exec_cmd[256];
@@ -32786,7 +33449,7 @@ void M_ResetConfig_Key(int key)
 
 				// Set status message
 				q_snprintf(resetconfigmenu.status_message, sizeof(resetconfigmenu.status_message),
-					"loaded config %s", config_item->name);
+					"loaded %s", config_item->name);
 				resetconfigmenu.status_time = realtime;
 			}
 		}
@@ -32809,7 +33472,11 @@ void M_ResetConfig_Key(int key)
 		else
 		{
 			if (M_List_SelectClickedRow(&resetconfigmenu.list, x, y, resetconfigmenu.cols))
-				goto enter;
+			{
+				if (!M_ResetConfig_ClickOpensDetail(M_ResetConfig_SelectedItem(), x))
+					goto enter;
+				M_ResetConfig_OpenDetail();
+			}
 		}
 		break;
 
@@ -32819,6 +33486,8 @@ void M_ResetConfig_Key(int key)
 }
 void M_ResetConfig_Char(int key)
 {
+	if (resetconfigmenu.detail)
+		return;
 	if (M_TextField_Char(&resetconfig_search_field, key))
 	{
 		M_ResetConfig_SyncSearchField();
@@ -32834,6 +33503,8 @@ qboolean M_ResetConfig_TextEntry(void)
 
 void M_ResetConfig_Mousemove(int cx, int cy) // woods #mousemenu
 {
+	menulist_t* list = resetconfigmenu.detail ? &resetconfigmenu.detail_list : &resetconfigmenu.list;
+
 	if (textfield_mouse_dragging && textfield_drag_field == &resetconfig_search_field)
 	{
 		M_TextField_MouseDrag(cx);
@@ -32849,13 +33520,13 @@ void M_ResetConfig_Mousemove(int cx, int cy) // woods #mousemenu
 			resetconfigmenu.scrollbar_grab = false;
 			return;
 		}
-		M_List_UseScrollbar(&resetconfigmenu.list, cy);
+		M_List_UseScrollbar(list, cy);
 		// Note: no return, we also update the cursor
 	}
 	else if (!M_List_MouseInColumns(cx - resetconfigmenu.x, resetconfigmenu.cols))
 		return;
 
-	M_List_Mousemove(&resetconfigmenu.list, cy);
+	M_List_Mousemove(list, cy);
 }
 
 /*

@@ -329,6 +329,7 @@ OBJS := strlcat.o \
 	crc.o \
 	cvar.o \
 	cfgfile.o \
+	cfghistory.o \
 	host.o \
 	host_cmd.o \
 	mathlib.o \
