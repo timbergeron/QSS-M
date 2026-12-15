@@ -9586,7 +9586,7 @@ static void PScript_DrawParticleTypes (float pframetime)
 
 				if (bdraw)
 				{
-					vec3_t prevdir;
+					vec3_t prevdir = {0, 0, 0};
 					qboolean has_prevdir = false;
 
 					for (b = type->beams; b; b = b->next)
