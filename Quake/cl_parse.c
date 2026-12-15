@@ -5550,8 +5550,6 @@ void CL_ParseServerMessage (void)
 		case svc_time:
 			cl.mtime[1] = cl.mtime[0];
 			cl.mtime[0] = MSG_ReadFloat ();
-			if (cl_lowlatency.value > 0)
-				CL_NoteServerSnapshot (cl.mtime[0], Sys_DoubleTime ());
 			if (netdiag_active) // woods #netgraph
 				NetDiag_ServerTime (cl.mtime[0]);
 			if (cl.protocol_pext2 & PEXT2_PREDINFO)
@@ -5567,6 +5565,8 @@ void CL_ParseServerMessage (void)
 				if (netdiag_active) // woods #netgraph
 					NetDiag_CmdAck16 (ack);
 			}
+			if (cl_lowlatency.value > 0)	// after its move ack
+				CL_NoteServerSnapshot (cl.mtime[0], Sys_DoubleTime ());
 			break;
 
 		case svc_clientdata:

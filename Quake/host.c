@@ -156,6 +156,7 @@ typedef struct
 	qboolean	active;
 	qboolean	local_server;
 	qboolean	independent_wakeup;
+	int			lowlatency;
 	qboolean	remote_predinfo;
 	qboolean	remote_pmove_seen;
 	double		start_time;
@@ -591,8 +592,8 @@ static void Host_NetfpsProbe_Report (void)
 	else
 		Con_Printf ("netfps_probe: mode: remote server; per-move processing could not be confirmed.\n");
 	if (!netfps_probe.local_server)
-		Con_Printf ("netfps_probe: scheduler: %s.\n",
-					netfps_probe.independent_wakeup ? "low-latency wakeups (cl_lowlatency 1)" : "render-coupled (cl_lowlatency 0)");
+		Con_Printf ("netfps_probe: scheduler: %s (cl_lowlatency %d).\n",
+					netfps_probe.independent_wakeup ? "low-latency wakeups" : "render-coupled", netfps_probe.lowlatency);
 
 	Con_Printf ("\nnetfps_probe: requested host_maxfps -%d estimates %.1f netfps (%.1f in worst second).\n",
 				target_value, requested.effective_netfps, requested.min_window_netfps);
@@ -744,6 +745,7 @@ static void Host_NetfpsProbe_f (void)
 	netfps_probe.active = true;
 	netfps_probe.local_server = sv.active;
 	netfps_probe.independent_wakeup = !sv.active && cl_lowlatency.value > 0;
+	netfps_probe.lowlatency = (int)cl_lowlatency.value;
 	netfps_probe.remote_predinfo = !sv.active && (cl.protocol_pext2 & PEXT2_PREDINFO);
 	netfps_probe.remote_pmove_seen = Host_NetfpsProbe_RemotePmove ();
 	netfps_probe.start_time = realtime;

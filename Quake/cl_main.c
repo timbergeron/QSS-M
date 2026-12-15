@@ -369,6 +369,65 @@ static double cl_last_render_time = 0.0;
 #define CL_PHASE_CMD_RING	256
 #define CL_PHASE_CMD_MASK	(CL_PHASE_CMD_RING - 1)
 
+/* cl_lowlatency 2 tuning, in seconds unless noted. */
+#define CL_PHASE_MARGIN_MIN		0.0024	// how early a move should reach the server on a steady link
+#define CL_PHASE_MARGIN_MAX		0.0055
+#define CL_PHASE_MARGIN_FRAC	0.36	// ... and at most this much of the send interval
+#define CL_PHASE_MARGIN_WIDE	0.45	// ... once moves keep arriving late (half is no earlier than not steering)
+#define CL_PHASE_LOCK_ERR		0.0012
+#define CL_PHASE_JITTER_OFF		0.0030	// snapshot jitter that stops steering
+#define CL_PHASE_JITTER_ON		0.0020	// ... and that lets it resume
+#define CL_PHASE_JITTER_HOLD	0.5
+#define CL_PHASE_SWEEP_STEP		0.0005	// per send
+#define CL_PHASE_SWEEP_SPAN		1.15	// send intervals
+#define CL_PHASE_SWEEP_PERIOD	20.0
+#define CL_PHASE_SWEEP_SOON		4.0		// when the last one found the RTT had moved
+#define CL_PHASE_EXTRA_STEP		0.00085	// margin added when moves keep arriving late
+#define CL_PHASE_EXTRA_DECAY	0.000004	// per clean tick
+#define CL_PHASE_CLEAN_TICKS	144
+#define CL_PHASE_TRIAL_TICKS	288
+#define CL_PHASE_TRIAL_MISSES	6		// per CL_PHASE_TRIAL_TICKS
+#define CL_PHASE_CAPPED_MISSES	3		// ... once the margin is as wide as it goes
+#define CL_PHASE_MISS_COST		0.2		// one tick in 100 without a fresh move is worth 2 ms of server wait
+#define CL_PHASE_HOLD_MIN		30.0
+#define CL_PHASE_HOLD_MAX		240.0
+
+typedef enum
+{
+	PHASE_OFF_MODE,			// cl_lowlatency is below 2
+	PHASE_OFF_SESSION,		// local game, demo, or not spawned
+	PHASE_OFF_LAG,
+	PHASE_OFF_SENDRATE,
+	PHASE_OFF_WARMUP,
+	PHASE_OFF_STALLED,
+	PHASE_OFF_SRVRATE,
+	PHASE_OFF_RATIO,
+	PHASE_OFF_NOACKS,
+	PHASE_OFF_JITTER,
+	PHASE_OFF_FALLBACK,
+	PHASE_CALIBRATING,
+	PHASE_ACQUIRING,
+	PHASE_LOCKED
+} cl_phase_status_t;
+
+typedef enum
+{
+	PHASE_CMD_FREE,
+	PHASE_CMD_LOCKED,		// sent on target, so cmd_send_lead is valid
+	PHASE_CMD_SWEEP
+} cl_phase_cmd_t;
+
+/* How sends are scheduled while judging whether steering helps. */
+typedef enum
+{
+	PHASE_ARM_ADAPT,		// normal: steer, margin follows late moves
+	PHASE_ARM_TRY_TIGHT,	// measuring: steer with no extra margin
+	PHASE_ARM_TRY_FREE,		// measuring: no steering, as cl_lowlatency 1
+	PHASE_ARM_HOLD_WIDE,	// the winner, kept until hold_until
+	PHASE_ARM_HOLD_TIGHT,
+	PHASE_ARM_HOLD_FREE
+} cl_phase_arm_t;
+
 typedef struct
 {
 	double		last_snap_wall;
@@ -376,16 +435,64 @@ typedef struct
 	double		srv_interval;
 	double		snap_jitter;
 	int			stable_snaps;
+	int			skipped_snaps;
+	qboolean	jitter_veto;
+	double		jitter_veto_wall;
+
 	double		cmd_send_wall[CL_PHASE_CMD_RING];
+	double		cmd_send_lead[CL_PHASE_CMD_RING];	// send -> ack time this move was aimed at
 	int			cmd_send_seq[CL_PHASE_CMD_RING];
-	unsigned char cmd_send_locked[CL_PHASE_CMD_RING];
+	unsigned char cmd_send_state[CL_PHASE_CMD_RING];
 	int			last_sent_seq;
 	int			last_acked_seq;
+	int			tick_acked_seq;		// last_acked_seq as of the previous snapshot
+	double		last_hitch_wall;
+
 	double		pext_est_rtt;
 	double		pext_est_wall;
 	double		pext_step_wall;
 	int			pext_cliff_streak;
+
+	qboolean	sweeping;
+	qboolean	sweep_pending;		// sent, waiting for the last acks
+	double		sweep_swept;
+	double		sweep_min;
+	int			sweep_samples;
+	int			sweep_last_seq;
+	double		sweep_wall;
+	double		sweep_next_wall;
+
+	double		extra_margin;
+	double		extra_wall;
+	int			late_recent;		// ticks left in which another late move counts as a repeat
+	qboolean	margin_capped;
+
+	cl_phase_arm_t arm;
+	double		arm_wall;
+	int			arm_ticks;
+	int			arm_misses;
+	double		arm_margin;			// summed over arm_ticks
+	int			bad_windows;
+	int			good_windows;
+	double		wide_cost;
+	double		tight_cost;
+	double		hold_time;
+	double		hold_until;
+
+	cl_phase_status_t status;
+	double		status_wall;
+	double		net_interval;
+	double		locked_dt;
+	double		margin;
+	double		err;
+	double		release_shift;		// how much earlier to slide sends after letting go
 	qboolean	phase_locked;
+	int			stat_mode;
+	int			stat_ticks;			// recent, halved as they fill
+	int			stat_misses;
+	int			stat_sends;
+	int			stat_locked;
+	int			total_fallbacks;
 } cl_phase_state_t;
 
 static cl_phase_state_t cl_phase;
@@ -7642,28 +7749,220 @@ void CL_FlushReliable (void)
 	SZ_Clear (&cls.message);
 }
 
+/*
+===============================================================================
+
+cl_lowlatency 2: time sends so moves reach the server just before it reads them
+
+A move's send -> ack time is RTT plus however long it sat in the server's
+socket. Sends are steered against snapshot arrivals, so while locked that time
+always equals the lead we aimed for, whatever the RTT is doing: it can't be used
+to correct the RTT. Only these say anything about it:
+ - a sample below the estimate, as a sample can't be shorter than the RTT
+ - moves missing the tick they were aimed at
+ - sweeping the send phase over a whole tick and keeping the shortest sample
+
+===============================================================================
+*/
+
+static void CL_PhaseRequestSweep (double wall_now)
+{
+	double when = q_max (wall_now, cl_phase.sweep_wall + 2.0);
+
+	if (!cl_phase.sweeping && !cl_phase.sweep_pending && cl_phase.sweep_next_wall > when)
+		cl_phase.sweep_next_wall = when;
+}
+
+static void CL_PhaseSetArm (cl_phase_arm_t arm, double wall_now)
+{
+	cl_phase.arm = arm;
+	cl_phase.arm_ticks = 0;
+	cl_phase.arm_misses = 0;
+	cl_phase.arm_margin = 0.0;
+	/* Let moves sent under the previous arm clear the wire first. */
+	cl_phase.arm_wall = wall_now + cl_phase.pext_est_rtt + 0.25;
+}
+
+/* Two late moves close together mean the margin is too thin for this link. One
+ * on its own is more likely a lost packet, which no margin can save. */
+static void CL_PhaseAdaptMargin (qboolean late, double cmd_wall, double wall_now)
+{
+	if (late)
+	{
+		qboolean repeated = cl_phase.late_recent > 0;
+
+		cl_phase.late_recent = CL_PHASE_CLEAN_TICKS;
+		if (!repeated || cmd_wall <= cl_phase.extra_wall)
+			return;
+		cl_phase.extra_wall = wall_now;
+		/* Rule out a stale RTT before paying for more margin. */
+		if (wall_now - cl_phase.sweep_wall > 10.0)
+			CL_PhaseRequestSweep (wall_now);
+		else
+			cl_phase.extra_margin += CL_PHASE_EXTRA_STEP;	// capped where it is used
+	}
+	else if (cl_phase.late_recent > 0)
+		cl_phase.late_recent--;
+	else
+		cl_phase.extra_margin = q_max (0.0, cl_phase.extra_margin - CL_PHASE_EXTRA_DECAY);
+}
+
+/* When ticks keep going without a fresh move despite the full margin, measure
+ * the alternatives on this link and keep whichever delivers best. Plain loss
+ * hits all of them alike, so it settles on steering with the thin margin. */
+static void CL_PhaseScoreTick (qboolean missed, double wall_now)
+{
+	double cost, best;
+
+	if (cl_phase.arm >= PHASE_ARM_HOLD_WIDE && wall_now >= cl_phase.hold_until)
+	{
+		if (cl_phase.arm == PHASE_ARM_HOLD_FREE)
+			cl_phase.extra_margin = 0.0;
+		cl_phase.late_recent = 0;
+		CL_PhaseSetArm (PHASE_ARM_ADAPT, wall_now);
+	}
+	if (wall_now < cl_phase.arm_wall)
+		return;
+	cl_phase.arm_ticks++;
+	if (missed)
+		cl_phase.arm_misses++;
+	cl_phase.arm_margin += (cl_phase.arm == PHASE_ARM_TRY_FREE) ? 0.5 * cl_phase.locked_dt : cl_phase.margin;
+
+	/* While ticks are still to come this is the least it can end up costing, so
+	 * a trial that is already beaten needn't run its course. */
+	cost = cl_phase.arm_margin / cl_phase.arm_ticks +
+		CL_PHASE_MISS_COST * cl_phase.arm_misses / CL_PHASE_TRIAL_TICKS;
+	best = cl_phase.wide_cost;
+	if (cl_phase.arm == PHASE_ARM_TRY_FREE)
+		best = q_min (best, cl_phase.tight_cost);
+	if (cl_phase.arm_ticks < CL_PHASE_TRIAL_TICKS &&
+		!((cl_phase.arm == PHASE_ARM_TRY_TIGHT || cl_phase.arm == PHASE_ARM_TRY_FREE) && cost > best))
+		return;
+
+	switch (cl_phase.arm)
+	{
+	case PHASE_ARM_ADAPT:
+		if (cl_phase.arm_misses < (cl_phase.margin_capped ? CL_PHASE_CAPPED_MISSES : CL_PHASE_TRIAL_MISSES))
+		{
+			cl_phase.bad_windows = 0;
+			if (++cl_phase.good_windows >= 15)
+				cl_phase.hold_time = 0.0;
+		}
+		else
+		{
+			cl_phase.good_windows = 0;
+			if (cl_phase.margin_capped || ++cl_phase.bad_windows >= 2)
+			{
+				cl_phase.bad_windows = 0;
+				cl_phase.wide_cost = cost;
+				CL_PhaseSetArm (PHASE_ARM_TRY_TIGHT, wall_now);
+				return;
+			}
+		}
+		break;
+	case PHASE_ARM_TRY_TIGHT:
+		cl_phase.tight_cost = cost;
+		CL_PhaseSetArm (PHASE_ARM_TRY_FREE, wall_now);
+		return;
+	case PHASE_ARM_TRY_FREE:
+		cl_phase.hold_time = CLAMP (CL_PHASE_HOLD_MIN, cl_phase.hold_time * 2.0, CL_PHASE_HOLD_MAX);
+		cl_phase.hold_until = wall_now + cl_phase.hold_time;
+		if (cost < best)
+		{
+			cl_phase.total_fallbacks++;
+			CL_PhaseSetArm (PHASE_ARM_HOLD_FREE, wall_now);
+		}
+		else if (cl_phase.tight_cost <= cl_phase.wide_cost)
+		{
+			cl_phase.extra_margin = 0.0;
+			CL_PhaseSetArm (PHASE_ARM_HOLD_TIGHT, wall_now);
+		}
+		else
+			CL_PhaseSetArm (PHASE_ARM_HOLD_WIDE, wall_now);
+		return;
+	default:
+		break;
+	}
+	cl_phase.arm_ticks = 0;
+	cl_phase.arm_misses = 0;
+	cl_phase.arm_margin = 0.0;
+}
+
+/* Called once per new server tick, after its move ack. */
+static void CL_PhaseJudgeTick (double wall_now, qboolean consecutive)
+{
+	int next = cl_phase.last_acked_seq + 1;
+	int slot = next & CL_PHASE_CMD_MASK;
+	qboolean missed = cl_phase.last_acked_seq <= cl_phase.tick_acked_seq;
+	qboolean steering, late;
+
+	cl_phase.tick_acked_seq = cl_phase.last_acked_seq;
+	if (!consecutive || cl_phase.last_acked_seq <= 0 || cl_phase.net_interval <= 0.0 ||
+		wall_now - cl_phase.status_wall > 0.25)
+		return;
+	/* A client frame hitch starves the tick however sends are scheduled. */
+	if (wall_now - cl_phase.cmd_send_wall[cl_phase.last_sent_seq & CL_PHASE_CMD_MASK] > 1.75 * cl_phase.net_interval ||
+		(cl_phase.last_hitch_wall > 0.0 &&
+		 wall_now - cl_phase.last_hitch_wall < cl_phase.pext_est_rtt + 2.0 * cl_phase.srv_interval))
+		return;
+
+	if (cl_phase.stat_mode != (int)cl_lowlatency.value || cl_phase.stat_ticks >= 4096)
+	{
+		int keep = (cl_phase.stat_mode == (int)cl_lowlatency.value) ? 2 : 0;
+		cl_phase.stat_ticks = keep ? cl_phase.stat_ticks / keep : 0;
+		cl_phase.stat_misses = keep ? cl_phase.stat_misses / keep : 0;
+		cl_phase.stat_mode = (int)cl_lowlatency.value;
+	}
+	cl_phase.stat_ticks++;
+	if (missed)
+		cl_phase.stat_misses++;
+
+	steering = cl_phase.status == PHASE_LOCKED || cl_phase.status == PHASE_ACQUIRING;
+	if (!steering && cl_phase.status != PHASE_OFF_FALLBACK)
+		return;
+
+	/* Was the next move sent on target for this tick, yet not read by it? */
+	late = cl_phase.cmd_send_seq[slot] == next &&
+		cl_phase.cmd_send_state[slot] == PHASE_CMD_LOCKED &&
+		cl_phase.cmd_send_wall[slot] > cl_phase.pext_step_wall &&
+		wall_now - cl_phase.cmd_send_wall[slot] >= cl_phase.cmd_send_lead[slot] - 0.5 * cl_phase.locked_dt;
+
+	if (steering && cl_phase.arm == PHASE_ARM_ADAPT)
+		CL_PhaseAdaptMargin (late, cl_phase.cmd_send_wall[slot], wall_now);
+	CL_PhaseScoreTick (missed, wall_now);
+}
+
+/* PEXT2 callers must pass the snapshot's move ack to CL_NoteCmdAck first. */
 void CL_NoteServerSnapshot (double svtime, double wall_now)
 {
+	qboolean consecutive = false, fresh;
+
 	if (cls.demoplayback || sv.active)
 		return;
 
-	if (cl_phase.last_snap_wall > 0.0 && svtime > cl_phase.last_snap_svtime)
+	fresh = cl_phase.last_snap_wall > 0.0 && svtime > cl_phase.last_snap_svtime;
+	if (fresh)
 	{
 		double dt_sv = svtime - cl_phase.last_snap_svtime;
 		double dt_wall = wall_now - cl_phase.last_snap_wall;
 
 		if (dt_sv >= 0.005 && dt_sv <= 0.100 && dt_wall >= 0.002 && dt_wall <= 0.250)
 		{
-			if (cl_phase.srv_interval <= 0.0)
+			double interval = cl_phase.srv_interval;
+			int ticks = (interval > 0.0) ? (int)(dt_sv / interval + 0.5) : 0;
+
+			if (interval <= 0.0)
 			{
 				cl_phase.srv_interval = dt_sv;
 				cl_phase.snap_jitter = 0.0005;
 				cl_phase.stable_snaps = 1;
 			}
-			else if (fabs (dt_sv - cl_phase.srv_interval) <= cl_phase.srv_interval * 0.15)
+			/* A gap of a few whole ticks is lost snapshots, unless it keeps up. */
+			else if (ticks >= 1 && ticks <= 4 && fabs (dt_sv - ticks * interval) <= interval * 0.15 &&
+				(ticks == 1 || ++cl_phase.skipped_snaps < 4))
 			{
 				double jitter = q_min (fabs (dt_wall - dt_sv), 0.015);
-				cl_phase.srv_interval = cl_phase.srv_interval * 0.9 + dt_sv * 0.1;
+				cl_phase.srv_interval = interval * 0.9 + dt_sv / ticks * 0.1;
 				/* Asymmetric EMA: react quickly to jitter spikes and decay slowly
 				 * so genuinely jittery links do not flicker steering on during brief
 				 * calm runs and park sends near the tick cliff. */
@@ -7673,21 +7972,40 @@ void CL_NoteServerSnapshot (double svtime, double wall_now)
 					cl_phase.snap_jitter = cl_phase.snap_jitter * 0.98 + jitter * 0.02;
 				if (cl_phase.stable_snaps < 64)
 					cl_phase.stable_snaps++;
+				if (ticks == 1)
+				{
+					cl_phase.skipped_snaps = 0;
+					consecutive = true;
+				}
 			}
 			else
 			{
 				cl_phase.srv_interval = dt_sv;
 				cl_phase.stable_snaps = 1;
+				cl_phase.skipped_snaps = 0;
 			}
 		}
 		else if (dt_sv > 0.250 || dt_wall > 0.500)
 		{
 			cl_phase.stable_snaps = 0;
 		}
+
+		/* Separate thresholds, or a borderline link flips steering constantly
+		 * and spends its time re-acquiring. */
+		if (!cl_phase.jitter_veto && cl_phase.snap_jitter > CL_PHASE_JITTER_OFF)
+		{
+			cl_phase.jitter_veto = true;
+			cl_phase.jitter_veto_wall = wall_now;
+		}
+		else if (cl_phase.jitter_veto && cl_phase.snap_jitter < CL_PHASE_JITTER_ON &&
+			wall_now - cl_phase.jitter_veto_wall >= CL_PHASE_JITTER_HOLD)
+			cl_phase.jitter_veto = false;
 	}
 
 	cl_phase.last_snap_svtime = svtime;
 	cl_phase.last_snap_wall = wall_now;
+	if (fresh)
+		CL_PhaseJudgeTick (wall_now, consecutive);
 }
 
 void CL_NoteCmdSent (int seq, double wall_now)
@@ -7696,10 +8014,15 @@ void CL_NoteCmdSent (int seq, double wall_now)
 
 	if (cls.demoplayback || sv.active || seq <= 0)
 		return;
+	slot = cl_phase.last_sent_seq & CL_PHASE_CMD_MASK;
+	if (cl_phase.last_sent_seq > 0 && cl_phase.net_interval > 0.0 &&
+		wall_now - cl_phase.cmd_send_wall[slot] > 1.75 * cl_phase.net_interval)
+		cl_phase.last_hitch_wall = wall_now;
 	slot = seq & CL_PHASE_CMD_MASK;
 	cl_phase.cmd_send_seq[slot] = seq;
 	cl_phase.cmd_send_wall[slot] = wall_now;
-	cl_phase.cmd_send_locked[slot] = 0;
+	cl_phase.cmd_send_lead[slot] = 0.0;
+	cl_phase.cmd_send_state[slot] = PHASE_CMD_FREE;
 	cl_phase.last_sent_seq = seq;
 }
 
@@ -7728,53 +8051,26 @@ void CL_NoteCmdAck (int seq, double wall_now)
 	}
 	else if (sample < cl_phase.pext_est_rtt)
 	{
-		/* Ping dropped: track downward immediately. When phase-locked, a
-		 * symmetric RTT drop of d shifts both snapshot receipt and packet
-		 * arrival earlier by d/2, so sample only drops by ~d/2 while w2srv
-		 * grows by +d/2; extrapolate 2*sample - pext_est_rtt once per drop
-		 * so the loop does not get trapped above the new RTT. */
-		if (cl_phase.cmd_send_locked[slot] &&
-			cl_phase.cmd_send_wall[slot] > cl_phase.pext_step_wall &&
-			cl_phase.pext_est_rtt - sample > 0.0020)
-		{
-			double est = 2.0 * (sample - 0.0024) - cl_phase.pext_est_rtt;
-			cl_phase.pext_est_rtt = (est > 0.0001) ? est : 0.0001;
-			cl_phase.pext_step_wall = wall_now;
-			cl_phase.phase_locked = false;
-		}
-		else
-		{
-			cl_phase.pext_est_rtt = sample;
-		}
+		/* A drop this big on a locked move means the ping fell. The sample only
+		 * bounds it, so measure where it went. */
+		if (cl_phase.cmd_send_state[slot] == PHASE_CMD_LOCKED && cl_phase.pext_est_rtt - sample > 0.0020)
+			CL_PhaseRequestSweep (wall_now);
+		cl_phase.pext_est_rtt = sample;
 		cl_phase.pext_cliff_streak = 0;
 	}
-	else if (cl_phase.cmd_send_locked[slot] &&
+	else if (cl_phase.cmd_send_state[slot] == PHASE_CMD_LOCKED &&
 		cl_phase.cmd_send_wall[slot] > cl_phase.pext_step_wall &&
-		cl_phase.srv_interval >= 0.005)
+		sample - cl_phase.cmd_send_lead[slot] >= 0.5 * cl_phase.locked_dt)
 	{
-		double srv_dt = cl_phase.srv_interval;
-		double margin_est = 0.0024 + 3.0 * cl_phase.snap_jitter;
-		margin_est = CLAMP (0.0024, margin_est, q_min (0.0055, srv_dt * 0.36));
-
-		if (sample - cl_phase.pext_est_rtt >= 0.55 * srv_dt)
+		/* Read a tick later than aimed for. Three in a row means the RTT or the
+		 * server's work time rose: step up, then measure it properly. */
+		if (++cl_phase.pext_cliff_streak >= 3)
 		{
-			/* Round-trip jumped across the server tick cliff (RTT or server
-			 * T_work rose): wait 3 consecutive locked packets sent after any
-			 * previous step, then step up and let the PLL re-acquire. */
-			if (++cl_phase.pext_cliff_streak >= 3)
-			{
-				cl_phase.pext_est_rtt += 0.003;
-				cl_phase.pext_cliff_streak = 0;
-				cl_phase.pext_step_wall = wall_now;
-				cl_phase.phase_locked = false;
-			}
-		}
-		else
-		{
-			double implied_rtt = sample - margin_est;
+			cl_phase.pext_est_rtt += 0.003;
 			cl_phase.pext_cliff_streak = 0;
-			if (implied_rtt > cl_phase.pext_est_rtt + 0.0005)
-				cl_phase.pext_est_rtt += 0.15 * (implied_rtt - cl_phase.pext_est_rtt);
+			cl_phase.pext_step_wall = wall_now;
+			cl_phase.phase_locked = false;
+			CL_PhaseRequestSweep (wall_now);
 		}
 	}
 	else
@@ -7782,58 +8078,174 @@ void CL_NoteCmdAck (int seq, double wall_now)
 		cl_phase.pext_cliff_streak = 0;
 	}
 	cl_phase.pext_est_wall = wall_now;
+
+	if (cl_phase.cmd_send_state[slot] == PHASE_CMD_SWEEP)
+	{
+		cl_phase.sweep_min = q_min (cl_phase.sweep_min, sample);
+		cl_phase.sweep_samples++;
+	}
+	if (cl_phase.sweep_pending && seq >= cl_phase.sweep_last_seq)
+	{
+		cl_phase.sweep_pending = false;
+		if (cl_phase.sweep_samples >= 8)
+		{
+			if (fabs (cl_phase.sweep_min - cl_phase.pext_est_rtt) > q_max (0.001, 2.0 * cl_phase.snap_jitter))
+				cl_phase.sweep_next_wall = wall_now + CL_PHASE_SWEEP_SOON;
+			cl_phase.pext_est_rtt = cl_phase.sweep_min;
+			cl_phase.pext_step_wall = wall_now;
+			cl_phase.pext_cliff_streak = 0;
+		}
+		else
+			cl_phase.sweep_next_wall = wall_now + CL_PHASE_SWEEP_SOON;
+	}
+}
+
+/* Not steering. Steering aims close to the tick, and if the server ticks at
+ * exactly our send rate that is where sends would stay, so when giving up on
+ * precise timing slide them to mid-tick before running free. */
+static double CL_PhaseIdle (cl_phase_status_t status)
+{
+	qboolean gave_up = status == PHASE_OFF_JITTER || status == PHASE_OFF_FALLBACK;
+	double corr;
+
+	if (gave_up && cl_phase.status >= PHASE_CALIBRATING)
+	{
+		double wait = cl_phase.margin + (cl_phase.sweeping ? cl_phase.sweep_swept : 0.0);
+		wait -= floor (wait / cl_phase.locked_dt) * cl_phase.locked_dt;
+		cl_phase.release_shift = 0.5 * cl_phase.locked_dt - wait;
+	}
+	else if (!gave_up)
+		cl_phase.release_shift = 0.0;
+	if (cl_phase.sweeping || cl_phase.sweep_pending)
+	{
+		/* An interrupted sweep has to start over. */
+		cl_phase.sweeping = cl_phase.sweep_pending = false;
+		cl_phase.sweep_next_wall = 0.0;
+	}
+	cl_phase.status = status;
+
+	corr = CLAMP (-0.0015, cl_phase.release_shift, 0.0015);
+	cl_phase.release_shift -= corr;
+	return corr;
 }
 
 double CL_ComputeSendPhaseCorrection (double send_wall, double net_interval)
 {
-	double srv_dt, locked_dt, ratio, rtt, margin, rem, target_phase, actual_phase, err, freq_comp;
-	int mult;
+	double srv_dt, locked_dt, ratio, rtt, margin, cap, rem, target_phase, actual_phase, err, freq_comp;
+	int mult, slot;
 
 	cl_phase.phase_locked = false;
+	cl_phase.net_interval = net_interval;
+	cl_phase.status_wall = send_wall;
 
 	/* Phase steering requires cl_lowlatency >= 2 AND closed-loop PEXT2 move
 	 * acks. Snapshot arrival reflects SV_SendClientMessages() (after server
 	 * physics T_work), not SV_RunClients() input read time; PEXT2 move acks
 	 * measure RTT + T_work + w2srv directly and absorb busy-server T_work via
 	 * cliff recovery, whereas classic NQ has no per-move ack feedback. */
-	if (cl_lowlatency.value < 2 || sv.active || cls.demoplayback ||
-		cls.state != ca_connected || cls.signon != SIGNONS || pq_lag.value)
-		return 0.0;
-	if (net_interval <= 0.004 || cl_phase.stable_snaps < 8)
-		return 0.0;
+	if (cl_lowlatency.value < 2)
+	{
+		if (cl_phase.arm != PHASE_ARM_ADAPT)	// turning it back on tries again
+			CL_PhaseSetArm (PHASE_ARM_ADAPT, send_wall);
+		cl_phase.hold_time = 0.0;
+		cl_phase.extra_margin = 0.0;
+		return CL_PhaseIdle (PHASE_OFF_MODE);
+	}
+	if (sv.active || cls.demoplayback || cls.state != ca_connected || cls.signon != SIGNONS)
+		return CL_PhaseIdle (PHASE_OFF_SESSION);
+	if (pq_lag.value)
+		return CL_PhaseIdle (PHASE_OFF_LAG);
+	if (net_interval <= 0.004)
+		return CL_PhaseIdle (PHASE_OFF_SENDRATE);
+	if (cl_phase.stable_snaps < 8)
+		return CL_PhaseIdle (PHASE_OFF_WARMUP);
 	if (send_wall < cl_phase.last_snap_wall || send_wall - cl_phase.last_snap_wall > 0.25)
-		return 0.0;
+		return CL_PhaseIdle (PHASE_OFF_STALLED);
 
 	srv_dt = cl_phase.srv_interval;
 	if (srv_dt < 0.005 || srv_dt > 0.100)
-		return 0.0;
+		return CL_PhaseIdle (PHASE_OFF_SRVRATE);
 
 	/* Only phase-lock when client send cadence matches the server tickrate
 	 * (1:1, e.g. 72 Hz -> 72 Hz) or an exact 2x harmonic (e.g. 144 Hz -> 72 Hz). */
 	ratio = srv_dt / net_interval;
 	mult = (int)(ratio + 0.5);
 	if (mult < 1 || mult > 2 || fabs (ratio - (double)mult) > 0.06 * (double)mult)
-		return 0.0;
+		return CL_PhaseIdle (PHASE_OFF_RATIO);
 
 	locked_dt = srv_dt / (double)mult;
+	cl_phase.locked_dt = locked_dt;
 
 	/* Require recent PEXT2 closed-loop RTT+T_work tracking (valid for 4 s). */
-	if (cl_phase.pext_est_rtt <= 0.0 || send_wall < cl_phase.pext_est_wall ||
-		send_wall - cl_phase.pext_est_wall > 4.0)
-		return 0.0;
 	rtt = cl_phase.pext_est_rtt;
-	if (rtt <= 0.0 || rtt > 0.500)
-		return 0.0;
+	if (rtt <= 0.0 || rtt > 0.500 || send_wall < cl_phase.pext_est_wall ||
+		send_wall - cl_phase.pext_est_wall > 4.0)
+		return CL_PhaseIdle (PHASE_OFF_NOACKS);
 
-	/* Disable steering when snapshot-arrival jitter is high: above ~1 ms EMA
-	 * jitter, steering skips more server ticks than free-running sends. */
-	if (cl_phase.snap_jitter > 0.0010)
-		return 0.0;
+	/* On a link this jittery, steering skips more server ticks than
+	 * free-running sends. */
+	if (cl_phase.jitter_veto)
+		return CL_PhaseIdle (PHASE_OFF_JITTER);
+	if (cl_phase.arm == PHASE_ARM_TRY_FREE || cl_phase.arm == PHASE_ARM_HOLD_FREE)
+		return CL_PhaseIdle (PHASE_OFF_FALLBACK);
 
 	/* Target arrival just before SV_RunClients() with jitter headroom so
 	 * packets do not sit in the server UDP buffer nor slip past the tick. */
-	margin = 0.0024 + 3.0 * cl_phase.snap_jitter;
-	margin = CLAMP (0.0024, margin, q_min (0.0055, locked_dt * 0.36));
+	cap = q_min (CL_PHASE_MARGIN_MAX, locked_dt * CL_PHASE_MARGIN_FRAC);
+	margin = CLAMP (CL_PHASE_MARGIN_MIN, CL_PHASE_MARGIN_MIN + 3.0 * cl_phase.snap_jitter, cap);
+	if (cl_phase.arm != PHASE_ARM_TRY_TIGHT && cl_phase.arm != PHASE_ARM_HOLD_TIGHT)
+	{
+		if (mult == 1)	// at twice the tickrate a late move has a fresh one ahead of it
+			cap = locked_dt * CL_PHASE_MARGIN_WIDE;
+		/* Cap the total, not what was learned: snapshot jitter comes and goes,
+		 * and the late moves are still there when it does. */
+		cl_phase.extra_margin = CLAMP (0.0, cl_phase.extra_margin, cap - q_min (cap, CL_PHASE_MARGIN_MIN));
+		margin = q_min (cap, margin + cl_phase.extra_margin);
+		cl_phase.margin_capped = (margin > cap - 0.00005);
+	}
+	cl_phase.margin = margin;
+
+	/* Feed-forward frequency match (net_interval - locked_dt) eliminates
+	 * steady-state phase lag when server ticrate drifts slightly from 72 Hz. */
+	freq_comp = net_interval - locked_dt;
+
+	slot = cl_phase.last_sent_seq & CL_PHASE_CMD_MASK;
+	if (cl_phase.last_sent_seq <= 0 || cl_phase.cmd_send_seq[slot] != cl_phase.last_sent_seq ||
+		fabs (send_wall - cl_phase.cmd_send_wall[slot]) >= 0.004)
+		slot = -1;
+
+	if (cl_phase.sweep_pending && send_wall - cl_phase.sweep_wall > 1.0 + rtt)
+	{
+		cl_phase.sweep_pending = false;
+		cl_phase.sweep_next_wall = send_wall + CL_PHASE_SWEEP_SOON;
+	}
+	if (!cl_phase.sweeping && !cl_phase.sweep_pending &&
+		cl_phase.arm != PHASE_ARM_TRY_TIGHT && send_wall >= cl_phase.sweep_next_wall)
+	{
+		cl_phase.sweeping = true;
+		cl_phase.sweep_swept = 0.0;
+		cl_phase.sweep_min = 1.0;
+		cl_phase.sweep_samples = 0;
+	}
+	if (cl_phase.sweeping)
+	{
+		/* Send slightly early each time, so every server tick still gets a move. */
+		double step = CLAMP (CL_PHASE_SWEEP_STEP / mult, locked_dt / 28.0, 0.0010);
+
+		cl_phase.status = PHASE_CALIBRATING;
+		if (slot >= 0)
+			cl_phase.cmd_send_state[slot] = PHASE_CMD_SWEEP;
+		cl_phase.sweep_swept += step;
+		if (cl_phase.sweep_swept >= locked_dt * CL_PHASE_SWEEP_SPAN)
+		{
+			cl_phase.sweeping = false;
+			cl_phase.sweep_pending = true;
+			cl_phase.sweep_last_seq = cl_phase.last_sent_seq;
+			cl_phase.sweep_wall = send_wall;
+			cl_phase.sweep_next_wall = send_wall + CL_PHASE_SWEEP_PERIOD;
+		}
+		return CLAMP (-0.0015, freq_comp + step, 0.0015);
+	}
 
 	rem = fmod (rtt + margin, locked_dt);
 	target_phase = locked_dt - rem;
@@ -7847,22 +8259,98 @@ double CL_ComputeSendPhaseCorrection (double send_wall, double net_interval)
 	else if (err <= -0.5 * locked_dt)
 		err += locked_dt;
 
-	cl_phase.phase_locked = (fabs (err) < 0.0012);
-	if (cl_phase.phase_locked && cl_phase.last_sent_seq > 0)
+	cl_phase.err = err;
+	cl_phase.phase_locked = (fabs (err) < CL_PHASE_LOCK_ERR);
+	cl_phase.status = cl_phase.phase_locked ? PHASE_LOCKED : PHASE_ACQUIRING;
+	if (cl_phase.phase_locked && slot >= 0)
 	{
-		int slot = cl_phase.last_sent_seq & CL_PHASE_CMD_MASK;
-		if (cl_phase.cmd_send_seq[slot] == cl_phase.last_sent_seq &&
-			fabs (send_wall - cl_phase.cmd_send_wall[slot]) < 0.004)
-			cl_phase.cmd_send_locked[slot] = 1;
+		cl_phase.cmd_send_state[slot] = PHASE_CMD_LOCKED;
+		cl_phase.cmd_send_lead[slot] = rtt + margin;
 	}
+	if (++cl_phase.stat_sends >= 4096)
+	{
+		cl_phase.stat_sends /= 2;
+		cl_phase.stat_locked /= 2;
+	}
+	if (cl_phase.phase_locked)
+		cl_phase.stat_locked++;
 
-	/* Feed-forward frequency match (net_interval - locked_dt) eliminates
-	 * steady-state phase lag when server ticrate drifts slightly from 72 Hz. */
-	freq_comp = net_interval - locked_dt;
 	if (fabs (err) < 0.00015)
 		err = 0.0;
 
 	return CLAMP (-0.0015, freq_comp + err * 0.35, 0.0015);
+}
+
+/* cl_lowlatency_status: what the send scheduler is doing, and why */
+static void CL_LowLatencyStatus_f (void)
+{
+	static const char *const names[] = {
+		"OFF", "OFF", "OFF", "OFF", "WAITING", "WAITING", "OFF", "OFF", "OFF", "PAUSED", "FALLBACK",
+		"CALIBRATING", "ACQUIRING", "LOCKED"};
+	static const char *const reasons[] = {
+		"cl_lowlatency is not 2", "needs a remote server", "pq_lag is set", "send rate is too high",
+		"waiting for steady server updates", "server updates stalled", "unsupported server tickrate",
+		"send rate doesn't match the server tickrate", "server doesn't acknowledge moves (needs PEXT2)",
+		"server updates arrive unevenly", NULL, NULL, NULL, NULL};
+	double now = Sys_DoubleTime ();
+	cl_phase_status_t status = cl_phase.status;
+	const char *name, *reason;
+	qboolean live, steering;
+
+	Con_Printf ("low latency mode : %g\n", cl_lowlatency.value);
+	if (cls.state != ca_connected || cls.demoplayback || sv.active || cls.signon != SIGNONS)
+	{
+		Con_Printf ("phase steering   : OFF (%s)\n", reasons[PHASE_OFF_SESSION]);
+		return;
+	}
+	if (cl_lowlatency.value <= 0)
+	{
+		Con_Printf ("phase steering   : OFF (%s)\n", reasons[PHASE_OFF_MODE]);
+		return;
+	}
+
+	live = cl_phase.net_interval > 0.0 && now - cl_phase.status_wall < 0.5;
+	name = names[status];
+	reason = reasons[status];
+	if (!live)
+	{
+		name = "OFF";
+		reason = host_netinterval > 0.f ? "rendering is slower than the send rate" :
+			"host_maxfps 1 to 72 ties sending to rendering";
+	}
+	else if (status == PHASE_OFF_FALLBACK)
+		reason = cl_phase.arm == PHASE_ARM_TRY_FREE ? "measuring delivery without steering" :
+			"moves arrive more reliably without steering";
+	if (reason)
+		Con_Printf ("phase steering   : %s (%s)\n", name, reason);
+	else
+		Con_Printf ("phase steering   : %s\n", name);
+	if (live && status == PHASE_OFF_FALLBACK && cl_phase.arm == PHASE_ARM_HOLD_FREE)
+		Con_Printf ("next attempt     : %.0f s\n", q_max (0.0, cl_phase.hold_until - now));
+
+	if (cl_phase.srv_interval > 0.0)
+	{
+		Con_Printf ("server tickrate  : %.1f Hz\n", 1.0 / cl_phase.srv_interval);
+		Con_Printf ("snapshot jitter  : %.2f ms\n", cl_phase.snap_jitter * 1000.0);
+	}
+	steering = live && status >= PHASE_CALIBRATING;
+	if (live)
+		Con_Printf ("send rate        : %.1f Hz\n", 1.0 / (steering ? cl_phase.locked_dt : cl_phase.net_interval));
+	if (cl_phase.pext_est_rtt > 0.0)
+		Con_Printf ("estimated rtt    : %.2f ms\n", cl_phase.pext_est_rtt * 1000.0);
+	if (steering)
+	{
+		Con_Printf ("safety margin    : %.2f ms (%.2f ms for late moves)\n", cl_phase.margin * 1000.0,
+			(cl_phase.arm == PHASE_ARM_TRY_TIGHT || cl_phase.arm == PHASE_ARM_HOLD_TIGHT) ? 0.0 : cl_phase.extra_margin * 1000.0);
+		if (status != PHASE_CALIBRATING)
+			Con_Printf ("phase error      : %.2f ms\n", cl_phase.err * 1000.0);
+		if (cl_phase.stat_sends)
+			Con_Printf ("sends on target  : %.1f%%\n", 100.0 * cl_phase.stat_locked / cl_phase.stat_sends);
+	}
+	if (cl_phase.stat_ticks)
+		Con_Printf ("missed ticks     : %.2f%% of %d\n", 100.0 * cl_phase.stat_misses / cl_phase.stat_ticks, cl_phase.stat_ticks);
+	if (cl_phase.total_fallbacks)
+		Con_Printf ("fallbacks        : %d\n", cl_phase.total_fallbacks);
 }
 
 /*
@@ -9365,6 +9853,7 @@ void CL_Init (void)
 
 	Cmd_AddCommand ("tracepos", CL_Tracepos_f); //johnfitz
 	Cmd_AddCommand ("cl_status", CL_Status_f);
+	Cmd_AddCommand ("cl_lowlatency_status", CL_LowLatencyStatus_f);
 	Cmd_AddCommand ("viewpos", CL_Viewpos_f); //johnfitz
 
 	Cmd_AddCommand("entdump", &CL_Entdump_f); // woods #entcopy

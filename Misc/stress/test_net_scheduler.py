@@ -1,7 +1,8 @@
 """Deterministic unit tests for remote client low-latency network wakeups,
 wait completion, rendered-frame effect time (cl.time - cl.oldtime), controller
 look-speed parity, monotonic move timestamps, button edge preservation,
-CVAR_PROTECTED enforcement, and netfps_probe modeling.
+CVAR_PROTECTED enforcement, netfps_probe modeling, and cl_lowlatency 2 phase
+steering over simulated links (jitter per direction, loss, hitches, RTT shifts).
 
 Extracts the live functions directly from Quake/host.c, Quake/cl_main.c, and
 Quake/cl_input.c so renames or regressions fail loudly.
@@ -66,6 +67,9 @@ for field in ("reliable_min_rtt_cur", "reliable_min_rtt_prev",
               "lastSendWallTime"):
     assert f"sock->{field} = 0;" in new_qsocket_src, f"NET_NewQSocket must reset {field}"
 
+phase_state = cl_main_src[cl_main_src.index("#define CL_PHASE_CMD_RING"):]
+phase_state = phase_state[:phase_state.index("static cl_phase_state_t cl_phase;")] + "static cl_phase_state_t cl_phase;\n"
+
 production = "\n".join([
     extract_function(net_dgrm_src, "static void Datagram_RecordAckRTT (qsocket_t *sock)"),
     extract_function(net_main_src, "double NET_QSocketGetMinAckRTT(const qsocket_t *s, double wall_now, double max_age)"),
@@ -81,9 +85,15 @@ production = "\n".join([
     extract_function(host_src, "static qboolean Host_TryRemoteNetWakeup (void)"),
     extract_function(cl_main_src, "static void CL_ClampClientTimeToSnapshots (qboolean is_render_frame)"),
     extract_function(cl_main_src, "void CL_AdvanceClientTime (qboolean update_oldtime)"),
+    extract_function(cl_main_src, "static void CL_PhaseRequestSweep (double wall_now)"),
+    extract_function(cl_main_src, "static void CL_PhaseSetArm (cl_phase_arm_t arm, double wall_now)"),
+    extract_function(cl_main_src, "static void CL_PhaseAdaptMargin ("),
+    extract_function(cl_main_src, "static void CL_PhaseScoreTick (qboolean missed, double wall_now)"),
+    extract_function(cl_main_src, "static void CL_PhaseJudgeTick (double wall_now, qboolean consecutive)"),
     extract_function(cl_main_src, "void CL_NoteServerSnapshot (double svtime, double wall_now)"),
     extract_function(cl_main_src, "void CL_NoteCmdSent (int seq, double wall_now)"),
     extract_function(cl_main_src, "void CL_NoteCmdAck (int seq, double wall_now)"),
+    extract_function(cl_main_src, "static double CL_PhaseIdle (cl_phase_status_t status)"),
     extract_function(cl_main_src, "double CL_ComputeSendPhaseCorrection (double send_wall, double net_interval)"),
     extract_function(cl_input_src, "float CL_KeyState (kbutton_t *key, qboolean isfinal)"),
     extract_function(cl_input_src, "void CL_BaseMove (usercmd_t *cmd, qboolean isfinal)"),
@@ -212,30 +222,7 @@ static qboolean local_signon = false;
 #define SYS_WAIT_TIMEOUT 0
 #define SYS_WAIT_EVENT   1
 #define SYS_WAIT_INPUT   2
-#define CL_PHASE_CMD_RING 256
-#define CL_PHASE_CMD_MASK (CL_PHASE_CMD_RING - 1)
-
-typedef struct
-{
-	double		last_snap_wall;
-	double		last_snap_svtime;
-	double		srv_interval;
-	double		snap_jitter;
-	int			stable_snaps;
-	double		cmd_send_wall[CL_PHASE_CMD_RING];
-	int			cmd_send_seq[CL_PHASE_CMD_RING];
-	unsigned char cmd_send_locked[CL_PHASE_CMD_RING];
-	int			last_sent_seq;
-	int			last_acked_seq;
-	double		pext_est_rtt;
-	double		pext_est_wall;
-	double		pext_step_wall;
-	int			pext_cliff_streak;
-	qboolean	phase_locked;
-} cl_phase_state_t;
-
-static cl_phase_state_t cl_phase;
-
+''' + phase_state + r'''
 static double now_clock = 0.0;
 static Uint64 precise_ns = 0;
 static int coarse_ms = 0;
@@ -266,6 +253,7 @@ static qboolean Sys_HasPendingActionInput (void) { return false; }
 static void *NET_QSocketGetReadEvent (const void *s) { (void)s; return NULL; }
 static void NET_QSocketResetReadEvent (void) {}
 static qboolean NET_QSocketHasPendingRead (const void *s) { (void)s; return false; }
+static qboolean NET_PortPingProbe_IsPairing (void) { return false; }
 double NET_QSocketGetMinAckRTT(const qsocket_t *s, double wall_now, double max_age);
 double CL_ComputeSendPhaseCorrection (double send_wall, double net_interval);
 static void CL_AdvanceTime (void) { cl.oldtime = cl.time; cl.time += host_frametime; }
@@ -642,8 +630,8 @@ static void test_phase_lock_convergence (void)
 		{
 			double srv_tick = tick * srv_dt;
 			CL_NoteCmdSent (tick, srv_tick - one_way - 0.002);
-			CL_NoteServerSnapshot (srv_tick, srv_tick + one_way);
 			CL_NoteCmdAck (tick, srv_tick + one_way);
+			CL_NoteServerSnapshot (srv_tick, srv_tick + one_way);
 		}
 
 		/* Simulate 40 send ticks and verify packet arrival converges right before
@@ -669,9 +657,9 @@ static void test_phase_lock_convergence (void)
 						last_srv_seq = pending_seq[p_tail & 255];
 						p_tail++;
 					}
-					CL_NoteServerSnapshot (srv_now, srv_now + one_way);
 					if (last_srv_seq > 0)
 						CL_NoteCmdAck (last_srv_seq, srv_now + one_way);
+					CL_NoteServerSnapshot (srv_now, srv_now + one_way);
 				}
 				seq++;
 				CL_NoteCmdSent (seq, send_t);
@@ -759,8 +747,8 @@ static void test_pext2_busy_server_twork (void)
 		double t_read = step * srv_dt;
 		double t_snap_recv = t_read + t_work + one_way;
 		CL_NoteCmdSent (step, t_read - one_way - 0.002);
-		CL_NoteServerSnapshot (t_read, t_snap_recv);
 		CL_NoteCmdAck (step, t_snap_recv);
+		CL_NoteServerSnapshot (t_read, t_snap_recv);
 	}
 	assert (CL_ComputeSendPhaseCorrection (12 * srv_dt + t_work + one_way + 0.003, host_netinterval) == 0.0);
 
@@ -785,9 +773,9 @@ static void test_pext2_busy_server_twork (void)
 				last_srv_seq = pending_seq[p_tail & 511];
 				p_tail++;
 			}
-			CL_NoteServerSnapshot (t_read, t_snap_recv);
 			if (last_srv_seq > 0)
 				CL_NoteCmdAck (last_srv_seq, t_snap_recv);
+			CL_NoteServerSnapshot (t_read, t_snap_recv);
 		}
 
 		seq++;
@@ -843,7 +831,7 @@ static void test_pext2_midgame_rtt_drift (void)
 		int w2srv_n = 0;
 		int step;
 
-		for (step = 0; step < 90; step++)
+		for (step = 0; step < 300; step++)
 		{
 			double corr;
 			/* Deliver all server snapshots that have arrived at client by send_t. */
@@ -857,9 +845,9 @@ static void test_pext2_midgame_rtt_drift (void)
 					last_srv_seq = pending_seq[p_tail & 511];
 					p_tail++;
 				}
-				CL_NoteServerSnapshot (srv_now, srv_now + one_way);
 				if (last_srv_seq > 0)
 					CL_NoteCmdAck (last_srv_seq, srv_now + one_way);
+				CL_NoteServerSnapshot (srv_now, srv_now + one_way);
 			}
 
 			seq++;
@@ -868,7 +856,7 @@ static void test_pext2_midgame_rtt_drift (void)
 			pending_seq[p_head & 511] = seq;
 			p_head++;
 
-			if (step >= 50)
+			if (step >= 200)	/* sweeps are at least 2 s apart */
 			{
 				double arr = send_t + one_way;
 				double next_srv = ceil (arr / srv_dt) * srv_dt;
@@ -972,9 +960,9 @@ static void test_jitter_sweep_no_regression (void)
 							if (moves_in_tick == 0)
 								skips[mode]++;
 						}
-						CL_NoteServerSnapshot (srv_now, srv_now + dn_delay);
 						if (last_srv_seq > 0)
 							CL_NoteCmdAck (last_srv_seq, srv_now + dn_delay);
+						CL_NoteServerSnapshot (srv_now, srv_now + dn_delay);
 					}
 
 					seq++;
@@ -997,6 +985,386 @@ static void test_jitter_sweep_no_regression (void)
 	}
 }
 
+/* Event-driven client <-> server link for cl_lowlatency 2. Every delay is drawn
+ * separately per direction, so upload trouble is invisible in the snapshots. */
+typedef struct
+{
+	double	srv_hz, net_hz;
+	double	rtt, rtt_after, rtt_change_at;	/* seconds; change at sim time, 0 for never */
+	double	client_jitter;	/* sends go out up to this late */
+	double	read_jitter;	/* snapshots are parsed up to this late */
+	double	up_chance, up_delay;	/* chance of a delayed move, and the delay */
+	double	path_jitter;	/* mean extra delay each way, exponential */
+	double	gust_every;		/* double path_jitter comes and goes this often */
+	double	queue_peak, queue_period;	/* upload queue filling and draining */
+	double	up_loss, down_loss;
+	double	hitch_every, hitch_len;
+	double	t_work;
+	double	seconds, settle;
+} link_t;
+
+typedef struct
+{
+	double	wait;		/* mean ms a move sits at the server before it is read */
+	double	missed;		/* % of server ticks without a fresh move */
+	double	locked;		/* % of sends on target */
+	double	est;		/* final RTT estimate, ms */
+	double	extra;		/* mean adaptive margin, ms */
+	double	free_pct;	/* % of sends made while fallen back or trying it */
+	int		fallbacks;
+} link_result_t;
+
+static double link_jitter (const link_t *l, double t)
+{
+	if (l->gust_every <= 0.0)
+		return l->path_jitter;
+	return fmod (t, l->gust_every) < 0.25 * l->gust_every ? 2.0 * l->path_jitter : 0.0;
+}
+
+#define LINK_RING 1024
+static link_result_t run_link (const link_t *l, int mode, uint32_t seed)
+{
+	static double arrive[LINK_RING], snap_at[LINK_RING];
+	static int snap_ack[LINK_RING];
+	double interval = 1.0 / l->net_hz, srv_dt = 1.0 / l->srv_hz;
+	double ideal = 0.2 + (seed % 16) / 16.0 * srv_dt, send = ideal;
+	double next_hitch = l->hitch_every, last_snap_at = 0.0;
+	double wait_sum = 0.0, extra_sum = 0.0;
+	int seq = 0, read_seq = 0, tick = 0, shown = 0, best = 0;
+	int waits = 0, ticks = 0, missed = 0, sends = 0, locked = 0, frees = 0;
+	link_result_t r;
+
+	reset_state ();
+	cl_lowlatency.value = (float)mode;
+	rng_state = 0x9e3779b9u ^ (seed * 2654435761u);
+	while (1)
+	{
+		double tick_at = 0.1 + tick * srv_dt;
+		double rtt = (l->rtt_change_at > 0.0 && q_min (tick_at, send) >= l->rtt_change_at) ? l->rtt_after : l->rtt;
+		double seen_at = (shown < tick) ? snap_at[shown % LINK_RING] : 1e9;
+
+		if (tick_at >= l->seconds)
+			break;
+		if (tick_at <= send && tick_at <= seen_at)
+		{
+			int fresh = 0, i;
+			for (i = read_seq + 1; i <= seq && i <= read_seq + 64; i++)
+				if (arrive[i % LINK_RING] <= tick_at)
+				{
+					fresh = i;
+					if (tick_at > l->settle)
+					{
+						wait_sum += tick_at - arrive[i % LINK_RING];
+						waits++;
+					}
+				}
+			if (fresh)
+				best = read_seq = fresh;
+			if (tick_at > l->settle)
+			{
+				ticks++;
+				missed += !fresh;
+			}
+			snap_ack[tick % LINK_RING] = rand_uniform01 () < l->down_loss ? -1 : best;
+			last_snap_at = q_max (last_snap_at, tick_at + l->t_work + rtt * 0.5 + rand_uniform01 () * l->read_jitter + rand_exp (link_jitter (l, tick_at)));
+			snap_at[tick % LINK_RING] = last_snap_at;
+			tick++;
+		}
+		else if (seen_at <= send)
+		{
+			int ack = snap_ack[shown % LINK_RING];
+			if (ack >= 0)
+			{
+				if (ack > 0)
+					CL_NoteCmdAck (ack, seen_at);
+				CL_NoteServerSnapshot (0.1 + shown * srv_dt, seen_at);
+			}
+			shown++;
+		}
+		else
+		{
+			double delay = rtt * 0.5 + rand_exp (link_jitter (l, send)), corr;
+
+			if (l->queue_peak > 0.0)
+				delay += l->queue_peak * fabs (2.0 * fmod (send / l->queue_period, 1.0) - 1.0);
+			seq++;
+			if (rand_uniform01 () < l->up_chance)
+				delay += l->up_delay;
+			arrive[seq % LINK_RING] = rand_uniform01 () < l->up_loss ? 1e9 : send + delay;
+			CL_NoteCmdSent (seq, send);
+			corr = CL_ComputeSendPhaseCorrection (send, interval);
+			if (send > l->settle)
+			{
+				sends++;
+				locked += cl_phase.phase_locked;
+				extra_sum += cl_phase.extra_margin;
+				frees += (cl_phase.status == PHASE_OFF_FALLBACK);
+			}
+			ideal += interval - corr;
+			if (l->hitch_every > 0.0 && ideal >= next_hitch)
+			{
+				ideal += l->hitch_len;
+				next_hitch += l->hitch_every;
+			}
+			send = ideal + rand_uniform01 () * l->client_jitter;
+		}
+	}
+	r.wait = 1000.0 * wait_sum / waits;
+	r.missed = 100.0 * missed / ticks;
+	r.locked = 100.0 * locked / sends;
+	r.est = 1000.0 * cl_phase.pext_est_rtt;
+	r.extra = 1000.0 * extra_sum / sends;
+	r.free_pct = 100.0 * frees / sends;
+	r.fallbacks = cl_phase.total_fallbacks;
+	return r;
+}
+
+/* Mean over starting phases. */
+static link_result_t average_link (const link_t *l, int mode, int runs)
+{
+	link_result_t sum;
+	int i;
+
+	memset (&sum, 0, sizeof (sum));
+	for (i = 0; i < runs; i++)
+	{
+		link_result_t r = run_link (l, mode, (uint32_t)i * 5 + 1);
+		sum.wait += r.wait / runs;
+		sum.missed += r.missed / runs;
+		sum.locked += r.locked / runs;
+		sum.est += r.est / runs;
+		sum.extra += r.extra / runs;
+		sum.free_pct += r.free_pct / runs;
+		sum.fallbacks += r.fallbacks;
+	}
+	return sum;
+}
+
+static link_t steady_link (void)
+{
+	/* A real link is never perfectly steady, and the RTT estimate used to drift
+	 * upward on exactly this much scheduling noise. */
+	link_t l;
+	memset (&l, 0, sizeof (l));
+	l.srv_hz = 70.3;
+	l.net_hz = 72.0;
+	l.rtt = 0.030;
+	l.client_jitter = 0.0007;
+	l.read_jitter = 0.0007;
+	l.seconds = 60.0;
+	l.settle = 10.0;
+	return l;
+}
+
+static void check_link (const char *what, int ok, const link_result_t *free_run, const link_result_t *steered)
+{
+	if (ok)
+		return;
+	fprintf (stderr, "%s: mode 1 wait %.2f ms missed %.2f%%, mode 2 wait %.2f ms missed %.2f%% "
+		"locked %.0f%% est %.2f ms extra %.2f ms free %.0f%% fallbacks %d\n", what,
+		free_run->wait, free_run->missed, steered->wait, steered->missed, steered->locked,
+		steered->est, steered->extra, steered->free_pct, steered->fallbacks);
+	abort ();
+}
+
+static void test_link_rtt_estimate_does_not_drift (void)
+{
+	const double rtts[] = {0.0002, 0.030, 0.080};
+	unsigned i;
+
+	for (i = 0; i < sizeof (rtts) / sizeof (rtts[0]); i++)
+	{
+		link_t l = steady_link ();
+		link_result_t a, b;
+		l.rtt = rtts[i];
+		a = average_link (&l, 1, 8);
+		b = average_link (&l, 2, 8);
+		check_link ("steady link", b.wait < a.wait - 2.5 && b.missed < 0.05 &&
+			b.est > l.rtt * 1000.0 - 0.1 && b.est < l.rtt * 1000.0 + 1.5 && b.locked > 90.0, &a, &b);
+	}
+}
+
+static void test_link_rtt_changes (void)
+{
+	/* Small drops are the hard ones: a locked sender sees no sign of them. */
+	const double after[] = {0.022, 0.024, 0.026, 0.028, 0.031, 0.033, 0.035, 0.045};
+	unsigned i;
+
+	for (i = 0; i < sizeof (after) / sizeof (after[0]); i++)
+	{
+		link_t l = steady_link ();
+		link_result_t a, b;
+		l.rtt_after = after[i];
+		l.rtt_change_at = 12.0;
+		l.settle = 12.0 + CL_PHASE_SWEEP_PERIOD + 2.0;
+		a = average_link (&l, 1, 8);
+		b = average_link (&l, 2, 8);
+		check_link ("rtt change", b.wait < a.wait - 2.0 && b.missed < 0.1 &&
+			b.est < after[i] * 1000.0 + 1.5, &a, &b);
+	}
+}
+
+static void test_link_uplink_jitter (void)
+{
+	/* The snapshots look perfect, only upstream moves are delayed. */
+	unsigned ms;
+
+	for (ms = 2; ms <= 6; ms++)
+	{
+		link_t l = steady_link ();
+		link_result_t a, b;
+		l.up_chance = 0.10;
+		l.up_delay = ms * 0.001;
+		a = average_link (&l, 1, 8);
+		b = average_link (&l, 2, 8);
+		check_link ("uplink jitter", b.missed < a.missed - 0.5 && b.wait < a.wait - 0.5, &a, &b);
+		if (ms >= 5)
+			check_link ("uplink jitter margin", b.extra > 1.0, &a, &b);
+	}
+}
+
+static void test_link_gusty_jitter (void)
+{
+	/* Snapshot jitter that comes and goes must not wipe out the margin learned
+	 * for late moves, which keep coming. */
+	link_t l = steady_link ();
+	link_result_t a, b;
+
+	l.up_chance = 0.10;
+	l.up_delay = 0.005;
+	l.path_jitter = 0.0005;
+	l.gust_every = 4.0;
+	a = average_link (&l, 1, 8);
+	b = average_link (&l, 2, 8);
+	check_link ("gusty jitter", b.missed < 0.7 * a.missed && b.wait < a.wait - 0.8 && b.extra > 2.0, &a, &b);
+}
+
+static void test_link_two_way_jitter (void)
+{
+	const double means[] = {0.0003, 0.0005, 0.00075, 0.0010};
+	unsigned i;
+
+	for (i = 0; i < sizeof (means) / sizeof (means[0]); i++)
+	{
+		link_t l = steady_link ();
+		link_result_t a, b;
+		l.path_jitter = means[i];
+		a = average_link (&l, 1, 8);
+		b = average_link (&l, 2, 8);
+		check_link ("two-way jitter", b.missed < a.missed && b.wait < a.wait - 1.5 && b.locked > 50.0, &a, &b);
+	}
+}
+
+static void test_link_loss_and_hitches (void)
+{
+	/* Margin can't save a lost packet or a stalled client, so neither may cost
+	 * the head start or push mode 2 off. */
+	link_t l = steady_link ();
+	link_result_t a, b;
+
+	l.up_loss = l.down_loss = 0.01;
+	a = average_link (&l, 1, 8);
+	b = average_link (&l, 2, 8);
+	check_link ("1% loss", b.missed < a.missed + 0.3 && b.wait < a.wait - 1.5, &a, &b);
+
+	l.up_loss = l.down_loss = 0.02;
+	a = average_link (&l, 1, 8);
+	b = average_link (&l, 2, 8);
+	check_link ("2% loss", b.missed < a.missed + 0.4 && b.wait < a.wait - 1.5, &a, &b);
+
+	l = steady_link ();
+	l.down_loss = 0.03;
+	a = average_link (&l, 1, 8);
+	b = average_link (&l, 2, 8);
+	check_link ("download loss", b.missed < 0.05 && b.locked > 90.0, &a, &b);
+
+	l = steady_link ();
+	l.hitch_every = 1.0;
+	l.hitch_len = 0.030;
+	a = average_link (&l, 1, 8);
+	b = average_link (&l, 2, 8);
+	check_link ("client hitches", b.extra < 0.1 && b.wait < a.wait - 2.5 && !b.fallbacks, &a, &b);
+}
+
+static void test_link_fallback (void)
+{
+	/* Delays no margin can absorb: steering ends up missing more ticks than it
+	 * is worth, so it has to let go, and keep delivery close to mode 1. */
+	link_t l = steady_link ();
+	link_result_t a, b;
+
+	l.up_chance = 0.10;
+	l.up_delay = 0.008;
+	l.seconds = 120.0;
+	l.settle = 30.0;
+	a = average_link (&l, 1, 8);
+	b = average_link (&l, 2, 8);
+	check_link ("fallback", b.fallbacks > 0 && b.free_pct > 40.0 && b.missed < a.missed + 2.0, &a, &b);
+
+	/* ... and comes back once the link recovers. */
+	l = steady_link ();
+	(void)run_link (&l, 2, 3);
+	cl_phase.arm = PHASE_ARM_HOLD_FREE;
+	cl_phase.hold_until = cl_phase.last_snap_wall + 5.0;
+	cl_phase.arm_wall = 0.0;
+	assert (CL_ComputeSendPhaseCorrection (cl_phase.last_snap_wall + 0.001, host_netinterval) > 0.0);	/* releases to mid-tick */
+	assert (cl_phase.status == PHASE_OFF_FALLBACK && !cl_phase.phase_locked);
+	cl_phase.hold_until = cl_phase.last_snap_wall;
+	CL_PhaseScoreTick (false, cl_phase.last_snap_wall + 0.001);
+	assert (cl_phase.arm == PHASE_ARM_ADAPT);
+}
+
+static void test_link_double_rate (void)
+{
+	const double delays[] = {0.0, 0.003, 0.005};
+	unsigned i;
+
+	for (i = 0; i < sizeof (delays) / sizeof (delays[0]); i++)
+	{
+		link_t l = steady_link ();
+		link_result_t a, b;
+		l.net_hz = 144.0;
+		l.up_chance = delays[i] > 0.0 ? 0.10 : 0.0;
+		l.up_delay = delays[i];
+		a = average_link (&l, 1, 8);
+		b = average_link (&l, 2, 8);
+		check_link ("double rate", b.wait < a.wait - 0.2 && b.missed < 0.05 && b.extra < 0.2, &a, &b);
+	}
+}
+
+static void test_jitter_hysteresis (void)
+{
+	/* Jitter hovering around the limit must stop steering once, not toggle it. */
+	link_t l = steady_link ();
+	int i, flips = 0;
+	double wall, sv;
+
+	l.seconds = 5.0;
+	(void)run_link (&l, 2, 1);
+	assert (!cl_phase.jitter_veto);
+	wall = cl_phase.last_snap_wall;
+	sv = cl_phase.last_snap_svtime;
+	for (i = 0; i < 400; i++)
+	{
+		qboolean was = cl_phase.jitter_veto;
+		double dt = 1.0 / 70.3;
+		sv += dt;
+		wall += dt;
+		cl_phase.snap_jitter = CL_PHASE_JITTER_OFF + ((i / 8 & 1) ? 0.0004 : -0.0004);
+		CL_NoteServerSnapshot (sv, wall);
+		flips += was != cl_phase.jitter_veto;
+	}
+	assert (flips == 1);
+	assert (cl_phase.jitter_veto);
+	for (i = 0; i < 400; i++)
+	{
+		sv += 1.0 / 70.3;
+		wall += 1.0 / 70.3;
+		CL_NoteServerSnapshot (sv, wall);
+	}
+	assert (!cl_phase.jitter_veto);
+}
+
 static void test_negative_accum_disable_isolation_no_stall (void)
 {
 	double srv_dt = 1.0 / 72.0;
@@ -1016,10 +1384,11 @@ static void test_negative_accum_disable_isolation_no_stall (void)
 	{
 		double srv_t = 1.0 + tick * srv_dt;
 		CL_NoteCmdSent (tick + 1, srv_t - 0.017);
-		CL_NoteServerSnapshot (srv_t, srv_t + 0.015);
 		CL_NoteCmdAck (tick + 1, srv_t + 0.015);
+		CL_NoteServerSnapshot (srv_t, srv_t + 0.015);
 	}
 
+	cl_phase.sweep_next_wall = 1e9;	/* already calibrated */
 	host_net_accumtime = 0.0;
 	now_clock = cl_phase.last_snap_wall + 0.002;
 	Host_ApplySendPhaseCorrection (1.0 / 250.0);
@@ -1126,6 +1495,15 @@ int main (void)
 	test_pext2_midgame_rtt_drift ();
 	test_jitter_sweep_no_regression ();
 	test_negative_accum_disable_isolation_no_stall ();
+	test_link_rtt_estimate_does_not_drift ();
+	test_link_rtt_changes ();
+	test_link_uplink_jitter ();
+	test_link_gusty_jitter ();
+	test_link_two_way_jitter ();
+	test_link_loss_and_hitches ();
+	test_link_fallback ();
+	test_link_double_rate ();
+	test_jitter_hysteresis ();
 	puts ("net_scheduler: all checks passed");
 	return 0;
 }
@@ -1139,7 +1517,7 @@ def main():
         exe = Path(tmp) / ("test.exe" if os.name == "nt" else "test")
         src.write_text(harness_prefix + production + tests, encoding="utf-8")
         subprocess.run(
-            [cc, "-std=c99", "-Wall", "-Wextra", "-Werror", str(src), "-lm", "-o", str(exe)],
+            [cc, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", str(src), "-lm", "-o", str(exe)],
             check=True,
         )
         subprocess.run([str(exe)], check=True)

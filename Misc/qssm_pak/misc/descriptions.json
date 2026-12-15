@@ -1,8 +1,8 @@
 {
  "schema": 1,
  "source": "https://docs.google.com/spreadsheets/d/1ubOuromaXpZonfL-eJ-KA7q-xSRiBBuSvxahzF-uFOY/gviz/tq?tqx=out:csv&sheet=All",
- "generated_at": 1796680468,
- "digest": "991ba33ba72dfb6f45d02c7afb707ee99e629e0babb00c5915eab42c5f8ba360",
+ "generated_at": 1797363800,
+ "digest": "225661ca761d585cf26b6eb7dc98d3f0d2a464b98abf94acb53544eecab88ad5",
  "entries": [
   {
    "name": "+altmodifier",
@@ -1121,7 +1121,12 @@
   {
    "name": "cl_lowlatency",
    "short": "Reduces input and network delay on remote servers. 0 off, 1 on, 2 adds server-tick timing",
-   "long": "Mode 1 sends moves to remote servers independently of the render frame rate and reads fresh input right before sending and rendering. Mode 2 also times sends to the server's tick when the server supports PEXT2 and the connection is steady enough. Has no effect on local games or demos"
+   "long": "Mode 1 sends moves to remote servers independently of the render frame rate and reads fresh input right before sending and rendering. Mode 2 also times sends to arrive just before the server's tick when the server supports PEXT2. It adjusts to uneven connections and goes back to mode 1 behavior when timing doesn't help. See cl_lowlatency_status. Has no effect on local games or demos"
+  },
+  {
+   "name": "cl_lowlatency_status",
+   "short": "Shows what cl_lowlatency is doing on the current server",
+   "long": "Prints whether mode 2 is timing moves to the server's tick, or why it isn't, along with the server tickrate, snapshot jitter, estimated round trip, safety margin, and how many server ticks went without a fresh move. Missed ticks are also counted in mode 1 for comparison"
   },
   {
    "name": "cl_mapshots",
