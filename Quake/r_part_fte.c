@@ -1752,6 +1752,7 @@ static void P_ResetToDefaults(part_type_t *ptype)
 	ptype->dl_corona_scale = 0.5;
 	VectorSet(ptype->dl_scales, 0, 1, 1);
 	ptype->looks.stretch = 0.05;
+	ptype->slooks = &ptype->looks;
 
 	ptype->randsmax = 1;
 	ptype->s2 = 1;
@@ -4145,13 +4146,16 @@ void PScript_RecalculateSkyTris (void)
 						break; // error
 					if (!q_strncasecmp("texpart_", key, 8))
 					{
+						// Loading a particle config tokenizes its contents and overwrites com_token.
+						char effect[sizeof(com_token)];
+						q_strlcpy(effect, com_token, sizeof(effect));
 						/*in quakespasm there are always two textures added on the end (rather than pointing to textures outside the model)*/
 						for (t = 0; t < m->numtextures-2; t++)
 						{
 							if (!m->textures[t])
 								continue;
 							if (!q_strcasecmp(key+8, m->textures[t]->name))
-								remaps[t] = PScript_FindParticleType(com_token);
+								remaps[t] = PScript_FindParticleType(effect);
 						}
 					}
 				}
@@ -9457,6 +9461,12 @@ static void PScript_DrawParticleTypes (float pframetime)
 		pe_size3			= PScript_FindParticleType("PE_SIZE3");
 		pe_defaulttrail		= PScript_FindParticleType("PE_DEFAULTTRAIL");
 
+		// These lookups can load new effects and relocate part_type. Build the
+		// shared pointers afterwards, before any new particles can be drawn.
+		r_plooksdirty = false;
+		CL_RegisterParticles();
+		PScript_RecalculateSkyTris();
+
 		for (i = 0; i < numparticletypes; i++)
 		{
 			//set the fallback
@@ -9470,9 +9480,6 @@ static void PScript_DrawParticleTypes (float pframetime)
 				}
 			}
 		}
-		r_plooksdirty = false;
-		CL_RegisterParticles();
-		PScript_RecalculateSkyTris();
 	}
 
 	VectorScale (vup, 1.5, pup);
