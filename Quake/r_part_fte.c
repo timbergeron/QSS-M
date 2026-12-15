@@ -9279,32 +9279,47 @@ static void PScript_RunTypeDecals (part_type_t *type, float pframetime, int filt
 	clippeddecal_t *d, *dkill;
 	ramp_t *ramp;
 	int rampind;
+	const qboolean subview = (r_teleport_view || skyroom_drawing);
 
-	for ( ;; )
-	{
-		dkill = type->clippeddecals;
-		if (dkill && PScript_IsDecalDead(dkill))
-		{
-			type->clippeddecals = dkill->next;
-			dkill->next = free_decals;
-			free_decals = dkill;
-			continue;
-		}
-		break;
-	}
-	for (d=type->clippeddecals ; d ; d=d->next)
+	if (!subview)
 	{
 		for ( ;; )
 		{
-			dkill = d->next;
+			dkill = type->clippeddecals;
 			if (dkill && PScript_IsDecalDead(dkill))
 			{
-				d->next = dkill->next;
+				type->clippeddecals = dkill->next;
 				dkill->next = free_decals;
 				free_decals = dkill;
 				continue;
 			}
 			break;
+		}
+	}
+	for (d=type->clippeddecals ; d ; d=d->next)
+	{
+		clippeddecal_t tmp;
+		clippeddecal_t *drawd = d;
+
+		if (subview)
+		{
+			if (PScript_IsDecalDead(d))
+				continue;
+		}
+		else
+		{
+			for ( ;; )
+			{
+				dkill = d->next;
+				if (dkill && PScript_IsDecalDead(dkill))
+				{
+					d->next = dkill->next;
+					dkill->next = free_decals;
+					free_decals = dkill;
+					continue;
+				}
+				break;
+			}
 		}
 
 		// Early pass: decals on opaque receivers. Late pass: everything else.
@@ -9313,7 +9328,41 @@ static void PScript_RunTypeDecals (part_type_t *type, float pframetime, int filt
 
 		if (d->die - particletime <= type->die)
 		{
-			switch (type->rampmode)
+			if (subview)
+			{
+				if (type->rampmode == RAMP_NEAREST)
+				{
+					tmp = *d;
+					rampind = (int)(type->rampindexes * (type->die - (d->die - particletime)) / type->die);
+					if (rampind < 0)
+						rampind = 0;
+					else if (rampind >= type->rampindexes)
+						rampind = type->rampindexes - 1;
+					ramp = type->ramp + rampind;
+					VectorCopy(ramp->rgb, tmp.rgba);
+					tmp.rgba[3] = ramp->alpha;
+					drawd = &tmp;
+				}
+				else if (type->rampmode == RAMP_LERP)
+				{
+					float frac = (type->rampindexes * (type->die - (d->die - particletime)) / type->die);
+					int s1, s2;
+					tmp = *d;
+					if (frac < 0.0f)
+						frac = 0.0f;
+					s1 = frac;
+					s2 = s1+1;
+					if (s1 > type->rampindexes-1)
+						s1 = type->rampindexes-1;
+					if (s2 > type->rampindexes-1)
+						s2 = type->rampindexes-1;
+					frac -= s1;
+					VectorInterpolate(type->ramp[s1].rgb, frac, type->ramp[s2].rgb, tmp.rgba);
+					FloatInterpolate(type->ramp[s1].alpha, frac, type->ramp[s2].alpha, tmp.rgba[3]);
+					drawd = &tmp;
+				}
+			}
+			else switch (type->rampmode)
 			{
 			case RAMP_NEAREST:
 				rampind = (int)(type->rampindexes * (type->die - (d->die - particletime)) / type->die);
@@ -9354,10 +9403,10 @@ static void PScript_RunTypeDecals (part_type_t *type, float pframetime, int filt
 			}
 		}
 
-		if (PScript_CullDecalFrustum(d))
+		if (PScript_CullDecalFrustum(drawd))
 			continue;
 		scenetri = PScript_EnsureSceneTri(scenetri, type->looks.texture, type->looks.blendmode, 0);
-		R_AddClippedDecal(scenetri, d, type->slooks);
+		R_AddClippedDecal(scenetri, drawd, type->slooks);
 	}
 }
 
@@ -9392,6 +9441,8 @@ static void PScript_DrawParticleTypes (float pframetime)
 	int batchflags;
 	unsigned int i;
 	extern cvar_t r_stereo;
+	const qboolean subview = (r_teleport_view || skyroom_drawing);
+	const qboolean keep_instant = (subview || r_stereo_first_eye);
 	const qboolean cull_behind = (r_part_cullbehind.value != 0.0f);
 	const qboolean cull_frustum = cull_behind && !r_stereo.value;
 	const float org_dot_vpn = DotProduct(r_origin, vpn);
@@ -9429,32 +9480,36 @@ static void PScript_DrawParticleTypes (float pframetime)
 
 	kill_list = kill_first = NULL;
 
-	flurrytime -= pframetime;
-	if (flurrytime < 0)
+	if (!subview)
 	{
-		doflurry = true;
-		flurrytime = 0.1+frandom()*0.3;
+		flurrytime -= pframetime;
+		if (flurrytime < 0)
+		{
+			doflurry = true;
+			flurrytime = 0.1+frandom()*0.3;
+		}
+		else
+			doflurry = false;
+
+		if (!free_decals)
+		{
+			//mark some as dead, so we can keep spawning new ones next frame.
+			for (i = 0; i < 256; i++)
+				PScript_MarkDecalForReuse();
+		}
+		if (!free_particles)
+		{
+			//mark some as dead.
+			for (i = 0; i < 256; i++)
+			{
+				particles[r_particlerecycle].die = -1;
+				if (++r_particlerecycle >= r_numparticles)
+					r_particlerecycle = 0;
+			}
+		}
 	}
 	else
 		doflurry = false;
-
-
-	if (!free_decals)
-	{
-		//mark some as dead, so we can keep spawning new ones next frame.
-		for (i = 0; i < 256; i++)
-			PScript_MarkDecalForReuse();
-	}
-	if (!free_particles)
-	{
-		//mark some as dead.
-		for (i = 0; i < 256; i++)
-		{
-			particles[r_particlerecycle].die = -1;
-			if (++r_particlerecycle >= r_numparticles)
-				r_particlerecycle = 0;
-		}
-	}
 
 #if UNSUPPORTED
 	{
@@ -9508,6 +9563,55 @@ static void PScript_DrawParticleTypes (float pframetime)
 
 		if (!type->die)
 		{
+			if (keep_instant)
+			{
+				// Secondary views (teleporter, skyroom, first stereo eye) run before the
+				// final pass of the frame; draw die-0 effects without retiring them so the
+				// main view still sees single-frame particles and decals.
+				for (p = type->particles; p; p = p->next)
+				{
+					if (tdraw && (!cull_behind || !PScript_CullParticleDraw(p, type->slooks, cull_frustum, org_dot_vpn, nplanes)))
+					{
+						scenetri = PScript_EnsureSceneTri(scenetri, type->looks.texture, type->looks.blendmode, batchflags);
+						tdraw(scenetri, p, type->slooks);
+					}
+				}
+
+				if (bdraw)
+				{
+					vec3_t prevdir;
+					qboolean has_prevdir = false;
+
+					for (b = type->beams; b; b = b->next)
+					{
+						if (b->flags & BS_DEAD)
+						{
+							has_prevdir = false;
+							continue;
+						}
+						if (!(b->flags & BS_NODRAW) && b->next && !(b->next->flags & BS_DEAD))
+						{
+							beamseg_t btmp = *b;
+							beamseg_t ntmp = *b->next;
+
+							if (has_prevdir)
+								VectorCopy(prevdir, btmp.dir);
+							VectorSubtract(ntmp.p->org, btmp.p->org, ntmp.dir);
+							VectorNormalize(ntmp.dir);
+							VectorCopy(ntmp.dir, prevdir);
+							has_prevdir = true;
+							btmp.next = &ntmp;
+							scenetri = PScript_EnsureSceneTri(scenetri, type->looks.texture, type->looks.blendmode, batchflags);
+							bdraw(scenetri, &btmp, type->slooks);
+						}
+						else
+							has_prevdir = false;
+					}
+				}
+
+				goto endtype;
+			}
+
 			while ((p=type->particles))
 			{
 				if (tdraw && (!cull_behind || !PScript_CullParticleDraw(p, type->slooks, cull_frustum, org_dot_vpn, nplanes)))
@@ -9590,6 +9694,73 @@ static void PScript_DrawParticleTypes (float pframetime)
 				b = b->next;
 			}
 
+			goto endtype;
+		}
+
+		if (subview)
+		{
+			// Secondary views (teleporter, skyroom) draw without advancing,
+			// mutating, emitting, clipping, or retiring particles.
+			if (tdraw)
+			{
+				const float ramp_scale = (type->die > 0.0f) ? ((float)type->rampindexes / type->die) : 0.0f;
+				const int ltype = type->looks.type;
+				plooks_t * const slooks = type->slooks;
+
+				for (p = type->particles; p; p = p->next)
+				{
+					particle_t tmp;
+					particle_t *drawp = p;
+
+					if (PScript_IsParticleDead(p))
+						continue;
+					if (type->rampmode == RAMP_NEAREST)
+					{
+						tmp = *p;
+						rampind = (int)((type->die - (p->die - particletime)) * ramp_scale);
+						if (rampind < 0)
+							rampind = 0;
+						else if (rampind >= type->rampindexes)
+							rampind = type->rampindexes - 1;
+						ramp = type->ramp + rampind;
+						VectorCopy(ramp->rgb, tmp.rgba);
+						tmp.rgba[3] = ramp->alpha;
+						tmp.scale = ramp->scale;
+						drawp = &tmp;
+					}
+					else if (type->rampmode == RAMP_LERP)
+					{
+						float frac = (type->die - (p->die - particletime)) * ramp_scale;
+						int s1, s2;
+						tmp = *p;
+						if (frac < 0.0f)
+							frac = 0.0f;
+						s1 = (int)frac;
+						s2 = s1 + 1;
+						if (s1 > type->rampindexes - 1)
+							s1 = type->rampindexes - 1;
+						if (s2 > type->rampindexes - 1)
+							s2 = type->rampindexes - 1;
+						frac -= s1;
+						VectorInterpolate(type->ramp[s1].rgb, frac, type->ramp[s2].rgb, tmp.rgba);
+						FloatInterpolate(type->ramp[s1].alpha, frac, type->ramp[s2].alpha, tmp.rgba[3]);
+						FloatInterpolate(type->ramp[s1].scale, frac, type->ramp[s2].scale, tmp.scale);
+						drawp = &tmp;
+					}
+					if (cull_behind && PScript_CullParticleDraw(drawp, slooks, cull_frustum, org_dot_vpn, nplanes))
+						continue;
+					if (!scenetri || cl_numstrisvert - scenetri->firstvert >= MAX_INDICIES - 6)
+						scenetri = PScript_EnsureSceneTri(scenetri, type->looks.texture, type->looks.blendmode, batchflags);
+					if (ltype == PT_NORMAL)
+						R_AddTexturedParticle(scenetri, drawp, slooks);
+					else if (ltype == PT_SPARK)
+						R_AddLineSparkParticle(scenetri, drawp, slooks);
+					else if (ltype == PT_TEXTUREDSPARK)
+						R_AddTSparkParticle(scenetri, drawp, slooks);
+					else
+						tdraw(scenetri, drawp, slooks);
+				}
+			}
 			goto endtype;
 		}
 
@@ -10147,7 +10318,7 @@ static void PScript_DrawParticleTypes (float pframetime)
 endtype:
 
 		// delete from run list if necessary
-		if (!type->particles && !type->beams && !type->clippeddecals)
+		if (!subview && !type->particles && !type->beams && !type->clippeddecals)
 		{
 			if (!lastvalidtype)
 				part_run_list = type->nexttorun;
@@ -10168,7 +10339,8 @@ endtype:
 		free_particles = kill_list;
 	}
 
-	particletime += pframetime;
+	if (!subview)
+		particletime += pframetime;
 	PScript_FlushSceneTris ();
 }
 
@@ -10477,7 +10649,7 @@ static float PScript_SceneFrameTime (void)
 		pframetime = 0;
 	if (pframetime > 1)
 		pframetime = 1;
-	if (r_teleport_view)
+	if (r_teleport_view || skyroom_drawing)
 		pframetime = 0;
 	else
 		oldtime = cl.time;
@@ -10539,7 +10711,7 @@ void PScript_DrawParticles (void)
 		return;
 	}
 
-	if (r_part_rain.value && !r_teleport_view && r_skytris_models > 0)
+	if (r_part_rain.value && !r_teleport_view && !skyroom_drawing && r_skytris_models > 0)
 	{
 		for (i = 0; i < cl.num_entities; i++)
 		{

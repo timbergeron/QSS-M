@@ -206,6 +206,7 @@ extern byte *r_teleport_pvs;
 extern unsigned int r_teleport_visframe;
 extern GLfloat r_gl_clearcolor[4];
 extern GLboolean r_stereo_colormask[4];
+extern qboolean r_stereo_first_eye;
 extern qboolean r_csqc_scissor_active;
 extern GLint r_csqc_scissor_box[4];
 float GL_WaterAlphaForEntitySurface (entity_t *ent, msurface_t *s);

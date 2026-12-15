@@ -1864,6 +1864,7 @@ GLuint r_alias_stencil_dirty_mask = 0;
 qboolean r_stencil_defer_clear = false;
 GLfloat r_gl_clearcolor[4] = {0.15f, 0.15f, 0.15f, 0.0f};
 GLboolean r_stereo_colormask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
+qboolean r_stereo_first_eye = false;
 qboolean r_csqc_scissor_active = false;
 GLint r_csqc_scissor_box[4] = {0, 0, 0, 0};
 
@@ -5052,7 +5053,9 @@ void R_RenderView (void)
 		frustum_skew = 0.5 * eyesep * NEARCLIP / fdepth;
 		srand((int) (cl.time * 1000)); //sync random stuff between eyes
 
+		r_stereo_first_eye = true;
 		R_RenderScene ();
+		r_stereo_first_eye = false;
 
 		//render right eye (cyan)
 		glClear (GL_DEPTH_BUFFER_BIT);
