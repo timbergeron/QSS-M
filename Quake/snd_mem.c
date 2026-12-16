@@ -481,7 +481,7 @@ wavinfo_t GetWavinfo (const char *name, byte *wav, qofs_t wavlength)
 
 // find "RIFF" chunk
 	FindChunk("RIFF");
-	if (!(data_p && !strncmp((char *)data_p + 8, "WAVE", 4)))
+	if (!data_p || iff_chunk_len < 4 || strncmp((char *)data_p + 8, "WAVE", 4))
 	{
 		Con_Printf("%s missing RIFF/WAVE chunks\n", name);
 		return info;
@@ -524,14 +524,20 @@ wavinfo_t GetWavinfo (const char *name, byte *wav, qofs_t wavlength)
 	info.width = i / 8;
 
 // get cue chunk
+	info.loopstart = -1;
 	FindChunk("cue ");
-	if (data_p)
+	if (data_p && iff_chunk_len >= 28)	// cue count + first cue point
 	{
 		data_p += 32;
-		info.loopstart = GetLittleLong();
+		i = GetLittleLong();
+		if (i >= 0)
+			info.loopstart = i;
 	//	Con_Printf("loopstart=%d\n", sfx->loopstart);
+	}
 
 	// if the next chunk is a LIST chunk, look for a cue length marker
+	if (info.loopstart >= 0)
+	{
 		FindNextChunk ("LIST");
 		if (data_p)
 		{
@@ -541,14 +547,13 @@ wavinfo_t GetWavinfo (const char *name, byte *wav, qofs_t wavlength)
 				{	// this is not a proper parse, but it works with cooledit...
 					data_p += 24;
 					i = GetLittleLong();	// samples in loop
-					info.samples = info.loopstart + i;
+					if (i >= 0 && i <= INT_MAX - info.loopstart)
+						info.samples = info.loopstart + i;
 			//		Con_Printf("looped length: %i\n", i);
 				}
 			}
 		}
 	}
-	else
-		info.loopstart = -1;
 
 // find data chunk
 	FindChunk("data");
