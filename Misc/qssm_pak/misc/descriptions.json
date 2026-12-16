@@ -1,8 +1,8 @@
 {
  "schema": 1,
  "source": "https://docs.google.com/spreadsheets/d/1ubOuromaXpZonfL-eJ-KA7q-xSRiBBuSvxahzF-uFOY/gviz/tq?tqx=out:csv&sheet=All",
- "generated_at": 1797363800,
- "digest": "225661ca761d585cf26b6eb7dc98d3f0d2a464b98abf94acb53544eecab88ad5",
+ "generated_at": 1797461271,
+ "digest": "110b749715d36c29148a1021ed27aeded98d227434dbb3c524cfcc4fa505646a",
  "entries": [
   {
    "name": "+altmodifier",
@@ -840,6 +840,11 @@
    "long": "Centers the player's view. This command only works when the +mlook function is disabled. This command is basically used along with the +klook command to help to center the view"
   },
   {
+   "name": "cfg_convert",
+   "short": "Converts settings from other Quake clients into a QSS-M config",
+   "long": "Usage: cfg_convert <file> [ezquake|qrack|fte|dp]. You can also pass just the client name to search common config paths. It writes a new config with compatible settings and a review log. Review the file, then apply it with the exec command printed in the console"
+  },
+  {
    "name": "cfg_save_aliases",
    "short": "Saves locally defined aliases to config.cfg",
    "long": "Save non-server issued aliases to config.cfg"
@@ -1042,7 +1047,7 @@
   {
    "name": "cl_download_csprogs",
    "short": "Downloads missing client-side QuakeC when you join a server",
-   "long": "Enabled by default. QSS-M reuses a matching cached or local csprogs.dat. Otherwise, if client-side QuakeC and server downloads are enabled, it downloads the file directly from the game server, verifies the advertised checksum and size when provided, and caches it as csprogsvers/<hash>.dat. Set 0 to disable automatic CSQC downloads. Use cl_status to see why a download was skipped or failed"
+   "long": "Enabled by default. When joining a remote server with downloads and client-side QuakeC enabled, QSS-M reuses a matching local or cached csprogs.dat or downloads it from the server. It checks the advertised checksum and any advertised size before caching it as csprogsvers/<hash>.dat. A local listen server uses its own file, and demo playback never starts a download. Set 0 to disable automatic downloads. Use cl_status to see the outcome"
   },
   {
    "name": "cl_downloadbegin",
@@ -1121,12 +1126,12 @@
   {
    "name": "cl_lowlatency",
    "short": "Reduces input and network delay on remote servers. 0 off, 1 on, 2 adds server-tick timing",
-   "long": "Mode 1 sends moves to remote servers independently of the render frame rate and reads fresh input right before sending and rendering. Mode 2 also times sends to arrive just before the server's tick when the server supports PEXT2. It adjusts to uneven connections and goes back to mode 1 behavior when timing doesn't help. See cl_lowlatency_status. Has no effect on local games or demos"
+   "long": "Mode 1 sends moves to remote servers independently of the render frame rate and reads fresh input right before sending and rendering. Mode 2 also times sends to the server's tick when the server supports PEXT2 and the connection is steady enough. Has no effect on local games or demos"
   },
   {
    "name": "cl_lowlatency_status",
-   "short": "Shows what cl_lowlatency is doing on the current server",
-   "long": "Prints whether mode 2 is timing moves to the server's tick, or why it isn't, along with the server tickrate, snapshot jitter, estimated round trip, safety margin, and how many server ticks went without a fresh move. Missed ticks are also counted in mode 1 for comparison"
+   "short": "Shows how low-latency sending is working on the current server",
+   "long": "Reports the cl_lowlatency mode and whether outgoing moves are timed to the server's ticks. Also prints available timing measurements, including tick rate, jitter, send rate, and missed server ticks"
   },
   {
    "name": "cl_mapshots",
@@ -1219,13 +1224,13 @@
   },
   {
    "name": "cl_portpingprobe_delay",
-   "short": "Sets extra pacing delay in milliseconds between port ping probes (discovery enforces a 10 ms minimum)",
-   "long": "The cl_portpingprobe_delay cvar controls extra pacing in milliseconds between port probes when scanning for the best server port, defaulting to 0. Discovery enforces a 10 ms minimum send interval automatically, so values from 0 to 10 ms pace discovery at 10 ms while higher values such as 25, 50, 100, or 250 ms throttle discovery further and also space endpoint and confirmation probes. The value must be zero or positive; negative values are clamped to 0 automatically"
+   "short": "Adjusts the time between port ping probes",
+   "long": "Sets probe pacing in milliseconds. The default of 0 uses the discovery scan's built-in minimum of 10 ms. Larger values slow the scan, and negative values are treated as 0"
   },
   {
    "name": "cl_portpingprobe_enable",
-   "short": "Probes UDP source ports to find a lower-latency route (0 = off, 1 = probe after connecting, 2 = probe before connecting)",
-   "long": "The cl_portpingprobe_enable cvar controls UDP source-port latency probing, defaulting to 0 (disabled). Mode 1 connects immediately, probes source ports in the background, and reconnects only if a reliably faster route is found compared to the live connection. Mode 2 probes source ports before connecting so you join directly on the best confirmed port. Setting it back to 0 aborts any active probe and clears pending results. Use cl_portpingprobe_probes, cl_portpingprobe_port_probes, and cl_portpingprobe_delay to tune the scan"
+   "short": "Looks for a faster connection to the server",
+   "long": "Set 0 to disable port probing, 1 to scan in the background after connecting, or 2 to scan before connecting. Connected mode compares candidates with the live connection and only reconnects when verification finds a better route. The default is 0"
   },
   {
    "name": "cl_portpingprobe_port_probes",
@@ -1644,6 +1649,11 @@
    "long": "Disconnect from a game server. This command is primarily used to disconnect from a game server. However, this command can also be used to stop a single-player game or to stop the playback of startup demos"
   },
   {
+   "name": "dmg",
+   "short": "Receives hit damage for floating damage numbers",
+   "long": "Server message used by compatible CRMod servers. The format is //dmg <player slot> <damage>. The client uses it to draw damage numbers for valid hits. Change scr_damagenumbers to control the display"
+  },
+  {
    "name": "download",
    "short": "Attempts web downloads for .bsp, .lit, .wav, and .loc files. Use download ctf or download ra for mod files",
    "long": "\"download aerowalk.bsp\" will attempt downloading using cl_web_download_url. Can also download .lit, .wav, and .loc files. 'download ctf' or 'download ra' will download the client files for those mods"
@@ -1899,8 +1909,8 @@
   },
   {
    "name": "gl_finish",
-   "short": "Synchronizes CPU with OpenGL after each frame (0 off, 1 glFinish, 2 post-swap GPU fence)",
-   "long": "Controls per-frame OpenGL synchronization to reduce GPU frame-queue latency. 0 disables synchronization, 1 calls glFinish() each frame, and 2 waits on a post-swap GPU fence (glFenceSync) when VSync, demos, and timedemos are off"
+   "short": "Waits for OpenGL to finish after each frame when enabled",
+   "long": "Set to 1 to wait for queued OpenGL work using glFinish. The default is 0. QSS-M saves this setting in your config"
   },
   {
    "name": "gl_flashblend",
@@ -2169,8 +2179,8 @@
   },
   {
    "name": "hostname",
-   "short": "Sets the server name shown to players looking for a game to join",
-   "long": "The name of the server. This variable holds the name of the server as it should appear to other players that want to connect to it. Usually, the name of the server is setup by the administrator to identify his server, names such as 'The Mosh Pit' are assigned to the servers. If the server is running some kind of a custom modification game then the name of the server could be 'DeathPit Capture The Flag'. It's usually a good idea to give a meaningful name to the server to inform the players what they might be getting into"
+   "short": "Sets the name players see when browsing for your server",
+   "long": "Sets the advertised server name. When you host a listen game with the default or an automatically generated name, QSS-M uses your player name with (sv) appended when it fits. The New Game menu also lets you enter a server name. A custom hostname takes precedence"
   },
   {
    "name": "hunk_print",
@@ -2184,8 +2194,13 @@
   },
   {
    "name": "if",
-   "short": "Runs commands if a cvar is nonzero or passes an explicit comparison. Use if <cvar> [operator <value>] <command(s)>",
-   "long": "if <cvar> [operator <value>] <command(s)>: execute command(s) based on the comparison of cvar to <value>. Supported operators: ==, !=, <, >, <=, >=. If no operator is provided, non-zero cvar will trigger the command(s). Example: if vid_fullscreen \"exec end.cfg\". bind \"F1\" \"if vid_width == 3840 2k;if vid_width == 1920 4k\". bind \"k\" \"if gl_max_size == 0 textureless_off;if gl_max_size > 0 textureless\""
+   "short": "Runs console commands when conditions are met",
+   "long": "Usage: if <cvar> [operator <value>] [and|or ...] [then] <command> [else <command>]. You can also test serverinfo:<key> or userinfo:<key>. Operators include ==, !=, <, >, <=, >=, isin, and !isin. Without an operator, a number must be nonzero or text must be nonempty. and (&&) binds tighter than or (||). For example, if serverinfo:mode == ctf exec ctf.cfg else exec dm.cfg"
+  },
+  {
+   "name": "if_exists",
+   "short": "Runs a console command if a setting, alias, or command exists",
+   "long": "Usage: if_exists <cvar|alias|command> <name> [then] <command> [else <command>]. For example, if_exists cvar r_grass then r_grass 1. Quote a branch to run multiple commands"
   },
   {
    "name": "ignore",
@@ -2214,8 +2229,8 @@
   },
   {
    "name": "in_bind",
-   "short": "Binds a key using the DarkPlaces-compatible name for bind",
-   "long": "Darkplaces compatibility. Same as 'bind'"
+   "short": "Shows or sets a key binding in a specific bindmap",
+   "long": "Usage: in_bind <bindmap> <key> [command]. Bindmaps are numbered 0 through 7. Omit the command to see the current binding, or quote multiple commands to store them together"
   },
   {
    "name": "in_debugkeys",
@@ -2243,8 +2258,8 @@
   },
   {
    "name": "in_unbind",
-   "short": "Removes a key binding using the DarkPlaces-compatible name for unbind",
-   "long": "Darkplaces compatibility. Same as 'unbind'"
+   "short": "Removes a key binding from a specific bindmap",
+   "long": "Usage: in_unbind <bindmap> <key>. Bindmaps are numbered 0 through 7. An invalid bindmap is rejected"
   },
   {
    "name": "inc",
@@ -3354,8 +3369,8 @@
   },
   {
    "name": "r_aliasalphapixels",
-   "short": "Draws see-through pixels in MD3 model skins. Enabled by default",
-   "long": "Blends the transparent and partly transparent pixels of MD3 model skins and honours alpha masks in MD3 _glow textures instead of drawing them solid, defaulting to 1. Set it to 0 to ignore skin and glow alpha"
+   "short": "Shows see-through areas in MD3 model skins",
+   "long": "Enabled by default. Uses transparent and partly transparent pixels in MD3 skins and alpha masks in their _glow textures. Set 0 to ignore skin and glow alpha"
   },
   {
    "name": "r_aliaslightcache",
@@ -3424,8 +3439,8 @@
   },
   {
    "name": "r_drawflame",
-   "short": "Toggles the two standard flame models and their particle effects while leaving other particles enabled",
-   "long": "Controls whether standard progs/flame.mdl and progs/flame2.mdl entities and their associated particle effects are drawn, defaulting to 1. Setting it to 0 hides those flame models without globally disabling particles"
+   "short": "Controls whether standard torches appear and make sound",
+   "long": "The default of 1 draws the standard flame models and their associated particles. Set 0 to hide those flames and particles while keeping their sounds, or -1 to also mute static torch sounds. Other particle effects are unaffected"
   },
   {
    "name": "r_drawflat",
@@ -3529,8 +3544,8 @@
   },
   {
    "name": "r_lightmap_extra4",
-   "short": "Smooths legacy lightmaps like ericw-tools -extra4, while bounding samples to each surface to prevent bleeding",
-   "long": "Enables bounded multi-sample filtering that approximates ericw-tools -extra4 smoothing for legacy lightmaps, defaulting to 0. 1 applies it automatically except on maps with decoupled lightmaps or lightmaps finer than 16 texels per luxel, which don't need it, and 2 always applies it. Sampling is clamped to each surface's lightmap bounds to avoid bleeding from neighboring atlas regions"
+   "short": "Smooths lighting on map surfaces",
+   "long": "The default of 0 disables extra4 smoothing. Set 1 for automatic mode, which skips maps with modern decoupled or fine-scale lightmaps, or 2 to request it on all maps. QSS-M bakes the filtered samples into an expanded lightmap atlas where supported and keeps samples within each surface to prevent bleeding"
   },
   {
    "name": "r_lightmap_format",
@@ -4105,6 +4120,16 @@
    "name": "scr_customcursor",
    "short": "Toggles the custom QSS-M cursor from qssm.pak",
    "long": "Toggle using QSSM custom cursor from qssm.pak"
+  },
+  {
+   "name": "scr_damagenumbers",
+   "short": "Shows floating numbers for damage you deal on supported servers",
+   "long": "For compatible CRMod servers, set 0 to turn damage numbers off, 1 to show each hit separately, or 2 to combine rapid hits on the same target. The default is 2"
+  },
+  {
+   "name": "scr_damagenumbers_scale",
+   "short": "Changes the size of floating damage numbers",
+   "long": "Scales the damage numbers shown by scr_damagenumbers. The default is 1.5 and the rendered scale is clamped to 0.5 through 4"
   },
   {
    "name": "scr_demobar_timeout",
@@ -5111,6 +5136,11 @@
    "name": "v_viewheight",
    "short": "Shifts the camera up or down from -7 to 4. A nonzero offset replaces view bob",
    "long": "Adds a configurable vertical camera offset, defaulting to 0. Nonzero values are clamped from -7 through 4 and replace normal view bob with the selected fixed adjustment"
+  },
+  {
+   "name": "v_water",
+   "short": "Receives the server's underwater effects override",
+   "long": "Server message //v_water 1 enables the client's underwater effects override and //v_water 0 clears it. Used when QuakeC liquid brushes submerge a player outside the map's built-in liquid contents"
   },
   {
    "name": "version",
