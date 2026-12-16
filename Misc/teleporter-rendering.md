@@ -13,6 +13,11 @@ least one of them is not horizontal (maps such as q1q3hektik name theirs
 trigger underneath. Detected teleporters also follow `r_telealpha` instead of
 `r_wateralpha`. `developer 1` prints each texture detected this way at load.
 
+Ripples come from the texture's brightness. When over two thirds of it is flat,
+as with subterfuge's starfield, that leaves a still mirror with a few dimples,
+so a built-in pattern matched to id's `*teleport` is used instead. A
+`textures/#<name>_norm` replacement still takes priority.
+
 ## Cheaper extra views (September 2026)
 
 Each teleporter plane costs a full scene render per pass. Measured at 4K on

@@ -311,6 +311,49 @@ qboolean R_TeleportActive (void)
 		cl.worldmodel && cl.worldmodel->hasteletextures;
 }
 
+/* Slopes come from brightness, so a mostly flat texture (subterfuge's stars on
+ * black) would leave a still mirror with a dimple at each bright spot. id's own
+ * *teleport is about a third flat; q1q3hektik is half flat and ripples fine. */
+static qboolean R_TeleportHeightsFlat (const byte *heights, int width, int height)
+{
+	size_t flat = 0;
+	int x, y;
+	for (y = 0; y < height; y++)
+		for (x = 0; x < width; x++)
+		{
+			int c = heights[(size_t)y * width + x];
+			int dx = c - heights[(size_t)y * width + (x + 1) % width];
+			int dy = c - heights[(size_t)((y + 1) % height) * width + x];
+			if (dx * dx + dy * dy < 8)
+				flat++;
+		}
+	return flat > (size_t)width * height / 3 * 2;
+}
+
+/* Smoothed noise with slopes about as steep as id's *teleport. It repeats every
+ * 64 texels, the size of that texture, so larger ones get ripples to match. */
+static void R_TeleportRippleHeights (byte *heights, int width, int height)
+{
+	enum { SIZE = 64, MASK = SIZE - 1 };
+	byte noise[SIZE * SIZE];
+	unsigned int seed = 1;
+	int x, y, i, j;
+	for (i = 0; i < SIZE * SIZE; i++)
+	{
+		seed = seed * 1103515245u + 12345u;
+		noise[i] = (byte)(seed >> 16);
+	}
+	for (y = 0; y < height; y++)
+		for (x = 0; x < width; x++)
+		{
+			int sum = 0;
+			for (j = -1; j <= 1; j++)
+				for (i = -1; i <= 1; i++)
+					sum += noise[((y + j) & MASK) * SIZE + ((x + i) & MASK)] * (2 - abs(i)) * (2 - abs(j));
+			heights[(size_t)y * width + x] = (byte)(sum / 24);
+		}
+}
+
 void R_TeleportLoadNormal (qmodel_t *model, texture_t *texture, enum srcformat format,
 	const byte *pixels, int width, int height)
 {
@@ -362,6 +405,11 @@ void R_TeleportLoadNormal (qmodel_t *model, texture_t *texture, enum srcformat f
 		const byte *rgb = format == SRC_INDEXED ?
 			(const byte *)&d_8to24table[pixels[i]] : pixels + i * 4;
 		heights[i] = ((int)rgb[0] + rgb[1] + rgb[2]) / 3;
+	}
+	if (R_TeleportHeightsFlat(heights, width, height))
+	{
+		R_TeleportRippleHeights(heights, width, height);
+		Con_DPrintf("%s: %s is too flat for teleporter ripples, using the built-in pattern\n", model->name, texture->name);
 	}
 	/* Image_GenerateNormalMap / TF_HEIGHT8PAL in FTE, default bump scale 4. */
 	for (y = 0; y < height; y++)
