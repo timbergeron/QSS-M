@@ -10872,7 +10872,7 @@ static void RSceneCache_UpdateDrawTextureList(struct rscenecache_s *cache)
 		if (tex->name[0] == '*')
 		{
 			flags = RSCENECACHE_TEX_WATER;
-			if (q_strncasecmp(tex->name, "*tele", 5) != 0)
+			if (!tex->teleporter)
 				flags |= RSCENECACHE_TEX_WATER_NONTELE;
 			if (!tex->tele_normal)
 				flags |= RSCENECACHE_TEX_WATER_CACHED;
@@ -11197,7 +11197,7 @@ static void RSceneCache_Draw(qboolean water)
 			continue;	//stupid buggy shite.
 		if (cache->teleportchains && cache->worldmodel->textures[i]->tele_normal)
 			continue; // already drawn by R_DrawTextureChains_Water, including any fallback faces
-		if (r_teleport_view && !q_strncasecmp(cache->worldmodel->textures[i]->name, "*tele", 5))
+		if (r_teleport_view && cache->worldmodel->textures[i]->teleporter)
 			continue; // match R_TeleportDrawChain's one-level portal recursion
 		b = false;
 		{
@@ -11292,7 +11292,7 @@ static void RSceneCache_Draw(qboolean water)
 						alpha = map_lavaalpha > 0 ? map_lavaalpha : map_fallbackalpha;
 					else if (!strncmp (cache->worldmodel->textures[i]->name+1, "slime", 5))
 						alpha = map_slimealpha > 0 ? map_slimealpha : map_fallbackalpha;
-					else if (!strncmp (cache->worldmodel->textures[i]->name+1, "tele", 4))
+					else if (cache->worldmodel->textures[i]->teleporter)
 						alpha = map_telealpha > 0 ? map_telealpha : map_fallbackalpha;
 					else
 						alpha = map_wateralpha;// > 0 ? map_wateralpha : map_fallbackalpha;

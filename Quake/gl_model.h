@@ -93,6 +93,7 @@ typedef struct texture_s
 	struct gltexture_s	*gltexture; //johnfitz -- pointer to gltexture
 	struct gltexture_s	*fullbright; //johnfitz -- fullbright mask texture
 	struct gltexture_s	*tele_normal;
+	qboolean			teleporter; // "*tele" name, or only used on trigger_teleport portals
 	qboolean			grass_detected; // woods #grass
 	qboolean			grass_color_valid; // woods #grass
 	vec3_t				grass_color; // woods #grass

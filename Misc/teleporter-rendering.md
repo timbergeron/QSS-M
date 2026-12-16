@@ -6,6 +6,13 @@ remain fixed at `1.0`, and targets remain half the viewport's width and height.
 `r_telestyle_detail` controls what the extra views draw (see below). Ripples
 move at 0.6 of FTE's speed.
 
+Surfaces count as teleporters when their texture name starts with `*tele`, or
+when every face using a `*` texture touches a `trigger_teleport` brush and at
+least one of them is not horizontal (maps such as q1q3hektik name theirs
+`*prtldg`). Flat-only textures stay water because they are usually pools with a
+trigger underneath. Detected teleporters also follow `r_telealpha` instead of
+`r_wateralpha`. `developer 1` prints each texture detected this way at load.
+
 ## Cheaper extra views (September 2026)
 
 Each teleporter plane costs a full scene render per pass. Measured at 4K on

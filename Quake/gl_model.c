@@ -1435,7 +1435,7 @@ static void Mod_DetectLiquidTextureRGBA (texture_t *tx, const byte *data, unsign
 
 static void Mod_DetectLiquidTexture (texture_t *tx, enum srcformat fmt, const byte *data, unsigned int width, unsigned int height)
 {
-	tx->liquid_type = Mod_TextureLiquidType(tx->name);
+	tx->liquid_type = tx->teleporter ? TEXLIQUID_NONE : Mod_TextureLiquidType(tx->name);
 	tx->liquid_color_valid = false;
 	tx->liquid_color[0] = 0.0f;
 	tx->liquid_color[1] = 0.0f;
@@ -2318,7 +2318,7 @@ static void Mod_UploadBrushTexture (texture_t *tx, mod_texture_batch_t *batch, q
 		}
 
 		/* Generate from the original pixels before a diffuse upload can rescale them. */
-		if (!q_strncasecmp(tx->name, "*tele", 5))
+		if (tx->teleporter)
 		{
 			R_TeleportLoadNormal(loadmodel, tx, fmt, (const byte *)(tx + 1), imgwidth, imgheight);
 			if (tx->tele_normal)
@@ -2606,6 +2606,7 @@ static void Mod_LoadTextures (lump_t *l)
 			q_strlcpy(tx->name, safename, sizeof(tx->name));
 		}
 
+		tx->teleporter = !q_strncasecmp (tx->name, "*tele", 5);
 		if (!isDedicated)
 			Mod_UploadBrushTexture (tx, &texture_batch, retain_active);
 		//johnfitz
@@ -3945,7 +3946,7 @@ static void Mod_LoadFaces (lump_t *l, qboolean bsp2)
 				out->flags |= SURF_DRAWLAVA;
 			else if (!q_strncasecmp (out->texinfo->texture->name, "*slime", 6))
 				out->flags |= SURF_DRAWSLIME;
-			else if (!q_strncasecmp (out->texinfo->texture->name, "*tele", 5))
+			else if (out->texinfo->texture->teleporter)
 				out->flags |= SURF_DRAWTELE;
 			else out->flags |= SURF_DRAWWATER;
 		}
@@ -3975,6 +3976,134 @@ static void Mod_LoadFaces (lump_t *l, qboolean bsp2)
 	loadmodel->wall_surface_area = (float)wall_area;
 	loadmodel->ceiling_surface_area = (float)ceiling_area;
 	loadmodel->counted_faces = counted_faces;
+}
+
+/*
+=================
+Mod_TeleportTriggerBounds
+
+Collects the bounds of the map's trigger_teleport brushes, returning how many
+were found. The caller frees *out.
+=================
+*/
+static int Mod_TeleportTriggerBounds (float (**out)[6])
+{
+	const char *data = loadmodel->entities;
+	float (*bounds)[6];
+	int count = 0, i;
+
+	*out = NULL;
+	if (!data || loadmodel->numsubmodels < 2)
+		return 0;
+	bounds = malloc (loadmodel->numsubmodels * sizeof(*bounds));	// each trigger has its own submodel
+	if (!bounds)
+		return 0;
+
+	while (count < loadmodel->numsubmodels && (data = COM_Parse (data)) != NULL && com_token[0] == '{')
+	{
+		qboolean teleport = false;
+		int submodel = 0;
+		vec3_t origin = {0, 0, 0};
+
+		while ((data = COM_Parse (data)) != NULL && com_token[0] != '}')
+		{
+			char key[32];
+
+			q_strlcpy (key, com_token, sizeof(key));
+			data = COM_Parse (data);
+			if (!data)
+				break;
+			if (!strcmp (key, "classname"))
+				teleport = !strcmp (com_token, "trigger_teleport");
+			else if (!strcmp (key, "model"))
+				submodel = com_token[0] == '*' ? atoi (com_token + 1) : 0;
+			else if (!strcmp (key, "origin"))
+				sscanf (com_token, "%f %f %f", &origin[0], &origin[1], &origin[2]);
+		}
+		if (!data)
+			break;
+		if (!teleport || submodel <= 0 || submodel >= loadmodel->numsubmodels)
+			continue;	// an external .ent can name submodels this bsp doesn't have
+		for (i = 0; i < 3; i++)
+		{
+			bounds[count][i] = loadmodel->submodels[submodel].mins[i] + origin[i];
+			bounds[count][3 + i] = loadmodel->submodels[submodel].maxs[i] + origin[i];
+		}
+		count++;
+	}
+
+	*out = bounds;
+	return count;
+}
+
+/*
+=================
+Mod_DetectTeleporters
+
+Maps can name their teleporter textures anything (q1q3hektik uses "*prtldg"),
+which leaves the portals looking like water. Treat a warp texture as a
+teleporter if every face using it touches a trigger_teleport. The renderer
+works per texture, so one that is also used elsewhere stays water, as does one
+with only horizontal faces: that's usually a pool with a trigger below it.
+=================
+*/
+static void Mod_DetectTeleporters (void)
+{
+	const float slop = 16;	// the trigger is often inset from, or behind, the visible face
+	float (*triggers)[6] = NULL;
+	int numtriggers = -1;
+	int i, j, k;
+
+	for (i = 0; i < loadmodel->numtextures; i++)
+	{
+		texture_t *tx = loadmodel->textures[i];
+		msurface_t *surf;
+		qboolean upright = false;
+
+		if (!tx || tx->name[0] != '*' || tx->teleporter ||
+			!q_strncasecmp (tx->name, "*lava", 5) || !q_strncasecmp (tx->name, "*slime", 6))
+			continue;
+		if (numtriggers < 0)
+			numtriggers = Mod_TeleportTriggerBounds (&triggers);
+		if (!numtriggers)
+			break;
+
+		for (j = 0, surf = loadmodel->surfaces; j < loadmodel->numsurfaces; j++, surf++)
+		{
+			if (surf->texinfo->texture != tx)
+				continue;
+			for (k = 0; k < numtriggers; k++)
+			{
+				const float *t = triggers[k];
+				if (surf->mins[0] <= t[3] + slop && surf->maxs[0] >= t[0] - slop &&
+					surf->mins[1] <= t[4] + slop && surf->maxs[1] >= t[1] - slop &&
+					surf->mins[2] <= t[5] + slop && surf->maxs[2] >= t[2] - slop)
+					break;
+			}
+			if (k == numtriggers)
+				break;
+			if (fabs (surf->plane->normal[2]) < 0.7)
+				upright = true;
+		}
+		if (j < loadmodel->numsurfaces || !upright)
+			continue;
+
+		Con_DPrintf ("%s: treating %s as a teleporter\n", loadmodel->name, tx->name);
+		tx->teleporter = true;
+		tx->liquid_type = TEXLIQUID_NONE;
+		tx->liquid_color_valid = false;
+		for (j = 0, surf = loadmodel->surfaces; j < loadmodel->numsurfaces; j++, surf++)
+			if (surf->texinfo->texture == tx)
+				surf->flags = (surf->flags & ~SURF_DRAWWATER) | SURF_DRAWTELE;
+
+		if (!isDedicated)	// textures load before the faces, so this one has no normal map yet
+		{
+			R_TeleportLoadNormal (loadmodel, tx, tx->source_format, (const byte *)(tx + 1), tx->source_width, tx->source_height);
+			if (tx->tele_normal)
+				loadmodel->hasteletextures = true;
+		}
+	}
+	free (triggers);
 }
 
 /*
@@ -6135,6 +6264,7 @@ static void Mod_LoadBrushModel (qmodel_t *mod, void *buffer)
 	Mod_LoadEntities (&header->lumps[LUMP_ENTITIES]);	//Spike: moved this earlier, so that we can parse worldspawn keys earlier.
 	Mod_LoadSubmodels (&header->lumps[LUMP_MODELS]);	// faces use the world face range while loading
 	Mod_LoadFaces (&header->lumps[LUMP_FACES], bsp2);
+	Mod_DetectTeleporters ();
 	if (profile)
 		t_faces = Sys_DoubleTime ();
 	Mod_LoadMarksurfaces (&header->lumps[LUMP_MARKSURFACES], bsp2);
