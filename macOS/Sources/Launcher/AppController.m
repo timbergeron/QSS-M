@@ -1474,6 +1474,9 @@ static NSImage *QSSHostAppIcon(void)
     [defaults setObject:@"" forKey:FQPrefCommandLineKey];
     [defaults setObject:[NSNumber numberWithBool:NO] forKey:QSSPrefRawMouseInputEnabledKey];
     [defaults setObject:[NSNumber numberWithBool:YES] forKey:QSSPrefWarnBeforeQuittingKey];
+    // Repeat held keys instead of opening the accent menu. SDL's press-and-hold
+    // hint has no effect here because the launcher creates NSApp before SDL.
+    [defaults setObject:[NSNumber numberWithBool:NO] forKey:@"ApplePressAndHoldEnabled"];
 
     [[NSUserDefaults standardUserDefaults] registerDefaults:defaults];
 }
