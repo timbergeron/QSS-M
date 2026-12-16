@@ -14,7 +14,6 @@
     "vendored": "8.24.0",
     "dlls": ["Windows/curl/lib/x86/libcurl.dll", "Windows/curl/lib/x64/libcurl.dll"],
     "packages": [
-      { "repository": "mingw32", "name": "mingw-w64-i686-curl", "baseline": "8.24.0-1" },
       { "repository": "mingw64", "name": "mingw-w64-x86_64-curl", "baseline": "8.24.0-1" }
     ]
   },
