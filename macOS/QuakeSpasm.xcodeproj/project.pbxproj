@@ -105,6 +105,7 @@
 		664D98DB19CF6B78000D395C /* snd_opus.c in Sources */ = {isa = PBXBuildFile; fileRef = 4885A84A179740A0000EC703 /* snd_opus.c */; };
 		664D98DC19CF6B78000D395C /* snd_flac.c in Sources */ = {isa = PBXBuildFile; fileRef = 482812FF179C3F13004E1D61 /* snd_flac.c */; };
 		664D98E619CF6B78000D395C /* IOKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 488EF23614B83A370021DD41 /* IOKit.framework */; };
+		35FB99CACE5C2109D4D7DDD4 /* Carbon.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A78E21D4A8501E08FDDCA9BD /* Carbon.framework */; };
 		664D98E919CF6B78000D395C /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1058C7A1FEA54F0111CA2CBB /* Cocoa.framework */; };
 		D0CC00010000000000000001 /* QSSDockTilePlugin.m in Sources */ = {isa = PBXBuildFile; fileRef = D0CC00110000000000000001 /* QSSDockTilePlugin.m */; };
 		D0CC00040000000000000004 /* QSSDockMenuContent.m in Sources */ = {isa = PBXBuildFile; fileRef = D0CC00140000000000000004 /* QSSDockMenuContent.m */; };
@@ -373,6 +374,7 @@
 		4885A84B179740A0000EC703 /* snd_opus.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = snd_opus.h; path = ../Quake/snd_opus.h; sourceTree = "<group>"; };
 		48895DB80D4914A000849ABF /* pl_osx.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; name = pl_osx.m; path = ../Quake/pl_osx.m; sourceTree = SOURCE_ROOT; };
 		488EF23614B83A370021DD41 /* IOKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = IOKit.framework; path = System/Library/Frameworks/IOKit.framework; sourceTree = SDKROOT; };
+		A78E21D4A8501E08FDDCA9BD /* Carbon.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Carbon.framework; path = System/Library/Frameworks/Carbon.framework; sourceTree = SDKROOT; };
 		489D8D2D0D3A630D00AA4471 /* ScreenInfo.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ScreenInfo.h; sourceTree = "<group>"; };
 		489D8D2E0D3A630D00AA4471 /* ScreenInfo.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = ScreenInfo.m; sourceTree = "<group>"; };
 		48A7C1F914AA34940011B754 /* strl_fn.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = strl_fn.h; path = ../Quake/strl_fn.h; sourceTree = "<group>"; };
@@ -476,6 +478,7 @@
 				93C700642944122600FDFB9D /* libvorbisenc.a in Frameworks */,
 				93F78A142946BC0200800F54 /* libvorbisfile.a in Frameworks */,
 				664D98E619CF6B78000D395C /* IOKit.framework in Frameworks */,
+				35FB99CACE5C2109D4D7DDD4 /* Carbon.framework in Frameworks */,
 				664D98E919CF6B78000D395C /* Cocoa.framework in Frameworks */,
 				664D98EA19CF6B78000D395C /* OpenGL.framework in Frameworks */,
 			);
@@ -496,6 +499,7 @@
 			isa = PBXGroup;
 			children = (
 				488EF23614B83A370021DD41 /* IOKit.framework */,
+				A78E21D4A8501E08FDDCA9BD /* Carbon.framework */,
 				664D990519CF6E16000D395C /* SDL3.framework */,
 				1058C7A1FEA54F0111CA2CBB /* Cocoa.framework */,
 				002F3C0009D093BD00EBEB88 /* OpenGL.framework */,

@@ -168,6 +168,7 @@ static const CGFloat QSSShortcutTableRightGutter = 18.0f;
 
 extern void Cbuf_AddText (const char *text); /* engine command buffer (cmd.c) */
 extern int Host_ShouldConfirmQuitShortcut (void);
+extern void IN_RestoreConsoleKey (int down);
 extern void Host_QueueConfirmedQuit (void);
 
 /*
@@ -1905,6 +1906,15 @@ static NSImage *QSSHostAppIcon(void)
                 [blockSelf handleCommandQEventDown:NO];
                 return nil;
             }
+
+            /* Monitors run after SDL has handled the event. Leave modified presses
+             * such as Option-` alone, but always pass on the release. */
+            if (([event type] == NSEventTypeKeyUp ||
+                 (![event isARepeat] &&
+                  (flags & (NSEventModifierFlagCommand | NSEventModifierFlagOption |
+                            NSEventModifierFlagControl)) == 0)) &&
+                [event keyCode] == (KBGetLayoutType(LMGetKbdType()) == kKeyboardISO ? kVK_ISO_Section : kVK_ANSI_Grave))
+                IN_RestoreConsoleKey([event type] == NSEventTypeKeyDown);
 
             return event;
         }] retain];

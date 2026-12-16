@@ -6788,6 +6788,58 @@ static bool SDLCALL IN_ModalLoopWatch (void *userdata, SDL_Event *event)
 	return true;
 }
 
+#ifdef __APPLE__
+/*
+===================
+IN_RestoreConsoleKey
+
+While text input is active, SDL's Cocoa backend drops the key-down of a dead key
+and of the key after it. The console key is dead on several layouts (^ on German),
+so it could open the console but not close it. Cocoa calls this after SDL has
+handled the key; if SDL doesn't have it down after a press, send the press ourselves.
+
+Closing the console ends text input, so SDL then reports key repeats as a new press.
+The key must stay down until it is really released or those would toggle it again.
+Losing focus releases it through Key_ClearStates.
+===================
+*/
+void IN_RestoreConsoleKey (qboolean down)
+{
+	const SDL_Scancode scancode = SDL_SCANCODE_GRAVE;
+	extern qboolean consolekeys[MAX_KEYS];
+	static qboolean restored;
+	SDL_Window *window = (SDL_Window *)VID_GetWindow();
+	SDL_Event event;
+
+	if (!window)
+	{
+		restored = false;
+		return;
+	}
+	if (!down)
+	{	// SDL drops this release too, unless a repeat reached it; a second one is ignored
+		if (!restored)
+			return;
+	}
+	else if (key_dest != key_console || consolekeys[IN_ScancodeToQuakeKey(scancode)] ||
+		SDL_GetKeyboardFocus() != window || !SDL_TextInputActive(window) ||
+		SDL_GetKeyboardState(NULL)[scancode])
+	{
+		restored = false;
+		return;
+	}
+	restored = down;
+
+	SDL_zero(event);
+	event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+	event.key.windowID = SDL_GetWindowID(window);
+	event.key.scancode = scancode;
+	event.key.key = SDL_GetKeyFromScancode(scancode, SDL_KMOD_NONE, true);
+	event.key.down = down;
+	SDL_PushEvent(&event);
+}
+#endif
+
 static bool IN_PollEvent (SDL_Event *event)
 {
 	const bool result = SDL_PollEvent(event);
