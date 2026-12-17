@@ -1511,6 +1511,11 @@
    "long": "While the game is in the background, messages meant for you go to this Discord webhook. Without one, or if sending fails, your system shows a notification instead"
   },
   {
+   "name": "con_notifydiscord_joins",
+   "short": "Tells Discord when you get company, instead of a clickable system alert. Needs a webhook",
+   "long": "If 1, a player joining goes to con_notifydiscord while the game is in the background, instead of a system notification you can click to return, or after two minutes without input. Default 0"
+  },
+  {
    "name": "con_notifyfade",
    "short": "Fades out console notifications",
    "long": "Fade console messages with opacity"

@@ -465,6 +465,8 @@ void Host_UpdateDockPlayers (void); // woods #playerbadge
 void Host_ClearDockPlayers (void);
 void Host_NotifyMessage (const char *sender, const char *what, const char *message, unsigned int readmark);
 unsigned int Host_MessageReadMark (void);
+qboolean Host_JoinAlertIsCurrent (unsigned int id);
+void Host_NotifyJoin (unsigned int id);
 void Host_Resetdemos (void);
 
 void Host_SavegameComment (char text[SAVEGAME_COMMENT_LENGTH + 1]);

@@ -1662,6 +1662,7 @@ static void DiscordPresence_Frame(void)
 */
 
 cvar_t con_notifydiscord = {"con_notifydiscord", "", CVAR_ARCHIVE}; // woods #discord
+cvar_t con_notifydiscord_joins = {"con_notifydiscord_joins", "0", CVAR_ARCHIVE}; // woods #playerbadge
 
 // woods #discord
 #define DISCORD_PAYLOAD_MAX 8192
@@ -1680,6 +1681,7 @@ typedef enum
 	DISCORD_ALERT_MENTION,
 	DISCORD_ALERT_KEYWORD,
 	DISCORD_ALERT_DIRECT_MESSAGE,
+	DISCORD_ALERT_JOIN,
 	DISCORD_ALERT_TEST
 } discord_alert_kind_t;
 
@@ -1691,6 +1693,7 @@ typedef struct
 	qboolean map_changed;
 	qboolean mode_changed;
 	char sender[MAX_SCOREBOARDNAME];
+	char title[MAX_SCOREBOARDNAME + 32]; /* of a join, whose message is the player count */
 	char message[1024];
 	char server[128];
 	char map[MAX_QPATH];
@@ -1701,6 +1704,7 @@ typedef struct
 	char timestamp[32];
 	double mapshot_deadline;
 	unsigned int readmark; /* Host_MessageReadMark when it arrived */
+	unsigned int join_id; /* for Host_JoinAlertIsCurrent */
 } discord_alert_t;
 
 typedef struct
@@ -2298,6 +2302,12 @@ static void DiscordAlert_CaptureContext(discord_alert_t *alert)
 		Mapshot_CurrentGameDir(alert->gamedir, sizeof(alert->gamedir));
 }
 
+/* Only messages follow up on each other, and only they can be unread. */
+static qboolean DiscordAlert_IsMessage(const discord_alert_t *alert)
+{
+	return alert->kind != DISCORD_ALERT_TEST && alert->kind != DISCORD_ALERT_JOIN;
+}
+
 static void DiscordAlert_ResetFollowup(void)
 {
 	memset(&discord_followup_context, 0, sizeof(discord_followup_context));
@@ -2492,7 +2502,12 @@ static qboolean DiscordAlert_BuildPayload(const discord_alert_t *alert,
 	DiscordAlert_EscapeMarkdown(server, sizeof(server), alert->server);
 	DiscordAlert_EscapeMarkdown(map, sizeof(map), alert->map);
 	DiscordAlert_EscapeMarkdown(mode, sizeof(mode), alert->mode);
-	if (alert->compact)
+	if (alert->kind == DISCORD_ALERT_JOIN)
+	{
+		q_strlcpy(author, alert->title, sizeof(author));
+		embed_color = 5763719;
+	}
+	else if (alert->compact)
 	{
 		if (alert->kind == DISCORD_ALERT_DIRECT_MESSAGE)
 			q_snprintf(author, sizeof(author), "%s - direct message", alert->sender);
@@ -2574,7 +2589,9 @@ static void DiscordAlert_NotifyHere(const discord_alert_t *alert)
 {
 	const char *what = "mentioned you";
 
-	if (alert->kind == DISCORD_ALERT_TEST)
+	if (alert->kind == DISCORD_ALERT_JOIN)
+		Host_NotifyJoin(alert->join_id);
+	if (!DiscordAlert_IsMessage(alert))
 		return;
 	if (alert->kind == DISCORD_ALERT_KEYWORD)
 		what = "said";
@@ -2653,7 +2670,7 @@ static void DiscordAlert_PromoteFirstCompact(void)
 
 	for (i = 0; i < discord_alert_queue_count; ++i)
 	{
-		if (discord_alert_queue[i].is_test)
+		if (!DiscordAlert_IsMessage(&discord_alert_queue[i]))
 			continue;
 		if (discord_alert_queue[i].compact)
 			DiscordAlert_PrepareFullCard(&discord_alert_queue[i]);
@@ -2666,7 +2683,7 @@ static qboolean DiscordAlert_Enqueue(const discord_alert_t *alert)
 {
 	if (discord_alert_queue_count >= DISCORD_ALERT_QUEUE_MAX)
 	{
-		qboolean dropped_context = !discord_alert_queue[0].is_test &&
+		qboolean dropped_context = DiscordAlert_IsMessage(&discord_alert_queue[0]) &&
 			(!discord_alert_queue[0].compact || discord_alert_queue[0].map_changed ||
 				discord_alert_queue[0].mode_changed);
 
@@ -2740,6 +2757,11 @@ static void DiscordAlerts_Frame(void)
 		discord_alert_send_result_t result;
 		qboolean dropped_context;
 
+		if (alert->kind == DISCORD_ALERT_JOIN && !Host_JoinAlertIsCurrent(alert->join_id))
+		{
+			DiscordAlert_RemoveFirst();
+			continue;
+		}
 		if (!alert->mapshot_url[0] && alert->map[0] &&
 			realtime < alert->mapshot_deadline)
 		{
@@ -2752,7 +2774,7 @@ static void DiscordAlerts_Frame(void)
 		if (result == DISCORD_ALERT_SEND_RETRY)
 			break;
 		dropped_context = result == DISCORD_ALERT_SEND_DROPPED &&
-			!alert->is_test && (!alert->compact || alert->map_changed || alert->mode_changed);
+			DiscordAlert_IsMessage(alert) && (!alert->compact || alert->map_changed || alert->mode_changed);
 		if (result == DISCORD_ALERT_SEND_DROPPED && alert->is_test)
 			DiscordTest_SetResult(DISCORD_TEST_TRANSPORT_ERROR, 0);
 		else if (result == DISCORD_ALERT_SEND_DROPPED)
@@ -2812,6 +2834,33 @@ void Discord_NotifyMention(const char *raw_message, const char *chat_body,
 void Discord_NotifyDirectMessage(const char *raw_message)
 {
 	DiscordNotify_Message(raw_message, NULL, DISCORD_ALERT_DIRECT_MESSAGE);
+}
+
+qboolean Discord_WantsJoins(void)
+{
+	return con_notifydiscord_joins.value > 0 && con_notifydiscord.string[0] &&
+		IsDiscordWebhookURL(con_notifydiscord.string);
+}
+
+/* Always a full card, which messages don't count as one of theirs. It leaves
+   the window and the badge alone, as nothing is waiting to be read. */
+qboolean Discord_NotifyJoin(const char *title, const char *players,
+	unsigned int id)
+{
+	discord_alert_t alert;
+
+	if (!Discord_WantsJoins())
+		return false;
+	memset(&alert, 0, sizeof(alert));
+	alert.kind = DISCORD_ALERT_JOIN;
+	alert.join_id = id;
+	q_strlcpy(alert.title, title, sizeof(alert.title));
+	q_strlcpy(alert.message, players, sizeof(alert.message));
+	q_strlcpy(alert.webhook_url, con_notifydiscord.string,
+		sizeof(alert.webhook_url));
+	DiscordAlert_CaptureContext(&alert);
+	DiscordAlert_PrepareFullCard(&alert);
+	return DiscordAlert_Enqueue(&alert);
 }
 
 discord_test_status_t Discord_NotifyTest(void)
@@ -3113,6 +3162,7 @@ void Discord_Init(void)
 	Cvar_SetCompletion(&cl_discord_presence, &DiscordPresence_Completion_f); // woods #iwtabcomplete
 	Cvar_RegisterVariable(&con_notifydiscord);
 	Cvar_SetCallback(&con_notifydiscord, &DiscordNotify_Callback);
+	Cvar_RegisterVariable(&con_notifydiscord_joins);
 
 	DiscordPresence_Init();
 	discord_initialized = true;

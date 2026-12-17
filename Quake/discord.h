@@ -41,6 +41,7 @@ typedef enum
 
 extern cvar_t cl_discord_presence;
 extern cvar_t con_notifydiscord;
+extern cvar_t con_notifydiscord_joins;
 
 void Discord_Init (void);
 void Discord_Shutdown (void);
@@ -50,6 +51,10 @@ void Discord_Frame (void);
 // keyword is for chat that matched con_notifylist rather than the player's name.
 void Discord_NotifyMention (const char *raw_message, const char *chat_body, qboolean keyword);
 void Discord_NotifyDirectMessage (const char *raw_message);
+// Players joining go to Discord only if asked for. Discord_NotifyJoin returns false if
+// it can't take one, and calls Host_NotifyJoin with its id if sending it fails later.
+qboolean Discord_WantsJoins (void);
+qboolean Discord_NotifyJoin (const char *title, const char *players, unsigned int id);
 discord_test_status_t Discord_NotifyTest (void);
 discord_test_status_t Discord_NotifyTestStatus (int *http_code);
 

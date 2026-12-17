@@ -3508,10 +3508,22 @@ static void Host_UpdateDockBadge(void)
 #define HOST_MESSAGEALERT_GAP	3.0		// seconds between alerts in a burst of messages
 #define HOST_MESSAGEALERT_TEXT	200		// longest message shown, within what Windows takes
 
+#define HOST_JOINALERT_IDLE		120.0	// seconds without input before someone looking at the game counts as away
+
 static qboolean dockplayers_alone;		// nobody else was on the server at the last settled count
-static int dockplayers_alerted;			// players the alert on screen is about, 0 without one
-static int dockplayers_alerted_slot;	// the one it names, if it is about just one
-static char dockplayers_alerted_name[MAX_SCOREBOARDNAME];
+static qboolean dockplayers_alerted;	// the system notification on screen is about a join
+
+/* The latest join worth an alert, wherever it is shown, until the player is back. */
+static struct
+{
+	int players;						// how many joined, 0 without one
+	int slot;							// which one, if just one
+	char name[MAX_SCOREBOARDNAME];
+	unsigned int id;
+	qboolean unsent;					// Discord didn't take it, so show it here
+	char title[MAX_SCOREBOARDNAME + 32];
+	char body[MAX_QPATH + 32];
+} joinalert;
 
 /* Plain ASCII: the server picks these, and the notification services want valid UTF-8. */
 static void Host_AlertText(char *out, size_t size, const char *in)
@@ -3587,7 +3599,7 @@ static void Host_UpdateMessageAlert(void)
 		return;
 	messagealert_next = now + HOST_MESSAGEALERT_GAP;
 	messagealert_unsent = false;
-	dockplayers_alerted = 0;	// this replaces it
+	dockplayers_alerted = false;	// this replaces it
 	Sys_ShowPlayerAlert (messagealert_title, messagealert_body);
 }
 
@@ -3602,64 +3614,114 @@ static void Host_ClearMessageAlert(void)
 	Sys_ClearPlayerAlert ();
 }
 
+/* Whether those who joined are no longer all here, or not by that name. */
+static qboolean Host_JoinAlertIsStale(int others)
+{
+	const scoreboard_t *score;
+
+	if (others < joinalert.players)
+		return true;
+	if (joinalert.players != 1)
+		return false;
+	if (joinalert.slot >= cl.maxclients)
+		return true;
+	score = &cl.scores[joinalert.slot];
+	return !CL_ScoreIsPlaying (score) || strcmp (score->name, joinalert.name);
+}
+
 /*
 ==================
-Host_ShowPlayerAlert - woods #playerbadge
+Host_JoinAlertIsCurrent - woods #playerbadge
 
-Someone joined while we were waiting alone on a server in the background.
+Whether a join is still news: the player has not been back, and whoever joined
+is still here. The scoreboard says nothing during a map change.
 ==================
 */
-static void Host_ShowPlayerAlert(int players, int others)
+qboolean Host_JoinAlertIsCurrent(unsigned int id)
+{
+	int others;
+
+	if (!joinalert.players || joinalert.id != id || cls.state != ca_connected)
+		return false;
+	if (cls.signon != SIGNONS)
+		return true;
+	CL_CountPlayers (&others);
+	return !Host_JoinAlertIsStale (others);
+}
+
+/* Discord didn't take a join. Host_UpdateJoinAlert shows it here if that still helps. */
+void Host_NotifyJoin(unsigned int id)
+{
+	if (Host_JoinAlertIsCurrent (id))
+		joinalert.unsent = true;
+}
+
+static void Host_UpdateJoinAlert(void)
+{
+	if (!joinalert.unsent)
+		return;
+	joinalert.unsent = false;
+	if (VID_HasInputFocus () || messagealerts || !Host_JoinAlertIsCurrent (joinalert.id))
+		return;
+	dockplayers_alerted = true;
+	Sys_ShowPlayerAlert (joinalert.title, joinalert.body);
+}
+
+/*
+==================
+Host_PlayerJoined - woods #playerbadge
+
+Someone joined while we were waiting alone on a server and not there to see it.
+Discord gets it if asked to, or else there is a system notification, unless that
+is showing messages.
+==================
+*/
+static void Host_PlayerJoined(int players, int others)
 {
 	static double next_alert;
+	const qboolean discord = Discord_WantsJoins ();
 	double now = Sys_DoubleTime ();
-	char name[MAX_SCOREBOARDNAME], title[MAX_SCOREBOARDNAME + 32];
-	char map[sizeof(cl.mapname)], body[sizeof(cl.mapname) + 32];
+	char name[MAX_SCOREBOARDNAME], map[MAX_QPATH], count[32];
 	int i;
 
-	if (messagealerts || now < next_alert)
+	if (now < next_alert || (messagealerts && !discord))
 		return;
 	next_alert = now + HOST_PLAYERALERT_GAP;
 
-	dockplayers_alerted = others;
+	joinalert.id++;
+	joinalert.players = others;
 	if (others > 1)
-		q_snprintf (title, sizeof(title), "%d players joined", others);
+		q_snprintf (joinalert.title, sizeof(joinalert.title), "%d players joined", others);
 	else
 	{
 		for (i = 0; i < cl.maxclients - 1; i++)
 			if (i != cl.playerentity - 1 && CL_ScoreIsPlaying (&cl.scores[i]))
 				break;
-		dockplayers_alerted_slot = i;
-		q_strlcpy (dockplayers_alerted_name, cl.scores[i].name, sizeof(dockplayers_alerted_name));
+		joinalert.slot = i;
+		q_strlcpy (joinalert.name, cl.scores[i].name, sizeof(joinalert.name));
 		Host_AlertText (name, sizeof(name), cl.scores[i].name);
-		q_snprintf (title, sizeof(title), "%s joined", name[0] ? name : "A player");
+		q_snprintf (joinalert.title, sizeof(joinalert.title), "%s joined", name[0] ? name : "A player");
 	}
 	Host_AlertText (map, sizeof(map), cl.mapname);
-	q_snprintf (body, sizeof(body), "%s \xc2\xb7 %d of %d players", map, players, cl.maxclients);
-	Sys_ShowPlayerAlert (title, body);
+	q_snprintf (count, sizeof(count), "%d of %d players", players, cl.maxclients);
+	q_snprintf (joinalert.body, sizeof(joinalert.body), "%s \xc2\xb7 %s", map, count);
+
+	joinalert.unsent = !discord || !Discord_NotifyJoin (joinalert.title, count, joinalert.id);
 }
 
 static void Host_ClearPlayerAlert(void)
 {
 	if (!dockplayers_alerted)
 		return;
-	dockplayers_alerted = 0;
+	dockplayers_alerted = false;
 	Sys_ClearPlayerAlert ();
 }
 
-/* Whether those the alert is about are no longer all here, or not by that name. */
-static qboolean Host_PlayerAlertIsStale(int others)
+static void Host_ClearJoinAlert(void)
 {
-	const scoreboard_t *score;
-
-	if (others < dockplayers_alerted)
-		return true;
-	if (dockplayers_alerted != 1)
-		return false;
-	if (dockplayers_alerted_slot >= cl.maxclients)
-		return true;
-	score = &cl.scores[dockplayers_alerted_slot];
-	return !CL_ScoreIsPlaying (score) || strcmp (score->name, dockplayers_alerted_name);
+	joinalert.players = 0;
+	joinalert.unsent = false;
+	Host_ClearPlayerAlert ();
 }
 
 /*
@@ -3682,16 +3744,28 @@ static int dockplayers_shown, dockplayers_shown_max;		// last values sent to the
 void Host_UpdateDockPlayers(void)
 {
 	static double pending_since, next_poll;
-	static qboolean focused;	// at any time since the last scan
-	static qboolean seen;		// the game had focus since someone joined
+	static double focus_since;	// in realtime, as input is
+	static qboolean had_focus;
+	static qboolean watched;	// at any time since the last scan
+	static qboolean seen;		// the player was there since someone joined
 	const qboolean focus = VID_HasInputFocus ();
+	qboolean here = focus;
 	double now = Sys_DoubleTime ();
 	int players, others;
 
+	/* Only Discord can reach someone who walked away with the game in front.
+	   Switching back to it isn't input, but does mean they are there. */
+	if (focus && !had_focus)
+		focus_since = realtime;
+	had_focus = focus;
+	if (focus && Discord_WantsJoins () &&
+		realtime - q_max (focus_since, CL_LastUserInputTime ()) >= HOST_JOINALERT_IDLE)
+		here = false;
+
 	if (cls.state != ca_connected || cls.demoplayback || cls.signon != SIGNONS)
-		focused = focus;
-	else if (focus)
-		focused = true;
+		watched = here;
+	else if (here)
+		watched = true;
 
 	if (cls.state == ca_connected && !cls.demoplayback && cls.signon == SIGNONS && now >= next_poll)
 	{
@@ -3699,8 +3773,8 @@ void Host_UpdateDockPlayers(void)
 		players = CL_CountPlayers (&others);
 		if (!others)
 			players = 0;
-		seen = others && (seen || focused);
-		focused = focus;
+		seen = others && (seen || watched);
+		watched = here;
 
 		if (players != dockplayers_pending || cl.maxclients != dockplayers_pending_max)
 		{
@@ -3712,22 +3786,25 @@ void Host_UpdateDockPlayers(void)
 		{
 			dockplayers_settled = dockplayers_pending;
 			dockplayers_settled_max = dockplayers_pending_max;
-			if (dockplayers_alerted && Host_PlayerAlertIsStale (others))
-				Host_ClearPlayerAlert ();
+			if (joinalert.players && Host_JoinAlertIsStale (others))
+				Host_ClearJoinAlert ();
 			if (dockplayers_alone && others && !seen)
-				Host_ShowPlayerAlert (players, others);
+				Host_PlayerJoined (players, others);
 			dockplayers_alone = !others && cl.maxclients > 1;
 		}
 	}
 
 	if (cls.state == ca_connected && !cls.demoplayback && cls.signon == SIGNONS && cl.maxclients > 1 && !focus)
 		Sys_PreparePlayerAlert ();
+	if (here)
+		Host_ClearJoinAlert ();
 	if (focus)
 	{
 		Host_ClearPlayerAlert ();
 		Host_ClearMessageAlert ();
 	}
 	Host_UpdateMessageAlert ();
+	Host_UpdateJoinAlert ();
 
 	players = focus ? 0 : dockplayers_settled;
 	if (players != dockplayers_shown || (players && dockplayers_settled_max != dockplayers_shown_max))
@@ -3752,7 +3829,7 @@ void Host_ClearDockPlayers(void)
 	dockplayers_settled = dockplayers_settled_max = 0;
 	dockplayers_pending = dockplayers_pending_max = 0;
 	dockplayers_alone = false;
-	Host_ClearPlayerAlert ();
+	Host_ClearJoinAlert ();
 	if (dockplayers_shown)
 	{
 		dockplayers_shown = 0;

@@ -25551,7 +25551,7 @@ static const char * const menusearch_extras_labels[] = {
 	"Discord", "Model Viewer", "Saving", "Keyboard Shortcuts", "Version Info"
 };
 static const char * const menusearch_discord_labels[] = {
-	"Activity Sharing", "Alert Webhook", "Test Alert", "Join NQ Discord"
+	"Activity Sharing", "Alert Webhook", "Player Join Alerts", "Test Alert", "Join NQ Discord"
 };
 static const char * const menusearch_saving_labels[] = {
 	"Auto Load", "Auto Save", "Auto Save Interval", "Saving Indicator"
@@ -29247,6 +29247,7 @@ enum discord_menu_e
 {
 	DISCORD_ACTIVITY,
 	DISCORD_WEBHOOK,
+	DISCORD_JOINALERTS,
 	DISCORD_TEST,
 	DISCORD_JOIN,
 	DISCORD_ITEMS
@@ -29279,7 +29280,9 @@ static const char *M_Discord_GetItemText(int index)
 
 static cvar_t *M_Discord_GetItemCvar(int index)
 {
-	return index == DISCORD_ACTIVITY ? &cl_discord_presence : NULL;
+	if (index == DISCORD_ACTIVITY)
+		return &cl_discord_presence;
+	return index == DISCORD_JOINALERTS ? &con_notifydiscord_joins : NULL;
 }
 
 static const char *M_Discord_GetItemHintText(int index)
@@ -29312,6 +29315,10 @@ static const char *M_Discord_GetValueText(int index)
 		}
 	case DISCORD_WEBHOOK:
 		return con_notifydiscord.string[0] ? "configured" : "not configured";
+	case DISCORD_JOINALERTS:
+		if (con_notifydiscord_joins.value <= 0)
+			return "off";
+		return con_notifydiscord.string[0] ? "on" : "needs webhook";
 	case DISCORD_TEST:
 	{
 		int http_code;
@@ -29340,6 +29347,7 @@ static const char *MenuSearch_DiscordKeywords(int index)
 	{
 	case DISCORD_ACTIVITY: return "discord status activity presence rich rpc profile privacy";
 	case DISCORD_WEBHOOK: return "discord webhook url alerts notifications mentions direct messages con_notifydiscord clear remove delete credential secret";
+	case DISCORD_JOINALERTS: return "discord webhook alerts notifications player joined joins connect server waiting away idle";
 	case DISCORD_TEST: return "discord webhook alert notification test verify send";
 	case DISCORD_JOIN: return "discord nq netquake players community server invite quakeone browser online members presence count";
 	default: return NULL;
@@ -29376,6 +29384,16 @@ static void M_Discord_AdjustActivity(int dir)
 		index = 0;
 	index = (index + dir + Q_COUNTOF(modes)) % Q_COUNTOF(modes);
 	Cvar_SetValueQuick(&cl_discord_presence, modes[index]);
+}
+
+static void M_Discord_ToggleJoinAlerts(void)
+{
+	qboolean on = con_notifydiscord_joins.value > 0;
+
+	if (!on && !con_notifydiscord.string[0])
+		SCR_ModalMessage("Configure an alert webhook first.", 2.0f);
+	else
+		Cvar_SetValueQuick(&con_notifydiscord_joins, !on);
 }
 
 static void M_Discord_BeginWebhookEdit(void)
@@ -29462,6 +29480,7 @@ void M_Discord_Draw(void)
 	qpic_t *p = Draw_CachePic("gfx/p_option.lmp");
 	qboolean show_activity_cvar;
 	qboolean show_webhook_cvar;
+	qboolean show_joins_cvar;
 	int i;
 
 	M_DrawPic((320 - p->width) / 2, 4, p);
@@ -29486,6 +29505,8 @@ void M_Discord_Draw(void)
 	show_webhook_cvar = M_TextHintActive(
 		discordmenu.cursor == DISCORD_WEBHOOK && !discordmenu.editing,
 		"con_notifydiscord <hidden>");
+	show_joins_cvar = M_CvarHintActive(
+		discordmenu.cursor == DISCORD_JOINALERTS, &con_notifydiscord_joins);
 
 	if (show_activity_cvar)
 		M_DrawCvarHintValue(DISCORD_VALUE_X, DISCORD_ROW_Y(DISCORD_ACTIVITY),
@@ -29501,6 +29522,12 @@ void M_Discord_Draw(void)
 	else
 		M_Print(DISCORD_VALUE_X, DISCORD_ROW_Y(DISCORD_WEBHOOK),
 			M_Discord_GetValueText(DISCORD_WEBHOOK));
+	if (show_joins_cvar)
+		M_DrawCvarHintValue(DISCORD_VALUE_X, DISCORD_ROW_Y(DISCORD_JOINALERTS),
+			MENU_CVAR_HINT_WIDTH, &con_notifydiscord_joins);
+	else
+		M_Print(DISCORD_VALUE_X, DISCORD_ROW_Y(DISCORD_JOINALERTS),
+			M_Discord_GetValueText(DISCORD_JOINALERTS));
 	M_Print(DISCORD_VALUE_X, DISCORD_ROW_Y(DISCORD_TEST),
 		M_Discord_GetValueText(DISCORD_TEST));
 	M_Print(DISCORD_VALUE_X, DISCORD_ROW_Y(DISCORD_JOIN),
@@ -29556,6 +29583,9 @@ static void M_Discord_Activate(void)
 		break;
 	case DISCORD_WEBHOOK:
 		M_Discord_BeginWebhookEdit();
+		break;
+	case DISCORD_JOINALERTS:
+		M_Discord_ToggleJoinAlerts();
 		break;
 	case DISCORD_TEST:
 		switch (Discord_NotifyTest())
@@ -29665,6 +29695,11 @@ void M_Discord_Key(int key)
 		{
 			S_LocalSound("misc/menu3.wav");
 			M_Discord_AdjustActivity(key == K_LEFTARROW ? -1 : 1);
+		}
+		else if (discordmenu.cursor == DISCORD_JOINALERTS)
+		{
+			S_LocalSound("misc/menu3.wav");
+			M_Discord_ToggleJoinAlerts();
 		}
 		break;
 	case K_ENTER:
