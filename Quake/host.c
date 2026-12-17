@@ -3504,6 +3504,89 @@ static void Host_UpdateDockBadge(void)
 	}
 }
 
+#define HOST_PLAYERALERT_GAP	60.0	// seconds between alerts, for players who keep reconnecting
+
+static qboolean dockplayers_alone;		// nobody else was on the server at the last settled count
+static int dockplayers_alerted;			// players the alert on screen is about, 0 without one
+static int dockplayers_alerted_slot;	// the one it names, if it is about just one
+static char dockplayers_alerted_name[MAX_SCOREBOARDNAME];
+
+/* Plain ASCII: the server picks these, and the notification services want valid UTF-8. */
+static void Host_AlertText(char *out, size_t size, const char *in)
+{
+	size_t len = 0;
+
+	for (; *in && len + 1 < size; in++)
+	{
+		unsigned char c = dequake[(unsigned char)*in];
+		if (c > 32 ? c < 127 : (c == 32 && len))
+			out[len++] = c;
+	}
+	while (len && out[len - 1] == ' ')
+		len--;
+	out[len] = 0;
+}
+
+/*
+==================
+Host_ShowPlayerAlert - woods #playerbadge
+
+Someone joined while we were waiting alone on a server in the background.
+==================
+*/
+static void Host_ShowPlayerAlert(int players, int others)
+{
+	static double next_alert;
+	double now = Sys_DoubleTime ();
+	char name[MAX_SCOREBOARDNAME], title[MAX_SCOREBOARDNAME + 32];
+	char map[sizeof(cl.mapname)], body[sizeof(cl.mapname) + 32];
+	int i;
+
+	if (now < next_alert)
+		return;
+	next_alert = now + HOST_PLAYERALERT_GAP;
+
+	dockplayers_alerted = others;
+	if (others > 1)
+		q_snprintf (title, sizeof(title), "%d players joined", others);
+	else
+	{
+		for (i = 0; i < cl.maxclients - 1; i++)
+			if (i != cl.playerentity - 1 && CL_ScoreIsPlaying (&cl.scores[i]))
+				break;
+		dockplayers_alerted_slot = i;
+		q_strlcpy (dockplayers_alerted_name, cl.scores[i].name, sizeof(dockplayers_alerted_name));
+		Host_AlertText (name, sizeof(name), cl.scores[i].name);
+		q_snprintf (title, sizeof(title), "%s joined", name[0] ? name : "A player");
+	}
+	Host_AlertText (map, sizeof(map), cl.mapname);
+	q_snprintf (body, sizeof(body), "%s \xc2\xb7 %d of %d players", map, players, cl.maxclients);
+	Sys_ShowPlayerAlert (title, body);
+}
+
+static void Host_ClearPlayerAlert(void)
+{
+	if (!dockplayers_alerted)
+		return;
+	dockplayers_alerted = 0;
+	Sys_ClearPlayerAlert ();
+}
+
+/* Whether those the alert is about are no longer all here, or not by that name. */
+static qboolean Host_PlayerAlertIsStale(int others)
+{
+	const scoreboard_t *score;
+
+	if (others < dockplayers_alerted)
+		return true;
+	if (dockplayers_alerted != 1)
+		return false;
+	if (dockplayers_alerted_slot >= cl.maxclients)
+		return true;
+	score = &cl.scores[dockplayers_alerted_slot];
+	return !CL_ScoreIsPlaying (score) || strcmp (score->name, dockplayers_alerted_name);
+}
+
 /*
 ==================
 Host_UpdateDockPlayers - woods #playerbadge
@@ -3524,17 +3607,25 @@ static int dockplayers_shown, dockplayers_shown_max;		// last values sent to the
 void Host_UpdateDockPlayers(void)
 {
 	static double pending_since, next_poll;
+	static qboolean focused;	// at any time since the last scan
+	static qboolean seen;		// the game had focus since someone joined
+	const qboolean focus = VID_HasInputFocus ();
 	double now = Sys_DoubleTime ();
-	int players;
+	int players, others;
+
+	if (cls.state != ca_connected || cls.demoplayback || cls.signon != SIGNONS)
+		focused = focus;
+	else if (focus)
+		focused = true;
 
 	if (cls.state == ca_connected && !cls.demoplayback && cls.signon == SIGNONS && now >= next_poll)
 	{
-		int others;
-
 		next_poll = now + HOST_DOCKPLAYERS_POLL;
 		players = CL_CountPlayers (&others);
 		if (!others)
 			players = 0;
+		seen = others && (seen || focused);
+		focused = focus;
 
 		if (players != dockplayers_pending || cl.maxclients != dockplayers_pending_max)
 		{
@@ -3546,10 +3637,20 @@ void Host_UpdateDockPlayers(void)
 		{
 			dockplayers_settled = dockplayers_pending;
 			dockplayers_settled_max = dockplayers_pending_max;
+			if (dockplayers_alerted && Host_PlayerAlertIsStale (others))
+				Host_ClearPlayerAlert ();
+			if (dockplayers_alone && others && !seen)
+				Host_ShowPlayerAlert (players, others);
+			dockplayers_alone = !others && cl.maxclients > 1;
 		}
 	}
 
-	players = VID_HasInputFocus () ? 0 : dockplayers_settled;
+	if (dockplayers_alone && !focus)
+		Sys_PreparePlayerAlert ();
+	if (focus)
+		Host_ClearPlayerAlert ();
+
+	players = focus ? 0 : dockplayers_settled;
 	if (players != dockplayers_shown || (players && dockplayers_settled_max != dockplayers_shown_max))
 	{
 		dockplayers_shown = players;
@@ -3571,6 +3672,8 @@ void Host_ClearDockPlayers(void)
 {
 	dockplayers_settled = dockplayers_settled_max = 0;
 	dockplayers_pending = dockplayers_pending_max = 0;
+	dockplayers_alone = false;
+	Host_ClearPlayerAlert ();
 	if (dockplayers_shown)
 	{
 		dockplayers_shown = 0;

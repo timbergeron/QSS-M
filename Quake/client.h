@@ -794,6 +794,7 @@ const char *CL_GetSafeUserinfoForClientSlot(int playernum);
 const char *CL_GetSafeViewEntityUserinfo(void);
 const char *CL_GetSafeRealViewEntityUserinfo(void);
 qboolean CL_UserinfoSpectating(const char *userinfo);
+qboolean CL_ScoreIsPlaying(const scoreboard_t *score);
 int CL_CountPlayers(int *others);
 qboolean CL_ScoreboardNameHasReadyStatus(const char *name);
 qboolean CL_LocalPlayerHasReadyStatus(void);

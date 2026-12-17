@@ -7,6 +7,7 @@
 
 #import <SDL3/SDL.h>
 #import "SDLMain.h"
+#import <UserNotifications/UserNotifications.h>
 #import <sys/param.h> /* for MAXPATHLEN */
 #import <unistd.h>
 
@@ -255,6 +256,115 @@ void Sys_SetDockPlayers (int players, int maxplayers)
         apply();
     else
         dispatch_async (dispatch_get_main_queue(), apply);
+}
+
+/* woods #playerbadge: tell someone waiting in another app that a player joined */
+
+static NSString * const playerAlertIdentifier = @"player-joined";
+static BOOL playerAlertWanted = NO;	/* main thread only */
+
+@interface QSSNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
+@end
+
+@implementation QSSNotificationDelegate
+/* Clicking the notification returns to the game. Without the presentation
+   callback, nothing is shown while the game is already in front. */
+- (void) userNotificationCenter:(UNUserNotificationCenter *)center
+ didReceiveNotificationResponse:(UNNotificationResponse *)response
+          withCompletionHandler:(void (^)(void))completionHandler
+{
+    (void)center;
+    (void)response;
+    dispatch_async (dispatch_get_main_queue(), ^{
+        [NSApp unhide:nil];
+        for (NSWindow *window in [NSApp windows])
+            if ([window isMiniaturized])
+                [window deminiaturize:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    });
+    completionHandler ();
+}
+@end
+
+/* nil when run outside the app bundle, where asking for the centre throws */
+static UNUserNotificationCenter *PlayerAlertCenter (void)
+{
+    static UNUserNotificationCenter *center = nil;
+    static dispatch_once_t once;
+
+    dispatch_once (&once, ^{
+        NSBundle *bundle = [NSBundle mainBundle];
+        if ([bundle bundleIdentifier] && [[bundle bundlePath] hasSuffix:@".app"])
+        {
+            center = [[UNUserNotificationCenter currentNotificationCenter] retain];
+            [center setDelegate:[[QSSNotificationDelegate alloc] init]];	/* a weak property: ours to keep */
+        }
+    });
+    return center;
+}
+
+void Sys_PreparePlayerAlert (void)
+{
+    static BOOL asked = NO;
+
+    if (asked)
+        return;
+    asked = YES;
+    @autoreleasepool {
+        /* macOS prompts only the first time and remembers the answer */
+        [PlayerAlertCenter () requestAuthorizationWithOptions:UNAuthorizationOptionAlert
+            completionHandler:^(BOOL granted, NSError *error) {
+                (void)granted;
+                (void)error;
+            }];
+    }
+}
+
+void Sys_ShowPlayerAlert (const char *title, const char *body)
+{
+    @autoreleasepool {
+        UNUserNotificationCenter *center = PlayerAlertCenter ();
+        UNMutableNotificationContent *content = [[[UNMutableNotificationContent alloc] init] autorelease];
+        NSString *titleString = [NSString stringWithUTF8String:title];
+        NSString *bodyString = [NSString stringWithUTF8String:body];
+
+        if (!center)
+        {
+            [NSApp requestUserAttention:NSInformationalRequest];
+            return;
+        }
+        [content setTitle:titleString ? titleString : @"A player joined"];
+        [content setBody:bodyString ? bodyString : @""];
+
+        playerAlertWanted = YES;
+        [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+            BOOL allowed = [settings authorizationStatus] == UNAuthorizationStatusAuthorized &&
+                           [settings alertSetting] == UNNotificationSettingEnabled;
+            dispatch_async (dispatch_get_main_queue(), ^{
+                if (!playerAlertWanted)
+                    return;	/* withdrawn in the meantime */
+                if (allowed)
+                    [center addNotificationRequest:
+                        [UNNotificationRequest requestWithIdentifier:playerAlertIdentifier
+                                                             content:content
+                                                             trigger:nil]
+                        withCompletionHandler:nil];
+                else
+                    [NSApp requestUserAttention:NSInformationalRequest];
+            });
+        }];
+    }
+}
+
+void Sys_ClearPlayerAlert (void)
+{
+    @autoreleasepool {
+        NSArray *identifiers = [NSArray arrayWithObject:playerAlertIdentifier];
+
+        playerAlertWanted = NO;
+        [PlayerAlertCenter () removePendingNotificationRequestsWithIdentifiers:identifiers];
+        [PlayerAlertCenter () removeDeliveredNotificationsWithIdentifiers:identifiers];
+    }
 }
 
 /* The main class of the application, the application's delegate */

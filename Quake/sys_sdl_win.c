@@ -26,12 +26,25 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #endif
 #include <windows.h>
 #include <objbase.h>
+#include <shellapi.h>
 
 #include "quakedef.h"
 #include "q_ctype.h"
 
 #ifndef WM_DPICHANGED
 #define WM_DPICHANGED 0x02E0
+#endif
+#ifndef NIIF_LARGE_ICON
+#define NIIF_LARGE_ICON 0x00000020
+#endif
+#ifndef NIIF_RESPECT_QUIET_TIME
+#define NIIF_RESPECT_QUIET_TIME 0x00000080
+#endif
+#ifndef NIN_BALLOONTIMEOUT
+#define NIN_BALLOONTIMEOUT (WM_USER + 4)
+#endif
+#ifndef NIN_BALLOONUSERCLICK
+#define NIN_BALLOONUSERCLICK (WM_USER + 5)
 #endif
 
 #include <sys/types.h>
@@ -1100,6 +1113,7 @@ void Sys_Error (const char *error, ...)
 	Con_Redirect(NULL);
 
 	taskbar_shutdown = true;
+	Sys_ClearPlayerAlert();
 	Sys_ShutdownTaskbarShell();
 
 	if (isDedicated)
@@ -1770,6 +1784,7 @@ static HANDLE sys_wait_timer = NULL;
 void Sys_Quit (void)
 {
 	taskbar_shutdown = true;
+	Sys_ClearPlayerAlert();
 	Sys_ShutdownTaskbarShell();
 
 	Host_Shutdown();
@@ -2785,6 +2800,105 @@ void Sys_SetDockPlayers (int players, int maxplayers)
 		hwnd = taskbar_overlay_hwnd;
 	if (!taskbar_notification_count)
 		Sys_ApplyTaskbarOverlay(hwnd, 0);
+}
+
+/* woods #playerbadge: a notification, sent through a notification area icon that
+   lasts only as long as the alert does. Unlike a WinRT toast this needs no
+   shortcut or registration, which a game run from an unzipped folder lacks. */
+#define PLAYERALERT_MESSAGE	(WM_APP + 1)
+
+static NOTIFYICONDATAW	playeralert;	/* hWnd is set once its window exists */
+static qboolean			playeralert_shown;
+
+/* The shell may send its callbacks rather than post them, and SDL's message
+   hook sees only posted ones, so the alert has a window of its own. SDL's event
+   loop pumps it, as it does every window on this thread. */
+static LRESULT CALLBACK Sys_PlayerAlertProc (HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+	if (msg != PLAYERALERT_MESSAGE)
+		return DefWindowProcW (hwnd, msg, wparam, lparam);
+
+	if (playeralert_shown && (lparam == NIN_BALLOONUSERCLICK || lparam == WM_LBUTTONUP))
+	{
+		HWND game = Sys_TaskbarWindow ();
+
+		/* Windows allows this only while handling the click. The alert goes away
+		   once the game has focus. */
+		if (game)
+		{
+			if (IsIconic (game))
+				ShowWindow (game, SW_RESTORE);
+			SetForegroundWindow (game);
+		}
+	}
+	else if (lparam == NIN_BALLOONTIMEOUT)	/* or dismissed: don't leave the icon behind */
+		Sys_ClearPlayerAlert ();
+	return 0;
+}
+
+static qboolean Sys_InitPlayerAlert (void)
+{
+	static qboolean attempted;
+	const HINSTANCE instance = GetModuleHandleW (NULL);
+	WNDCLASSW wc;
+
+	if (attempted)
+		return playeralert.hWnd != NULL;
+	attempted = true;
+
+	memset (&wc, 0, sizeof(wc));
+	wc.lpfnWndProc = Sys_PlayerAlertProc;
+	wc.hInstance = instance;
+	wc.lpszClassName = L"QSSMPlayerAlert";
+	if (!RegisterClassW (&wc))
+		return false;
+
+	playeralert.cbSize = sizeof(playeralert);
+	playeralert.uID = 1;
+	playeralert.uCallbackMessage = PLAYERALERT_MESSAGE;
+	playeralert.hIcon = (HICON)LoadImageW (instance, L"icon", IMAGE_ICON,
+		GetSystemMetrics (SM_CXSMICON), GetSystemMetrics (SM_CYSMICON), 0);
+	playeralert.hBalloonIcon = (HICON)LoadImageW (instance, L"icon", IMAGE_ICON,
+		GetSystemMetrics (SM_CXICON), GetSystemMetrics (SM_CYICON), 0);
+	lstrcpyW (playeralert.szTip, L"QSS-M");
+	playeralert.dwInfoFlags = NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+	if (playeralert.hBalloonIcon)
+		playeralert.dwInfoFlags |= NIIF_USER | NIIF_LARGE_ICON;
+	playeralert.hWnd = CreateWindowExW (0, wc.lpszClassName, L"", 0, 0, 0, 0, 0,
+		HWND_MESSAGE, NULL, instance, NULL);
+	return playeralert.hWnd != NULL;
+}
+
+void Sys_PreparePlayerAlert (void)
+{
+}
+
+void Sys_ShowPlayerAlert (const char *title, const char *body)
+{
+	if (isDedicated || taskbar_shutdown)
+		return;
+
+	Sys_ClearPlayerAlert ();
+	if (Sys_InitPlayerAlert () &&
+		MultiByteToWideChar (CP_UTF8, 0, title, -1, playeralert.szInfoTitle, countof(playeralert.szInfoTitle)) &&
+		MultiByteToWideChar (CP_UTF8, 0, body, -1, playeralert.szInfo, countof(playeralert.szInfo)))
+	{
+		playeralert.uFlags = NIF_MESSAGE | NIF_TIP | (playeralert.hIcon ? NIF_ICON : 0);
+		playeralert_shown = Shell_NotifyIconW (NIM_ADD, &playeralert);
+		playeralert.uFlags = NIF_INFO;
+		if (playeralert_shown && !Shell_NotifyIconW (NIM_MODIFY, &playeralert))
+			Sys_ClearPlayerAlert ();
+	}
+	if (!playeralert_shown)
+		SDL_FlashWindow ((SDL_Window *)VID_GetWindow (), SDL_FLASH_BRIEFLY);
+}
+
+void Sys_ClearPlayerAlert (void)
+{
+	if (!playeralert_shown)
+		return;
+	playeralert_shown = false;
+	Shell_NotifyIconW (NIM_DELETE, &playeralert);	/* takes the notification with it */
 }
 
 #if defined(_WIN32) // woods #disablecaps via ironwail

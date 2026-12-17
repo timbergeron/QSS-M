@@ -64,4 +64,5 @@ OTHER_LDFLAGS = \
     -ltasn1 \
     -liconv \
     -framework Security \
+    -framework UserNotifications \
     -framework CoreFoundation

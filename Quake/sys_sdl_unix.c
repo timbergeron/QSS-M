@@ -2888,6 +2888,8 @@ void Sys_Sleep (unsigned long msecs)
 #ifndef __APPLE__
 static qboolean launcher_unsent;	/* no session bus when the launcher state last changed */
 static void Sys_UpdateLauncher (void);
+static qboolean playeralert_active;	/* waiting to hear about a notification we sent */
+static void Sys_ReadLauncher (void);
 #endif
 
 void Sys_SendKeyEvents (void)
@@ -2897,6 +2899,8 @@ void Sys_SendKeyEvents (void)
 #ifndef __APPLE__
 	if (launcher_unsent)
 		Sys_UpdateLauncher ();
+	if (playeralert_active)
+		Sys_ReadLauncher ();
 #endif
 }
 
@@ -2938,8 +2942,17 @@ static struct
 	void (*connection_unref) (void *conn);
 	uint32_t (*connection_send) (void *conn, void *msg, uint32_t *serial);
 	void (*connection_flush) (void *conn);
-	uint32_t (*connection_read_write_dispatch) (void *conn, int timeout);
+	uint32_t (*connection_read_write) (void *conn, int timeout);
+	void *(*connection_pop_message) (void *conn);
+	void (*bus_add_match) (void *conn, const char *rule, void *error);
+	void (*bus_remove_match) (void *conn, const char *rule, void *error);
 	void *(*message_new_signal) (const char *path, const char *iface, const char *name);
+	void *(*message_new_method_call) (const char *dest, const char *path, const char *iface, const char *name);
+	int (*message_get_type) (void *msg);
+	uint32_t (*message_get_reply_serial) (void *msg);
+	uint32_t (*message_is_signal) (void *msg, const char *iface, const char *name);
+	uint32_t (*message_get_args) (void *msg, void *error, int first_type, ...);
+	void (*message_set_no_reply) (void *msg, uint32_t no_reply);
 	void (*message_unref) (void *msg);
 	void (*message_iter_init_append) (void *msg, qss_DBusIter *iter);
 	uint32_t (*message_iter_append_basic) (qss_DBusIter *iter, int type, const void *value);
@@ -2980,8 +2993,17 @@ static qboolean Sys_LoadLauncher (void)
 	LAUNCHER_SYM (connection_unref)
 	LAUNCHER_SYM (connection_send)
 	LAUNCHER_SYM (connection_flush)
-	LAUNCHER_SYM (connection_read_write_dispatch)
+	LAUNCHER_SYM (connection_read_write)
+	LAUNCHER_SYM (connection_pop_message)
+	LAUNCHER_SYM (bus_add_match)
+	LAUNCHER_SYM (bus_remove_match)
 	LAUNCHER_SYM (message_new_signal)
+	LAUNCHER_SYM (message_new_method_call)
+	LAUNCHER_SYM (message_get_type)
+	LAUNCHER_SYM (message_get_reply_serial)
+	LAUNCHER_SYM (message_is_signal)
+	LAUNCHER_SYM (message_get_args)
+	LAUNCHER_SYM (message_set_no_reply)
 	LAUNCHER_SYM (message_unref)
 	LAUNCHER_SYM (message_iter_init_append)
 	LAUNCHER_SYM (message_iter_append_basic)
@@ -3068,7 +3090,7 @@ static void Sys_UpdateLauncher (void)
 	launcher.connection_send (launcher.conn, msg, NULL);
 	launcher.connection_flush (launcher.conn);
 	launcher.message_unref (msg);
-	launcher.connection_read_write_dispatch (launcher.conn, 0);	/* discard anything the bus sent us */
+	Sys_ReadLauncher ();
 }
 
 void Sys_SetDockProgress (float fraction, int port_probe)
@@ -3098,5 +3120,157 @@ void Sys_SetDockPlayers (int players, int maxplayers)
 	(void)maxplayers;	/* launchers only take a number */
 	launcher_players = players > 0 ? players : 0;
 	Sys_UpdateLauncher ();
+}
+
+/* woods #playerbadge: a desktop notification, over the same connection */
+#define NOTIFY_NAME	"org.freedesktop.Notifications"
+#define NOTIFY_PATH	"/org/freedesktop/Notifications"
+#define NOTIFY_RULE	"type='signal',sender='" NOTIFY_NAME "',interface='" NOTIFY_NAME "'"
+
+static uint32_t		playeralert_serial;	/* the request, until it is answered */
+static uint32_t		playeralert_id;		/* then the notification's own id */
+static qboolean		playeralert_withdrawn;	/* close it as soon as that id is known */
+
+static void Sys_FlashPlayerAlert (void)
+{
+	SDL_FlashWindow ((SDL_Window *)VID_GetWindow (), SDL_FLASH_BRIEFLY);
+}
+
+static void Sys_ForgetPlayerAlert (void)
+{
+	if (playeralert_active && launcher.conn)
+		launcher.bus_remove_match (launcher.conn, NOTIFY_RULE, NULL);
+	playeralert_active = playeralert_withdrawn = false;
+	playeralert_serial = playeralert_id = 0;
+}
+
+/* Handle what the bus sent us without waiting for more. Only an alert expects
+   anything; the rest is discarded. */
+static void Sys_ReadLauncher (void)
+{
+	void *msg;
+
+	if (!launcher.connection_read_write (launcher.conn, 0))
+		Sys_ForgetPlayerAlert ();	/* the bus went away */
+
+	while ((msg = launcher.connection_pop_message (launcher.conn)) != NULL)
+	{
+		const int type = launcher.message_get_type (msg);
+		const char *action;
+		uint32_t id;
+
+		if (playeralert_serial && launcher.message_get_reply_serial (msg) == playeralert_serial)
+		{
+			playeralert_serial = 0;
+			if (type != 2 /* DBUS_MESSAGE_TYPE_METHOD_RETURN */ ||
+				!launcher.message_get_args (msg, NULL, 'u', &playeralert_id, 0))
+			{
+				if (!playeralert_withdrawn)
+					Sys_FlashPlayerAlert ();	/* this desktop has no notifications */
+				Sys_ForgetPlayerAlert ();
+			}
+			else if (playeralert_withdrawn)
+				Sys_ClearPlayerAlert ();
+		}
+		else if (playeralert_id && launcher.message_is_signal (msg, NOTIFY_NAME, "NotificationClosed") &&
+			launcher.message_get_args (msg, NULL, 'u', &id, 0) && id == playeralert_id)
+			Sys_ForgetPlayerAlert ();	/* dismissed or expired, so nothing more will come */
+		else if (playeralert_id && launcher.message_is_signal (msg, NOTIFY_NAME, "ActionInvoked") &&
+			launcher.message_get_args (msg, NULL, 'u', &id, 's', &action, 0) && id == playeralert_id)
+		{
+			/* clicked. The alert goes away once the game has focus. */
+			SDL_Window *window = (SDL_Window *)VID_GetWindow ();
+
+			if (SDL_GetWindowFlags (window) & SDL_WINDOW_MINIMIZED)
+				SDL_RestoreWindow (window);
+			SDL_RaiseWindow (window);
+		}
+		launcher.message_unref (msg);
+	}
+}
+
+void Sys_PreparePlayerAlert (void)
+{
+}
+
+void Sys_ShowPlayerAlert (const char *title, const char *body)
+{
+	const char *app = "QSS-M", *icon = "com.quakeone.qssm";
+	const char *action[2] = {"default", "Return to game"};
+	const uint32_t replaces = 0, silent = true;
+	const int32_t expires = -1;	/* as the desktop likes */
+	qss_DBusIter args, sub;
+	char plain[256];
+	void *msg;
+	size_t i;
+
+	Sys_ClearPlayerAlert ();
+	Sys_ForgetPlayerAlert ();	/* should that still be waiting for an answer */
+	if (isDedicated)
+		return;
+	if (!Sys_LoadLauncher () || !Sys_ConnectLauncher () ||
+		!(msg = launcher.message_new_method_call (NOTIFY_NAME, NOTIFY_PATH, NOTIFY_NAME, "Notify")))
+	{
+		Sys_FlashPlayerAlert ();
+		return;
+	}
+
+	/* some desktops read markup in the body, others show an escaped one as is */
+	q_strlcpy (plain, body, sizeof(plain));
+	for (i = 0; plain[i]; i++)
+		if (plain[i] == '<' || plain[i] == '>' || plain[i] == '&')
+			plain[i] = ' ';
+	body = plain;
+
+	launcher.message_iter_init_append (msg, &args);
+	launcher.message_iter_append_basic (&args, 's', &app);
+	launcher.message_iter_append_basic (&args, 'u', &replaces);
+	launcher.message_iter_append_basic (&args, 's', &icon);
+	launcher.message_iter_append_basic (&args, 's', &title);
+	launcher.message_iter_append_basic (&args, 's', &body);
+	launcher.message_iter_open_container (&args, 'a', "s", &sub);
+	launcher.message_iter_append_basic (&sub, 's', &action[0]);
+	launcher.message_iter_append_basic (&sub, 's', &action[1]);
+	launcher.message_iter_close_container (&args, &sub);
+	launcher.message_iter_open_container (&args, 'a', "{sv}", &sub);
+	Sys_AddLauncherProperty (&sub, "desktop-entry", 's', &icon);
+	Sys_AddLauncherProperty (&sub, "suppress-sound", 'b', &silent);
+	launcher.message_iter_close_container (&args, &sub);
+	launcher.message_iter_append_basic (&args, 'i', &expires);
+
+	launcher.bus_add_match (launcher.conn, NOTIFY_RULE, NULL);
+	playeralert_active = true;	/* Sys_SendKeyEvents reads the answers */
+	if (!launcher.connection_send (launcher.conn, msg, &playeralert_serial))
+	{
+		Sys_ForgetPlayerAlert ();
+		Sys_FlashPlayerAlert ();
+	}
+	launcher.connection_flush (launcher.conn);
+	launcher.message_unref (msg);
+}
+
+void Sys_ClearPlayerAlert (void)
+{
+	void *msg;
+
+	if (!playeralert_active)
+		return;
+	if (playeralert_serial)
+	{
+		playeralert_withdrawn = true;
+		return;
+	}
+	if (playeralert_id && (msg = launcher.message_new_method_call (NOTIFY_NAME, NOTIFY_PATH, NOTIFY_NAME, "CloseNotification")))
+	{
+		qss_DBusIter args;
+
+		launcher.message_iter_init_append (msg, &args);
+		launcher.message_iter_append_basic (&args, 'u', &playeralert_id);
+		launcher.message_set_no_reply (msg, true);
+		launcher.connection_send (launcher.conn, msg, NULL);
+		launcher.message_unref (msg);
+	}
+	Sys_ForgetPlayerAlert ();
+	launcher.connection_flush (launcher.conn);
 }
 #endif

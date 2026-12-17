@@ -317,6 +317,13 @@ qboolean CL_UserinfoSpectating(const char *userinfo)
 		CL_UserinfoValueEnabled(observing) || atoi(spectator) > 0;
 }
 
+// In the game, rather than an empty slot or a spectator.
+qboolean CL_ScoreIsPlaying(const scoreboard_t *score)
+{
+	return score->name[0] && !score->spectator && score->frags != -99 &&
+		!CL_UserinfoSpectating(score->userinfo);
+}
+
 // Players on the server, without spectators. others, if given, receives how
 // many of them are not us.
 int CL_CountPlayers(int *others)
@@ -325,10 +332,7 @@ int CL_CountPlayers(int *others)
 
 	for (i = 0; cl.scores && i < cl.maxclients; i++)
 	{
-		const scoreboard_t *score = &cl.scores[i];
-
-		if (!score->name[0] || score->spectator || score->frags == -99 ||
-			CL_UserinfoSpectating(score->userinfo))
+		if (!CL_ScoreIsPlaying(&cl.scores[i]))
 			continue;
 		count++;
 		if (i != cl.playerentity - 1)
