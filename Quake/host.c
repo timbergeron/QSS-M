@@ -3505,6 +3505,8 @@ static void Host_UpdateDockBadge(void)
 }
 
 #define HOST_PLAYERALERT_GAP	60.0	// seconds between alerts, for players who keep reconnecting
+#define HOST_MESSAGEALERT_GAP	3.0		// seconds between alerts in a burst of messages
+#define HOST_MESSAGEALERT_TEXT	200		// longest message shown, within what Windows takes
 
 static qboolean dockplayers_alone;		// nobody else was on the server at the last settled count
 static int dockplayers_alerted;			// players the alert on screen is about, 0 without one
@@ -3527,6 +3529,79 @@ static void Host_AlertText(char *out, size_t size, const char *in)
 	out[len] = 0;
 }
 
+static int messagealerts;				// messages to show since the game last had focus
+static qboolean messagealert_unsent;	// the latest of them is not shown yet
+static double messagealert_next;		// when it may be
+static unsigned int messagealert_read;	// changes whenever the player is here to read them
+static char messagealert_title[MAX_SCOREBOARDNAME + 32];
+static char messagealert_body[MAX_SCOREBOARDNAME + HOST_MESSAGEALERT_TEXT + 8];
+
+/*
+==================
+Host_NotifyMessage - woods #playerbadge
+
+A mention or direct message arrived in the background. There is one system
+notification: messages take it over from a joining player, and a later message
+updates it. It stays until the player returns, even if the sender leaves. what
+is what the sender did, and readmark is Host_MessageReadMark from when the
+message arrived: if the player has returned since, they have read it.
+==================
+*/
+void Host_NotifyMessage(const char *sender, const char *what, const char *message, unsigned int readmark)
+{
+	char name[MAX_SCOREBOARDNAME], text[HOST_MESSAGEALERT_TEXT];
+
+	if (isDedicated || VID_HasInputFocus () || readmark != messagealert_read)
+		return;
+
+	Host_AlertText (name, sizeof(name), sender);
+	if (!name[0])
+		q_strlcpy (name, "A player", sizeof(name));
+	Host_AlertText (text, sizeof(text), message);
+	if (strlen (text) == sizeof(text) - 1)
+		strcpy (text + sizeof(text) - 4, "...");
+
+	if (++messagealerts == 1)
+	{
+		q_snprintf (messagealert_title, sizeof(messagealert_title), "%s %s", name, what);
+		q_strlcpy (messagealert_body, text[0] ? text : "(empty message)", sizeof(messagealert_body));
+	}
+	else
+	{
+		q_snprintf (messagealert_title, sizeof(messagealert_title), "%d new messages", messagealerts);
+		q_snprintf (messagealert_body, sizeof(messagealert_body), "%s: %s", name, text);
+	}
+	messagealert_unsent = true;	// Host_UpdateMessageAlert shows it
+}
+
+unsigned int Host_MessageReadMark(void)
+{
+	return messagealert_read;
+}
+
+static void Host_UpdateMessageAlert(void)
+{
+	double now = Sys_DoubleTime ();
+
+	if (!messagealert_unsent || now < messagealert_next)
+		return;
+	messagealert_next = now + HOST_MESSAGEALERT_GAP;
+	messagealert_unsent = false;
+	dockplayers_alerted = 0;	// this replaces it
+	Sys_ShowPlayerAlert (messagealert_title, messagealert_body);
+}
+
+static void Host_ClearMessageAlert(void)
+{
+	messagealert_read++;
+	messagealert_next = 0;
+	if (!messagealerts)
+		return;
+	messagealerts = 0;
+	messagealert_unsent = false;
+	Sys_ClearPlayerAlert ();
+}
+
 /*
 ==================
 Host_ShowPlayerAlert - woods #playerbadge
@@ -3542,7 +3617,7 @@ static void Host_ShowPlayerAlert(int players, int others)
 	char map[sizeof(cl.mapname)], body[sizeof(cl.mapname) + 32];
 	int i;
 
-	if (now < next_alert)
+	if (messagealerts || now < next_alert)
 		return;
 	next_alert = now + HOST_PLAYERALERT_GAP;
 
@@ -3645,10 +3720,14 @@ void Host_UpdateDockPlayers(void)
 		}
 	}
 
-	if (dockplayers_alone && !focus)
+	if (cls.state == ca_connected && !cls.demoplayback && cls.signon == SIGNONS && cl.maxclients > 1 && !focus)
 		Sys_PreparePlayerAlert ();
 	if (focus)
+	{
 		Host_ClearPlayerAlert ();
+		Host_ClearMessageAlert ();
+	}
+	Host_UpdateMessageAlert ();
 
 	players = focus ? 0 : dockplayers_settled;
 	if (players != dockplayers_shown || (players && dockplayers_settled_max != dockplayers_shown_max))
@@ -4836,6 +4915,7 @@ void Host_Shutdown(void)
 	scr_disabled_for_loading = true;
 	if (cls.state != ca_dedicated)
 	{
+		Host_ClearMessageAlert ();
 		VID_BeginShutdown ();
 		BGM_Shutdown ();
 		CDAudio_Shutdown ();

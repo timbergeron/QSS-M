@@ -123,10 +123,10 @@ void Sys_ClearDockNotificationBadge (void);
 void Sys_PreparePlayerAlert (void);
 void Sys_ShowPlayerAlert (const char *title, const char *body);
 void Sys_ClearPlayerAlert (void);
-// Tell someone waiting in another app that a player joined, with a system
-// notification that returns to the game when clicked. Where those are refused or
-// missing, bounce the Dock icon or flash the window. Prepare asks macOS for
-// permission, once. Clear withdraws the alert.
+// Tell someone in another app that a player joined or wrote to them, with a
+// system notification that returns to the game when clicked. Each replaces the
+// one before. Where they are refused or missing, bounce the Dock icon or flash
+// the window. Prepare asks macOS for permission, once. Clear withdraws the alert.
 
 void Sys_SetDockPlayers (int players, int maxplayers);
 // Show the server's player count in a ring that fills as the server does, or

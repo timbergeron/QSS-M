@@ -3200,9 +3200,9 @@ void Sys_ShowPlayerAlert (const char *title, const char *body)
 	const uint32_t replaces = 0, silent = true;
 	const int32_t expires = -1;	/* as the desktop likes */
 	qss_DBusIter args, sub;
-	char plain[256];
+	char markup[1024];
 	void *msg;
-	size_t i;
+	size_t i, len;
 
 	Sys_ClearPlayerAlert ();
 	Sys_ForgetPlayerAlert ();	/* should that still be waiting for an answer */
@@ -3215,12 +3215,18 @@ void Sys_ShowPlayerAlert (const char *title, const char *body)
 		return;
 	}
 
-	/* some desktops read markup in the body, others show an escaped one as is */
-	q_strlcpy (plain, body, sizeof(plain));
-	for (i = 0; plain[i]; i++)
-		if (plain[i] == '<' || plain[i] == '>' || plain[i] == '&')
-			plain[i] = ' ';
-	body = plain;
+	/* the body is markup */
+	for (i = len = 0; body[i] && len + 6 < sizeof(markup); i++)
+	{
+		const char *entity = body[i] == '<' ? "&lt;" : body[i] == '>' ? "&gt;" : body[i] == '&' ? "&amp;" : NULL;
+
+		if (entity)
+			len += q_strlcpy (markup + len, entity, sizeof(markup) - len);
+		else
+			markup[len++] = body[i];
+	}
+	markup[len] = 0;
+	body = markup;
 
 	launcher.message_iter_init_append (msg, &args);
 	launcher.message_iter_append_basic (&args, 's', &app);

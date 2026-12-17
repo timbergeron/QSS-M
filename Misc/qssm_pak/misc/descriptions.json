@@ -1507,8 +1507,8 @@
   },
   {
    "name": "con_notifydiscord",
-   "short": "Sends alerts for con_notifylist matches to the specified Discord webhook",
-   "long": "Add a webhook to this cvar and you will get a notification for con_notifylist"
+   "short": "Sends mentions, direct messages and con_notifylist matches to a Discord webhook",
+   "long": "While the game is in the background, messages meant for you go to this Discord webhook. Without one, or if sending fails, your system shows a notification instead"
   },
   {
    "name": "con_notifyfade",

@@ -74,7 +74,8 @@ float		con_cursorspeed = 4;
 int		con_buffersize; //johnfitz -- user can now override default
 
 qboolean 	con_forcedup;		// because no entities to refresh
-qboolean 	matchstats = false;	// woods
+static double	matchstats_until;	// woods -- match statistics are printing, up to this realtime
+#define MATCHSTATS_TIME	10.0		// longest they go on for after the last heading
 qboolean 	netquakeio = false;	// woods
 qboolean	firstCheckPassed = false; // woods
 
@@ -1866,6 +1867,43 @@ static qboolean Con_ChatMentionsLocalPlayer (const char *chat_body)
 	return cl_afk.value && Con_TextContainsName(chat_body, afk_name);
 }
 
+static qboolean Con_IsWordChar (unsigned char c)
+{
+	return q_isalnum(c) || c == '_';
+}
+
+/* Whether chat has any of the con_notifylist words in it, as whole words: "quad"
+   is in "quad soon?" but not in "squad". Coloured text matches too. */
+static qboolean Con_ChatHasNotifyWord (const char *chat_body)
+{
+	char text[MAXCMDLINE], list[MAXCMDLINE];
+	char *saveptr, *word, *found;
+	size_t i, len;
+
+	if (!con_notifylist.string[0])
+		return false;
+
+	for (i = 0; chat_body[i] && i < sizeof(text) - 1; i++)
+		text[i] = dequake[(unsigned char)chat_body[i]];
+	text[i] = 0;
+
+	q_strlcpy(list, con_notifylist.string, sizeof(list));
+	for (word = SDL_strtok_r(list, " ", &saveptr); word; word = SDL_strtok_r(NULL, " ", &saveptr))
+	{
+		len = strlen(word);
+		for (found = text; (found = q_strcasestr(found, word)) != NULL; found++)
+		{
+			// an edge that is punctuation itself needs no space around it
+			if (Con_IsWordChar(word[0]) && found > text && Con_IsWordChar(found[-1]))
+				continue;
+			if (Con_IsWordChar(word[len - 1]) && Con_IsWordChar(found[len]))
+				continue;
+			return true;
+		}
+	}
+	return false;
+}
+
 static void RideDelay_Deferred(void *param) // runequake changelevel hack -- runs on the main thread via Host_DeferCall
 {
 	strncpy(cl.observer, "y", sizeof(cl.observer));
@@ -2441,66 +2479,34 @@ static void Con_Print (const char *txt)
 	if (strstr(txt, "server does not have file locs/") || strstr(txt, "Download locs/")) // woods #locdownloads try to download; don't spam console its missing (kilomile)
 		return;
 
-	if (!VID_HasInputFocus() && !cls.demoplayback) // woods flash if my name is mentioned #flash (input focus: hovering a background window keeps mouse focus)
+	if (cl.gametype == GAME_DEATHMATCH && cls.state == ca_connected && !cls.demoplayback)
 	{
-		if ((cl.gametype == GAME_DEATHMATCH) && (cls.state == ca_connected))
-		{ 
-			char statistics[11] = { 243, 244, 225, 244, 233, 243, 244, 233, 227, 243, '\0' }; // woods -- quake font red 'statistics'
+		static const char statistics[11] = { 243, 244, 225, 244, 233, 243, 244, 233, 227, 243, '\0' }; // woods -- quake font red 'statistics'
 
-			if (strstr(txt, statistics) || strstr(txt, "match starting") || strstr(txt, "End of match"))
-				matchstats = true;
-			if (strstr(txt, "The match is over"))
-				matchstats = false;
+		// keep track with or without focus, as they may end after the player returns
+		if (strstr(txt, statistics) || strstr(txt, "match starting") || strstr(txt, "End of match"))
+			matchstats_until = realtime + MATCHSTATS_TIME;
+		if (strstr(txt, "The match is over"))
+			matchstats_until = 0;
 
-			chat_body = Con_PlayerChatBody(txt);
-			if (chat_body)
-			{ 
-				
-				if (!Con_IsLocalPlayerChat(txt) && !matchstats && !strstr(chat_body, "alt-tabbed") && !strstr(chat_body, "next quad at"))
-				{ 
-					qboolean should_notify = false; // woods #discord -- one flash/notify per message
-
-					if (Con_ChatMentionsLocalPlayer(chat_body))
-						should_notify = true;
-
-					if (!should_notify) // con_notifylist keywords
-					{
-						char notifylist[MAXCMDLINE];
-						char* saveptr;
-						char* token;
-
-						snprintf(notifylist, sizeof(notifylist), "%s", con_notifylist.string);
-
-						token = SDL_strtok_r(notifylist, " ", &saveptr);
-						while (token != NULL)
-						{
-							char* found = Q_strcasestr(chat_body, token);
-							// Check if the remaining string after the token is exactly one character
-							if (found != NULL && strlen(found) == strlen(token) + 1)
-							{
-								should_notify = true;
-								break;
-							}
-							token = SDL_strtok_r(NULL, " ", &saveptr);
-						}
-					}
-
-					if (should_notify)
-					{
-						SDL_FlashWindow((SDL_Window*)VID_GetWindow(), SDL_FLASH_BRIEFLY);
-						Discord_NotifyMention(txt, chat_body); // woods #discord
-					}
-				}
-			}
+		// woods alert if my name is mentioned #flash (input focus: hovering a background window keeps mouse focus)
+		chat_body = VID_HasInputFocus() ? NULL : Con_PlayerChatBody(txt);
+		if (chat_body && !Con_IsLocalPlayerChat(txt) && realtime >= matchstats_until &&
+			!strstr(chat_body, "alt-tabbed") && !strstr(chat_body, "next quad at"))
+		{
+			// woods #discord -- one alert per message
+			if (Con_ChatMentionsLocalPlayer(chat_body))
+				Discord_NotifyMention(txt, chat_body, false);
+			else if (Con_ChatHasNotifyWord(chat_body))
+				Discord_NotifyMention(txt, chat_body, true);
 		}
 	}
 
 	if (Con_IsDirectMessage(txt)) // woods #tell+
 	{
 		S_LocalSound("misc/talk.wav");
-		if (!VID_HasInputFocus()) // input focus: hovering a background window keeps mouse focus
+		if (!VID_HasInputFocus() && !cls.demoplayback) // input focus: hovering a background window keeps mouse focus
 		{
-			SDL_FlashWindow((SDL_Window*)VID_GetWindow(), SDL_FLASH_BRIEFLY);
 			Discord_NotifyDirectMessage(txt); // woods #discord
 		}
 	}

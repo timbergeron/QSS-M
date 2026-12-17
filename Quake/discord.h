@@ -46,7 +46,9 @@ void Discord_Init (void);
 void Discord_Shutdown (void);
 void Discord_Frame (void);
 
-void Discord_NotifyMention (const char *raw_message, const char *chat_body);
+// Alert a player in another app, with a system notification if no webhook is set.
+// keyword is for chat that matched con_notifylist rather than the player's name.
+void Discord_NotifyMention (const char *raw_message, const char *chat_body, qboolean keyword);
 void Discord_NotifyDirectMessage (const char *raw_message);
 discord_test_status_t Discord_NotifyTest (void);
 discord_test_status_t Discord_NotifyTestStatus (int *http_code);

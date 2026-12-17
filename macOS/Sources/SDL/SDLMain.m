@@ -258,9 +258,9 @@ void Sys_SetDockPlayers (int players, int maxplayers)
         dispatch_async (dispatch_get_main_queue(), apply);
 }
 
-/* woods #playerbadge: tell someone waiting in another app that a player joined */
+/* woods #playerbadge: tell someone in another app that a player joined or wrote to them */
 
-static NSString * const playerAlertIdentifier = @"player-joined";
+static NSString * const playerAlertIdentifier = @"player-alert";
 static BOOL playerAlertWanted = NO;	/* main thread only */
 
 @interface QSSNotificationDelegate : NSObject <UNUserNotificationCenterDelegate>
@@ -333,7 +333,7 @@ void Sys_ShowPlayerAlert (const char *title, const char *body)
             [NSApp requestUserAttention:NSInformationalRequest];
             return;
         }
-        [content setTitle:titleString ? titleString : @"A player joined"];
+        [content setTitle:titleString ? titleString : @"QSS-M"];
         [content setBody:bodyString ? bodyString : @""];
 
         playerAlertWanted = YES;

@@ -1678,6 +1678,7 @@ cvar_t con_notifydiscord = {"con_notifydiscord", "", CVAR_ARCHIVE}; // woods #di
 typedef enum
 {
 	DISCORD_ALERT_MENTION,
+	DISCORD_ALERT_KEYWORD,
 	DISCORD_ALERT_DIRECT_MESSAGE,
 	DISCORD_ALERT_TEST
 } discord_alert_kind_t;
@@ -1699,6 +1700,7 @@ typedef struct
 	char webhook_url[DISCORD_WEBHOOK_URL_MAX];
 	char timestamp[32];
 	double mapshot_deadline;
+	unsigned int readmark; /* Host_MessageReadMark when it arrived */
 } discord_alert_t;
 
 typedef struct
@@ -1726,6 +1728,7 @@ typedef struct
 static discord_alert_t discord_alert_queue[DISCORD_ALERT_QUEUE_MAX];
 static int discord_alert_queue_count;
 static discord_followup_context_t discord_followup_context;
+static discord_alert_t discord_alert_inflight;	// main thread's copy of what the worker is sending
 
 static SDL_AtomicInt discord_test_status;
 static SDL_AtomicInt discord_test_http_code;
@@ -2337,7 +2340,7 @@ static void DiscordAlert_PrepareFullCard(discord_alert_t *alert)
 	}
 }
 
-static qboolean DiscordAlert_BuildSnapshot(discord_alert_t *alert,
+static void DiscordAlert_ParseMessage(discord_alert_t *alert,
 	const char *raw, const char *chat_body, discord_alert_kind_t kind,
 	qboolean is_test)
 {
@@ -2346,7 +2349,8 @@ static qboolean DiscordAlert_BuildSnapshot(discord_alert_t *alert,
 	memset(alert, 0, sizeof(*alert));
 	alert->kind = kind;
 	alert->is_test = is_test;
-	if (kind == DISCORD_ALERT_MENTION)
+	alert->readmark = Host_MessageReadMark();
+	if (kind == DISCORD_ALERT_MENTION || kind == DISCORD_ALERT_KEYWORD)
 		parsed = DiscordAlert_ParsePlayerChat(alert, raw, chat_body);
 	else if (kind == DISCORD_ALERT_DIRECT_MESSAGE)
 		parsed = DiscordAlert_ParseDirectMessage(alert, raw);
@@ -2364,6 +2368,13 @@ static qboolean DiscordAlert_BuildSnapshot(discord_alert_t *alert,
 	}
 	if (!alert->message[0])
 		q_strlcpy(alert->message, "(empty message)", sizeof(alert->message));
+}
+
+static qboolean DiscordAlert_BuildSnapshot(discord_alert_t *alert,
+	const char *raw, const char *chat_body, discord_alert_kind_t kind,
+	qboolean is_test)
+{
+	DiscordAlert_ParseMessage(alert, raw, chat_body, kind, is_test);
 	DiscordAlert_CaptureContext(alert);
 	if (kind != DISCORD_ALERT_TEST)
 	{
@@ -2514,7 +2525,8 @@ static qboolean DiscordAlert_BuildPayload(const discord_alert_t *alert,
 	}
 	else
 	{
-		q_snprintf(author, sizeof(author), "%s - mentioned you", alert->sender);
+		q_snprintf(author, sizeof(author), alert->kind == DISCORD_ALERT_KEYWORD ?
+			"%s said" : "%s - mentioned you", alert->sender);
 		embed_color = 5793266;
 	}
 	q_snprintf(color, sizeof(color), "%d", embed_color);
@@ -2557,6 +2569,20 @@ static qboolean DiscordAlert_BuildPayload(const discord_alert_t *alert,
 	return writer.valid;
 }
 
+/* woods #playerbadge: a system notification in place of a Discord message */
+static void DiscordAlert_NotifyHere(const discord_alert_t *alert)
+{
+	const char *what = "mentioned you";
+
+	if (alert->kind == DISCORD_ALERT_TEST)
+		return;
+	if (alert->kind == DISCORD_ALERT_KEYWORD)
+		what = "said";
+	else if (alert->kind == DISCORD_ALERT_DIRECT_MESSAGE)
+		what = "messaged you";
+	Host_NotifyMessage(alert->sender, what, alert->message, alert->readmark);
+}
+
 static discord_alert_send_result_t DiscordAlert_StartJob(
 	const discord_alert_t *alert)
 {
@@ -2568,6 +2594,8 @@ static discord_alert_send_result_t DiscordAlert_StartJob(
 		return DISCORD_ALERT_SEND_DROPPED;
 	if (SDL_GetAtomicInt(&discord_notify_workers_active) >= DISCORD_NOTIFY_MAX_WORKERS)
 		return DISCORD_ALERT_SEND_RETRY;
+	if (SDL_GetAtomicInt(&discord_notify_failure_status) != DISCORD_TEST_IDLE)
+		return DISCORD_ALERT_SEND_RETRY; /* report it before losing track of what failed */
 
 	job = (discord_job_t *)malloc(sizeof(*job));
 	if (!job)
@@ -2600,15 +2628,12 @@ static discord_alert_send_result_t DiscordAlert_StartJob(
 	if (!thread)
 	{
 		Con_DPrintf("discord: failed to create thread: %s\n", SDL_GetError());
-		if (!alert->is_test)
-			DiscordNotify_SetFailure(DISCORD_TEST_TRANSPORT_ERROR, 0);
 		free(job);
 		DiscordNotifyWorker_End();
 		return DISCORD_ALERT_SEND_DROPPED;
 	}
 	SDL_DetachThread(thread);
-	if (!alert->is_test)
-		Sys_IncrementDockNotificationBadge();
+	discord_alert_inflight = *alert;
 	return DISCORD_ALERT_SEND_STARTED;
 }
 
@@ -2647,6 +2672,7 @@ static qboolean DiscordAlert_Enqueue(const discord_alert_t *alert)
 
 		if (discord_alert_queue[0].is_test)
 			DiscordTest_SetResult(DISCORD_TEST_TRANSPORT_ERROR, 0);
+		DiscordAlert_NotifyHere(&discord_alert_queue[0]);
 		DiscordAlert_RemoveFirst();
 		if (dropped_context)
 			DiscordAlert_PromoteFirstCompact();
@@ -2654,6 +2680,24 @@ static qboolean DiscordAlert_Enqueue(const discord_alert_t *alert)
 	}
 	discord_alert_queue[discord_alert_queue_count++] = *alert;
 	return true;
+}
+
+/* A send failed, so whatever is waiting would most likely time out too, one
+   after another. Show it all here instead, in a single notification. */
+static void DiscordAlerts_FallBack(void)
+{
+	int i, kept = 0;
+
+	DiscordAlert_NotifyHere(&discord_alert_inflight);
+	for (i = 0; i < discord_alert_queue_count; ++i)
+	{
+		if (discord_alert_queue[i].is_test)
+			discord_alert_queue[kept++] = discord_alert_queue[i];
+		else
+			DiscordAlert_NotifyHere(&discord_alert_queue[i]);
+	}
+	discord_alert_queue_count = kept;
+	DiscordAlert_ResetFollowup();
 }
 
 static void DiscordNotify_ReportFailure(void)
@@ -2666,6 +2710,7 @@ static void DiscordNotify_ReportFailure(void)
 		!SDL_CompareAndSwapAtomicInt(&discord_notify_failure_status, status,
 			DISCORD_TEST_IDLE))
 		return;
+	DiscordAlerts_FallBack();
 	http_code = SDL_GetAtomicInt(&discord_notify_failure_http_code);
 	if (status == discord_notify_last_warning_status &&
 		http_code == discord_notify_last_warning_http_code &&
@@ -2710,6 +2755,8 @@ static void DiscordAlerts_Frame(void)
 			!alert->is_test && (!alert->compact || alert->map_changed || alert->mode_changed);
 		if (result == DISCORD_ALERT_SEND_DROPPED && alert->is_test)
 			DiscordTest_SetResult(DISCORD_TEST_TRANSPORT_ERROR, 0);
+		else if (result == DISCORD_ALERT_SEND_DROPPED)
+			DiscordAlert_NotifyHere(alert);
 		DiscordAlert_RemoveFirst();
 		if (dropped_context)
 			DiscordAlert_PromoteFirstCompact();
@@ -2737,14 +2784,34 @@ static qboolean DiscordNotify_Enqueue(const char *raw_msg,
 	return DiscordAlert_Enqueue(&alert);
 }
 
-void Discord_NotifyMention(const char *raw_message, const char *chat_body)
+/* One message, one alert: Discord if there is a webhook for it, or else a
+   system notification. Discord's own app may well show one for the former. The
+   badge counts unread messages, however and whenever they are delivered. */
+static void DiscordNotify_Message(const char *raw_message,
+	const char *chat_body, discord_alert_kind_t kind)
 {
-	DiscordNotify_Enqueue(raw_message, chat_body, DISCORD_ALERT_MENTION, false);
+	discord_alert_t alert;
+
+	Sys_IncrementDockNotificationBadge();
+	if (DiscordNotify_Enqueue(raw_message, chat_body, kind, false))
+	{
+		SDL_FlashWindow((SDL_Window *)VID_GetWindow(), SDL_FLASH_BRIEFLY);
+		return;
+	}
+	DiscordAlert_ParseMessage(&alert, raw_message, chat_body, kind, false);
+	DiscordAlert_NotifyHere(&alert); /* flashes the window itself if it has to */
+}
+
+void Discord_NotifyMention(const char *raw_message, const char *chat_body,
+	qboolean keyword)
+{
+	DiscordNotify_Message(raw_message, chat_body,
+		keyword ? DISCORD_ALERT_KEYWORD : DISCORD_ALERT_MENTION);
 }
 
 void Discord_NotifyDirectMessage(const char *raw_message)
 {
-	DiscordNotify_Enqueue(raw_message, NULL, DISCORD_ALERT_DIRECT_MESSAGE, false);
+	DiscordNotify_Message(raw_message, NULL, DISCORD_ALERT_DIRECT_MESSAGE);
 }
 
 discord_test_status_t Discord_NotifyTest(void)
