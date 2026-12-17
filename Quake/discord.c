@@ -1037,64 +1037,13 @@ static void DiscordPresence_SetDetails(discord_presence_snapshot_t *snapshot,
 		q_strlcpy(snapshot->details, activity, sizeof(snapshot->details));
 }
 
-static qboolean DiscordPresence_UserinfoValueEnabled(const char *value)
-{
-	return value && value[0] && q_strcasecmp(value, "off") &&
-		q_strcasecmp(value, "0") && q_strcasecmp(value, "no") &&
-		q_strcasecmp(value, "n");
-}
-
-static qboolean DiscordPresence_LocalPlayerSpectating(void)
-{
-	const char *userinfo = CL_GetSafeRealViewEntityUserinfo();
-	char observer[16], star_observer[16], observing[64], spectator[16];
-
-	Info_GetKey(userinfo, "observer", observer, sizeof(observer));
-	Info_GetKey(userinfo, "*observer", star_observer, sizeof(star_observer));
-	Info_GetKey(userinfo, "observing", observing, sizeof(observing));
-	Info_GetKey(userinfo, "*spectator", spectator, sizeof(spectator));
-
-	return DiscordPresence_UserinfoValueEnabled(observer) ||
-		DiscordPresence_UserinfoValueEnabled(star_observer) ||
-		DiscordPresence_UserinfoValueEnabled(observing) || atoi(spectator) > 0;
-}
-
-static qboolean DiscordPresence_ScoreboardPlayerSpectating(const scoreboard_t *score)
-{
-	char observer[16], star_observer[16], observing[64], spectator[16];
-
-	if (score->spectator || score->frags == -99)
-		return true;
-	Info_GetKey(score->userinfo, "observer", observer, sizeof(observer));
-	Info_GetKey(score->userinfo, "*observer", star_observer, sizeof(star_observer));
-	Info_GetKey(score->userinfo, "observing", observing, sizeof(observing));
-	Info_GetKey(score->userinfo, "*spectator", spectator, sizeof(spectator));
-	return DiscordPresence_UserinfoValueEnabled(observer) ||
-		DiscordPresence_UserinfoValueEnabled(star_observer) ||
-		DiscordPresence_UserinfoValueEnabled(observing) || atoi(spectator) > 0;
-}
-
-static int DiscordPresence_CountPlayers(void)
-{
-	int count = 0;
-	int i;
-
-	if (!cl.scores)
-		return 0;
-	for (i = 0; i < cl.maxclients; ++i)
-		if (cl.scores[i].name[0] &&
-			!DiscordPresence_ScoreboardPlayerSpectating(&cl.scores[i]))
-			++count;
-	return count;
-}
-
 static void DiscordPresence_AddPlayerCount(discord_presence_snapshot_t *snapshot)
 {
 	char details[sizeof(snapshot->details)];
 
 	q_strlcpy(details, snapshot->details, sizeof(details));
 	q_snprintf(snapshot->details, sizeof(snapshot->details), "%s (%d/%d)",
-		details, DiscordPresence_CountPlayers(), cl.maxclients);
+		details, CL_CountPlayers(NULL), cl.maxclients);
 }
 
 /* Appends " @ <server>" to the details line for networked games. Uses the
@@ -1155,7 +1104,7 @@ static void DiscordPresence_BuildMultiplayer(discord_presence_snapshot_t *snapsh
 
 	mode_label = Discord_ModeLabel(mode[0] ? mode : gametype);
 	playmode_label = Discord_PlaymodeLabel(playmode);
-	spectating = DiscordPresence_LocalPlayerSpectating();
+	spectating = CL_UserinfoSpectating(CL_GetSafeRealViewEntityUserinfo());
 
 	if (mod_label[0] && mode_label)
 		q_snprintf(snapshot->details, sizeof(snapshot->details), "%s - %s", mod_label, mode_label);

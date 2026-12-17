@@ -100,8 +100,10 @@ static qss_ITaskbarList3 *taskbar_list;
 static qboolean taskbar_init_attempted;
 static qboolean taskbar_com_initialized;
 static HWND taskbar_progress_hwnd;
-static HWND taskbar_notification_hwnd;
+static HWND taskbar_overlay_hwnd;
 static unsigned int taskbar_notification_count;
+static unsigned int taskbar_players;	/* shown only while there are no notifications */
+static unsigned int taskbar_max_players;
 static UINT taskbar_button_created_message;
 static qboolean taskbar_message_hook_installed;
 static qboolean taskbar_shutdown;	/* set at quit so late calls cannot re-init COM */
@@ -2275,12 +2277,16 @@ static HBITMAP Sys_CreateTaskbarDIB(int width, int height, void **pixels)
 	return CreateDIBSection(NULL, &bitmap_info, DIB_RGB_COLORS, pixels, NULL, 0);
 }
 
-static HICON Sys_CreateTaskbarNotificationIcon(HWND hwnd, unsigned int count,
-	UINT requested_dpi)
+/* max_count 0 draws the red notification badge. Otherwise count is drawn in a
+   white disc whose brown ring, like the macOS Dock badge, fills up to max_count,
+   or plainly on a brown disc at sizes too small for a legible ring. */
+static HICON Sys_CreateTaskbarBadgeIcon(HWND hwnd, unsigned int count,
+	unsigned int max_count, UINT requested_dpi)
 {
 	enum { supersample = 4 };
 	const int size = Sys_TaskbarOverlaySize(hwnd, requested_dpi);
 	const int work_size = size * supersample;
+	const qboolean ring = max_count && size >= 24;
 	HDC work_dc = NULL;
 	HBITMAP work_bitmap = NULL;
 	HBITMAP color_bitmap = NULL;
@@ -2298,6 +2304,7 @@ static HICON Sys_CreateTaskbarNotificationIcon(HWND hwnd, unsigned int count,
 	int font_height;
 	int radius;
 	int inner_radius;
+	float ring_fill;
 	int x, y, sx, sy;
 
 	work_dc = CreateCompatibleDC(NULL);
@@ -2318,7 +2325,10 @@ static HICON Sys_CreateTaskbarNotificationIcon(HWND hwnd, unsigned int count,
 	   edge, and glyphs clean even at fractional taskbar scales. The subtle
 	   top-to-bottom red shading gives the badge shape without visual noise. */
 	radius = (work_size - supersample) / 2;
-	inner_radius = radius - supersample;
+	inner_radius = radius - (ring ? work_size / 8 : supersample);
+	ring_fill = ring ? (float)count / max_count : 0.f;
+	if (count < max_count && ring_fill > 0.9f)
+		ring_fill = 0.9f; /* keep a visible gap until the server is really full */
 	for (y = 0; y < work_size; y++)
 	{
 		const int dy = y * 2 + 1 - work_size;
@@ -2336,7 +2346,28 @@ static HICON Sys_CreateTaskbarNotificationIcon(HWND hwnd, unsigned int count,
 				continue;
 			}
 
-			if (distance_squared > inner_squared)
+			if (ring && distance_squared > inner_squared)
+			{
+				/* clockwise from 12 o'clock, 0..1 */
+				float turn = atan2f((float)dx, (float)-dy) / (2.f * (float)M_PI);
+				qboolean filled;
+
+				if (turn < 0.f)
+					turn += 1.f;
+				filled = turn < ring_fill;
+				red = filled ? 143 : 226;
+				green = filled ? 88 : 220;
+				blue = filled ? 72 : 217;
+			}
+			else if (ring)
+				red = green = blue = 255;
+			else if (max_count)
+			{
+				red = 143;
+				green = 88;
+				blue = 72;
+			}
+			else if (distance_squared > inner_squared)
 			{
 				red = 174;
 				green = 22;
@@ -2366,6 +2397,8 @@ static HICON Sys_CreateTaskbarNotificationIcon(HWND hwnd, unsigned int count,
 			? -(work_size * 57) / 100
 			: -(work_size * 73) / 100;
 	}
+	if (ring) /* leave room for the ring */
+		font_height = font_height * 88 / 100;
 
 	font = CreateFontW(font_height, 0, 0, 0, 600, FALSE, FALSE, FALSE,
 		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -2373,7 +2406,7 @@ static HICON Sys_CreateTaskbarNotificationIcon(HWND hwnd, unsigned int count,
 	old_font = SelectObject(work_dc,
 		font ? (HGDIOBJ)font : GetStockObject(DEFAULT_GUI_FONT));
 	SetBkMode(work_dc, TRANSPARENT);
-	SetTextColor(work_dc, RGB(255, 255, 255));
+	SetTextColor(work_dc, ring ? RGB(143, 88, 72) : RGB(255, 255, 255));
 	SetRect(&text_rect, 0, 0, work_size, work_size);
 	DrawTextW(work_dc, label, -1, &text_rect,
 		DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -2460,21 +2493,36 @@ cleanup:
 	return icon;
 }
 
-static void Sys_ApplyTaskbarNotificationBadge(HWND hwnd, UINT requested_dpi)
+static void Sys_ApplyTaskbarOverlay(HWND hwnd, UINT requested_dpi)
 {
 	HICON icon;
 	WCHAR description[64];
 	HRESULT hr;
 
-	if (!taskbar_list || !hwnd || !taskbar_notification_count)
+	if (!taskbar_list || !hwnd)
 		return;
 
-	icon = Sys_CreateTaskbarNotificationIcon(hwnd, taskbar_notification_count,
-		requested_dpi);
+	if (!taskbar_notification_count && !taskbar_players)
+	{
+		taskbar_list->lpVtbl->SetOverlayIcon(taskbar_list, hwnd, NULL, NULL);
+		taskbar_overlay_hwnd = NULL;
+		return;
+	}
+
+	/* Windows has one overlay per button: notifications win over players */
+	if (taskbar_notification_count)
+		icon = Sys_CreateTaskbarBadgeIcon(hwnd, taskbar_notification_count, 0,
+			requested_dpi);
+	else
+		icon = Sys_CreateTaskbarBadgeIcon(hwnd, taskbar_players,
+			taskbar_max_players, requested_dpi);
 	if (!icon)
 		return;
 
-	if (taskbar_notification_count > 99)
+	if (!taskbar_notification_count)
+		wsprintfW(description, L"%u of %u players", taskbar_players,
+			taskbar_max_players);
+	else if (taskbar_notification_count > 99)
 		lstrcpyW(description, L"99 or more unread notifications");
 	else if (taskbar_notification_count == 1)
 		lstrcpyW(description, L"1 unread notification");
@@ -2485,7 +2533,7 @@ static void Sys_ApplyTaskbarNotificationBadge(HWND hwnd, UINT requested_dpi)
 	hr = taskbar_list->lpVtbl->SetOverlayIcon(taskbar_list, hwnd, icon, description);
 	DestroyIcon(icon); /* SetOverlayIcon keeps its own copy. */
 	if (SUCCEEDED(hr))
-		taskbar_notification_hwnd = hwnd;
+		taskbar_overlay_hwnd = hwnd;
 }
 
 static void Sys_ApplyTaskbarProgress(HWND hwnd)
@@ -2509,17 +2557,18 @@ static bool SDLCALL Sys_TaskbarMessageHook(void *userdata, MSG *msg)
 		/* Explorer discards overlays and progress when it restarts.
 		   TaskbarButtonCreated means this window's replacement taskbar button
 		   is ready for the saved count and progress state to be reapplied. */
-		taskbar_notification_hwnd = NULL;
+		taskbar_overlay_hwnd = NULL;
 		taskbar_progress_hwnd = NULL;
-		Sys_ApplyTaskbarNotificationBadge(msg->hwnd, 0);
+		Sys_ApplyTaskbarOverlay(msg->hwnd, 0);
 		Sys_ApplyTaskbarProgress(msg->hwnd);
 	}
-	else if (msg->message == WM_DPICHANGED && taskbar_notification_count)
+	else if (msg->message == WM_DPICHANGED &&
+		(taskbar_notification_count || taskbar_players))
 	{
 		/* Moving between differently scaled monitors changes the ideal HICON
 		   dimensions. Re-render instead of asking Windows to stretch it. */
-		taskbar_notification_hwnd = NULL;
-		Sys_ApplyTaskbarNotificationBadge(msg->hwnd, LOWORD(msg->wParam));
+		taskbar_overlay_hwnd = NULL;
+		Sys_ApplyTaskbarOverlay(msg->hwnd, LOWORD(msg->wParam));
 	}
 	return true;	/* only observing: SDL still handles every message */
 }
@@ -2597,9 +2646,9 @@ static void Sys_ShutdownTaskbarShell(void)
 
 	if (taskbar_list)
 	{
-		if (taskbar_notification_hwnd)
+		if (taskbar_overlay_hwnd)
 			taskbar_list->lpVtbl->SetOverlayIcon(taskbar_list,
-				taskbar_notification_hwnd, NULL, NULL);
+				taskbar_overlay_hwnd, NULL, NULL);
 		if (taskbar_progress_hwnd)
 			taskbar_list->lpVtbl->SetProgressState(taskbar_list, taskbar_progress_hwnd, QSS_TBPF_NOPROGRESS);
 		taskbar_list->lpVtbl->Release(taskbar_list);
@@ -2607,8 +2656,9 @@ static void Sys_ShutdownTaskbarShell(void)
 	}
 
 	taskbar_progress_hwnd = NULL;
-	taskbar_notification_hwnd = NULL;
+	taskbar_overlay_hwnd = NULL;
 	taskbar_notification_count = 0;
+	taskbar_players = 0;
 	taskbar_progress_state = QSS_TBPF_NOPROGRESS;
 	taskbar_progress_completed = 0;
 	taskbar_init_attempted = false;
@@ -2695,7 +2745,7 @@ void Sys_IncrementDockNotificationBadge (void)
 	if (!hwnd)
 		return;
 
-	Sys_ApplyTaskbarNotificationBadge(hwnd, 0);
+	Sys_ApplyTaskbarOverlay(hwnd, 0);
 }
 
 void Sys_ClearDockNotificationBadge (void)
@@ -2705,16 +2755,36 @@ void Sys_ClearDockNotificationBadge (void)
 	taskbar_notification_count = 0;
 	if (!taskbar_list)
 	{
-		taskbar_notification_hwnd = NULL;
+		taskbar_overlay_hwnd = NULL;
 		return;
 	}
 
 	hwnd = Sys_TaskbarWindow();
 	if (!hwnd)
-		hwnd = taskbar_notification_hwnd;
-	if (hwnd)
-		taskbar_list->lpVtbl->SetOverlayIcon(taskbar_list, hwnd, NULL, NULL);
-	taskbar_notification_hwnd = NULL;
+		hwnd = taskbar_overlay_hwnd;
+	Sys_ApplyTaskbarOverlay(hwnd, 0);
+}
+
+void Sys_SetDockPlayers (int players, int maxplayers)
+{
+	HWND hwnd;
+
+	if (isDedicated)
+		return;
+
+	taskbar_players = players > 0 ? players : 0;
+	taskbar_max_players = maxplayers > players ? maxplayers : players;
+
+	if (!taskbar_players && !taskbar_list)
+		return;
+	if (!Sys_InitTaskbarShell())
+		return;
+
+	hwnd = Sys_TaskbarWindow();
+	if (!hwnd)
+		hwnd = taskbar_overlay_hwnd;
+	if (!taskbar_notification_count)
+		Sys_ApplyTaskbarOverlay(hwnd, 0);
 }
 
 #if defined(_WIN32) // woods #disablecaps via ironwail

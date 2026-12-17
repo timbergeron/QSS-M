@@ -6933,6 +6933,7 @@ static void IN_SendKeyEvents_Internal (qboolean full)
 
 			if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED)
 			{
+				Host_UpdateDockPlayers(); // first, so clearing the notifications doesn't flash the player count
 				Sys_ClearDockNotificationBadge();
 #if defined(_WIN32) // woods #disablecaps via ironwail
 				Sys_ActivateKeyFilter(true);

@@ -5698,6 +5698,8 @@ void CL_ParseServerMessage (void)
 			if (i < 0 || i >= cl.max_edicts)
 				Host_Error ("svc_setview: %i is an invalid entity number", i);
 			cl.viewentity = i;
+			if (!cl.playerentity)
+				cl.playerentity = i;
 			break;
 
 		case svc_lightstyle:

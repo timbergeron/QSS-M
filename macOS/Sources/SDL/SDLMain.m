@@ -15,12 +15,13 @@ char  **gArgv;
 BOOL   gFinderLaunch;
 BOOL   gCalledAppMainline = FALSE;
 
-/* woods: show download progress and notification counts on the Dock icon
+/* woods: show download progress, player and notification counts on the Dock icon
 
-   Notification counts use the stock system badge. Download progress needs its
-   own colour, so it uses a custom content view that redraws the app icon plus a
-   Chrome-style circular progress indicator at the bottom-right. AppKit draws
-   the notification badge over either form of the tile. */
+   Notification counts use the stock system badge. Progress and players share a
+   custom content view that redraws the app icon plus a Chrome-style ring at the
+   bottom-right: progress while there is some, otherwise the player count with
+   the ring showing how full the server is. AppKit draws the notification badge
+   over either form of the tile. */
 
 #define DOCKBADGE_R (0x8f / 255.0)
 #define DOCKBADGE_G (0x58 / 255.0)
@@ -28,18 +29,22 @@ BOOL   gCalledAppMainline = FALSE;
 
 @interface QSSDockProgressView : NSView
 {
-    float progress;     /* 0..1 download fraction, or <0 to hide the badge */
-    BOOL portProbe;
+    float progress;     /* 0..1 of the ring */
+    NSString *glyph;    /* text inside the ring, or nil for a download arrow */
 }
-- (void) setProgress:(float)p portProbe:(BOOL)isPortProbe;
+- (void) setProgress:(float)p glyph:(NSString *)g;
 @end
 
 @implementation QSSDockProgressView
 
-- (void) setProgress:(float)p portProbe:(BOOL)isPortProbe
+- (void) setProgress:(float)p glyph:(NSString *)g
 {
     progress = p;
-    portProbe = isPortProbe;
+    if (g != glyph)
+    {
+        [glyph release];
+        glyph = [g copy];
+    }
     [self setNeedsDisplay:YES];
 }
 
@@ -51,12 +56,9 @@ BOOL   gCalledAppMainline = FALSE;
     [[NSApp applicationIconImage] drawInRect:b fromRect:NSZeroRect
         operation:NSCompositingOperationCopy fraction:1.0];
 
-    if (progress < 0.0f)
-        return;
-
     /* white disc anchored at the bottom-right (non-flipped coords: y grows up) */
-    CGFloat radius = b.size.width * 0.17;
-    CGFloat margin = b.size.width * 0.045;
+    CGFloat radius = b.size.width * 0.20;
+    CGFloat margin = b.size.width * 0.02;
     NSPoint c = NSMakePoint(b.size.width - radius - margin, radius + margin);
     NSRect discRect = NSMakeRect(c.x - radius, c.y - radius, radius * 2.0, radius * 2.0);
 
@@ -66,7 +68,7 @@ BOOL   gCalledAppMainline = FALSE;
 
     /* progress ring sits flush with the disc edge (no white rim outside it),
        like Chrome: a thin track + coloured arc for the completed fraction */
-    CGFloat ringWidth = radius * 0.32;
+    CGFloat ringWidth = radius * 0.22;
     CGFloat ringRadius = radius - ringWidth * 0.5;	/* outer edge = disc edge */
     NSColor *fg = [NSColor colorWithSRGBRed:DOCKBADGE_R green:DOCKBADGE_G blue:DOCKBADGE_B alpha:1.0];
 
@@ -101,20 +103,34 @@ BOOL   gCalledAppMainline = FALSE;
         CGContextRestoreGState(ctx);
     }
 
-    /* Show "P" for a port probe. Downloads retain the Chrome-style active
-       download count; the engine fetches one file at a time, so it is "1". */
-    NSMutableParagraphStyle *ps = [[[NSMutableParagraphStyle alloc] init] autorelease];
-    [ps setAlignment:NSTextAlignmentCenter];
+    if (!glyph)
+    {
+        CGFloat h = radius * 0.42;
+        NSBezierPath *arrow = [NSBezierPath bezierPath];
+        [arrow moveToPoint:NSMakePoint(c.x, c.y + h)];
+        [arrow lineToPoint:NSMakePoint(c.x, c.y - h)];
+        [arrow moveToPoint:NSMakePoint(c.x - h * 0.75, c.y - h * 0.25)];
+        [arrow lineToPoint:NSMakePoint(c.x, c.y - h)];
+        [arrow lineToPoint:NSMakePoint(c.x + h * 0.75, c.y - h * 0.25)];
+        [arrow setLineWidth:radius * 0.17];
+        [arrow setLineCapStyle:NSLineCapStyleRound];
+        [arrow setLineJoinStyle:NSLineJoinStyleRound];
+        [fg setStroke];
+        [arrow stroke];
+        return;
+    }
+
+    /* centre the digits by cap height: the line box sits visibly low */
+    static const CGFloat glyphScale[] = { 1.05, 0.85, 0.62 };
+    NSUInteger digits = MAX((NSUInteger)1, MIN([glyph length], (NSUInteger)3));
+    NSFont *font = [NSFont boldSystemFontOfSize:radius * glyphScale[digits - 1]];
     NSDictionary *attrs = [NSDictionary dictionaryWithObjectsAndKeys:
-        [NSFont boldSystemFontOfSize:radius * 1.05], NSFontAttributeName,
+        font, NSFontAttributeName,
         fg, NSForegroundColorAttributeName,
-        ps, NSParagraphStyleAttributeName,
         nil];
-    NSString *glyph = portProbe ? @"P" : @"1";
     NSSize ts = [glyph sizeWithAttributes:attrs];
-    /* nudge left so the vertical stem of the "1" (not its top flag) reads centred */
-    CGFloat nudge = portProbe ? 0.0 : radius * 0.07;
-    [glyph drawInRect:NSMakeRect(c.x - radius - nudge, c.y - ts.height * 0.5, radius * 2.0, ts.height)
+    [glyph drawAtPoint:NSMakePoint(c.x - ts.width * 0.5,
+                                   c.y - [font capHeight] * 0.5 + [font descender])
         withAttributes:attrs];
 }
 
@@ -174,31 +190,65 @@ void Sys_IncrementDockNotificationBadge (void)
         dispatch_async (dispatch_get_main_queue(), apply);
 }
 
+static float dockProgress = -1.0f;	/* <0 when there is none */
+static BOOL dockPortProbe = NO;
+static int dockPlayers = 0;
+static int dockMaxPlayers = 0;
+
+/* Redraw the ring from everything that can occupy it, so clearing one source
+   reveals the other instead of removing it. Main thread only. */
+static void RefreshDockRing (void)
+{
+    NSDockTile *tile = [NSApp dockTile];
+    if (!tile)
+        return;
+    if (dockProgress >= 0.0f || dockPlayers > 0)
+    {
+        if (!dockProgressView)
+            dockProgressView = [[QSSDockProgressView alloc] initWithFrame:NSMakeRect(0, 0, 128, 128)];
+        if (dockProgress >= 0.0f)
+            [dockProgressView setProgress:dockProgress glyph:(dockPortProbe ? @"P" : nil)];
+        else
+            /* keep a visible gap until the server is really full */
+            [dockProgressView setProgress:(dockPlayers >= dockMaxPlayers ? 1.0f :
+                                           MIN((float)dockPlayers / dockMaxPlayers, 0.9f))
+                                    glyph:[NSString stringWithFormat:@"%d", dockPlayers]];
+        if ([tile contentView] != dockProgressView)
+            [tile setContentView:dockProgressView];
+        [tile display];
+    }
+    else if ([tile contentView] != nil)
+    {
+        /* restore the default Dock icon when there's nothing to show */
+        [tile setContentView:nil];
+        [tile display];
+    }
+}
+
 void Sys_SetDockProgress (float fraction, int port_probe)
 {
-    /* fraction is captured by value; all AppKit access (NSApp/NSDockTile/the
-       content view) happens inside the block so the function is safe to call
-       from any thread. */
+    /* the arguments are captured by value; all AppKit access happens inside the
+       block so the function is safe to call from any thread. */
     dispatch_block_t apply = ^{
         @autoreleasepool {
-            NSDockTile *tile = [NSApp dockTile];
-            if (!tile)
-                return;
-            if (fraction >= 0.0f)
-            {
-                if (!dockProgressView)
-                    dockProgressView = [[QSSDockProgressView alloc] initWithFrame:NSMakeRect(0, 0, 128, 128)];
-                [dockProgressView setProgress:fraction portProbe:(port_probe != 0)];
-                if ([tile contentView] != dockProgressView)
-                    [tile setContentView:dockProgressView];
-                [tile display];
-            }
-            else if ([tile contentView] != nil)
-            {
-                /* restore the default Dock icon when there's nothing to show */
-                [tile setContentView:nil];
-                [tile display];
-            }
+            dockProgress = fraction;
+            dockPortProbe = (port_probe != 0);
+            RefreshDockRing ();
+        }
+    };
+    if ([NSThread isMainThread])
+        apply();
+    else
+        dispatch_async (dispatch_get_main_queue(), apply);
+}
+
+void Sys_SetDockPlayers (int players, int maxplayers)
+{
+    dispatch_block_t apply = ^{
+        @autoreleasepool {
+            dockPlayers = players;
+            dockMaxPlayers = maxplayers;
+            RefreshDockRing ();
         }
     };
     if ([NSThread isMainThread])

@@ -298,6 +298,47 @@ const char *CL_GetSafeRealViewEntityUserinfo(void)
 	return CL_GetSafeUserinfoForClientSlot(cl.realviewentity - 1);
 }
 
+static qboolean CL_UserinfoValueEnabled(const char *value)
+{
+	return value[0] && q_strcasecmp(value, "off") && q_strcasecmp(value, "0") &&
+		q_strcasecmp(value, "no") && q_strcasecmp(value, "n");
+}
+
+qboolean CL_UserinfoSpectating(const char *userinfo)
+{
+	char observer[16], star_observer[16], observing[64], spectator[16];
+
+	Info_GetKey(userinfo, "observer", observer, sizeof(observer));
+	Info_GetKey(userinfo, "*observer", star_observer, sizeof(star_observer));
+	Info_GetKey(userinfo, "observing", observing, sizeof(observing));
+	Info_GetKey(userinfo, "*spectator", spectator, sizeof(spectator));
+
+	return CL_UserinfoValueEnabled(observer) || CL_UserinfoValueEnabled(star_observer) ||
+		CL_UserinfoValueEnabled(observing) || atoi(spectator) > 0;
+}
+
+// Players on the server, without spectators. others, if given, receives how
+// many of them are not us.
+int CL_CountPlayers(int *others)
+{
+	int i, count = 0, other_count = 0;
+
+	for (i = 0; cl.scores && i < cl.maxclients; i++)
+	{
+		const scoreboard_t *score = &cl.scores[i];
+
+		if (!score->name[0] || score->spectator || score->frags == -99 ||
+			CL_UserinfoSpectating(score->userinfo))
+			continue;
+		count++;
+		if (i != cl.playerentity - 1)
+			other_count++;
+	}
+	if (others)
+		*others = other_count;
+	return count;
+}
+
 qboolean CL_ScoreboardNameHasReadyStatus(const char *name)
 {
 	static const char qfReady[6] = { 210, 229, 225, 228, 249, '\0' };
@@ -1114,6 +1155,7 @@ static void CL_DisconnectInternal(const char *transferhost)
 	countdown = false; // woods #clearcrxcountdown
 	cl.match_pause_time = 0; // woods
 	prediction_msg_shown = false; // woods #prednotify
+	Host_ClearDockPlayers (); // woods #playerbadge
 	V_ResetEffects ();
 }
 

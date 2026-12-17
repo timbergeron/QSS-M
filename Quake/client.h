@@ -521,6 +521,7 @@ typedef struct
 	int			teamscore[3];		// woods #hud_diff	
 	int			teamcolor[3];		// woods #hud_diff
 	int			realviewentity;		// woods #hud_diff
+	int			playerentity;		// woods #playerbadge first svc_setview after serverinfo: our own slot, whatever camera the mod picks later
 	int			matchinp;
 	int			notobserver;		// woods tool for detecting match participation
 	qboolean	eyecam;
@@ -792,6 +793,8 @@ void CL_PrintWrongGameDirWarning(void);
 const char *CL_GetSafeUserinfoForClientSlot(int playernum);
 const char *CL_GetSafeViewEntityUserinfo(void);
 const char *CL_GetSafeRealViewEntityUserinfo(void);
+qboolean CL_UserinfoSpectating(const char *userinfo);
+int CL_CountPlayers(int *others);
 qboolean CL_ScoreboardNameHasReadyStatus(const char *name);
 qboolean CL_LocalPlayerHasReadyStatus(void);
 struct qmodel_s *CL_CTFPugTranslateModel(struct qmodel_s *model);

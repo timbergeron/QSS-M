@@ -3504,6 +3504,80 @@ static void Host_UpdateDockBadge(void)
 	}
 }
 
+/*
+==================
+Host_UpdateDockPlayers - woods #playerbadge
+
+While the game is in the background, show how many players are on the server on
+the Dock or taskbar icon, as long as at least one of them is someone else. A
+new count has to hold for HOST_DOCKPLAYERS_SETTLE seconds, and the old one is
+kept through map changes, so reconnects and name bursts don't flicker.
+==================
+*/
+#define HOST_DOCKPLAYERS_POLL	0.25	// seconds between scoreboard scans
+#define HOST_DOCKPLAYERS_SETTLE	1.5		// seconds a new count must hold
+
+static int dockplayers_settled, dockplayers_settled_max;	// count to show in the background
+static int dockplayers_pending, dockplayers_pending_max;	// latest count, not yet settled
+static int dockplayers_shown, dockplayers_shown_max;		// last values sent to the shell
+
+void Host_UpdateDockPlayers(void)
+{
+	static double pending_since, next_poll;
+	double now = Sys_DoubleTime ();
+	int players;
+
+	if (cls.state == ca_connected && !cls.demoplayback && cls.signon == SIGNONS && now >= next_poll)
+	{
+		int others;
+
+		next_poll = now + HOST_DOCKPLAYERS_POLL;
+		players = CL_CountPlayers (&others);
+		if (!others)
+			players = 0;
+
+		if (players != dockplayers_pending || cl.maxclients != dockplayers_pending_max)
+		{
+			dockplayers_pending = players;
+			dockplayers_pending_max = cl.maxclients;
+			pending_since = now;
+		}
+		else if (now - pending_since >= HOST_DOCKPLAYERS_SETTLE)
+		{
+			dockplayers_settled = dockplayers_pending;
+			dockplayers_settled_max = dockplayers_pending_max;
+		}
+	}
+
+	players = VID_HasInputFocus () ? 0 : dockplayers_settled;
+	if (players != dockplayers_shown || (players && dockplayers_settled_max != dockplayers_shown_max))
+	{
+		dockplayers_shown = players;
+		dockplayers_shown_max = dockplayers_settled_max;
+		Sys_SetDockPlayers (players, dockplayers_settled_max);
+	}
+}
+
+/*
+==================
+Host_ClearDockPlayers - woods #playerbadge
+
+Forget the count when a connection ends. Going straight to another server or a
+local game never leaves a frame in the disconnected state, so this can't be
+noticed by polling.
+==================
+*/
+void Host_ClearDockPlayers(void)
+{
+	dockplayers_settled = dockplayers_settled_max = 0;
+	dockplayers_pending = dockplayers_pending_max = 0;
+	if (dockplayers_shown)
+	{
+		dockplayers_shown = 0;
+		Sys_SetDockPlayers (0, 0);
+	}
+}
+
 static qboolean CL_QueueClientStringCommand(const char *command)
 {
 	size_t needed;
@@ -4421,6 +4495,7 @@ void _Host_Frame (double time)
 		CDAudio_Update();
 		UpdateWindowTitle(); // github.com/andrei-drexler/ironwail (Show game summary in window title)
 		Host_UpdateDockBadge(); // woods -- show download progress in the platform shell UI
+		Host_UpdateDockPlayers(); // woods #playerbadge
 		Mapshot_Frame();		// completes lookups before presence reads the result
 		Discord_Frame();		// dispatch alerts and update presence after mapshot results
 		M_SettingsUndo_Frame();	// after this frame's key events, so the snapshot predates any menu change

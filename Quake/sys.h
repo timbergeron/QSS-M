@@ -109,15 +109,22 @@ qboolean Sys_UpdateWaitForParentExit(uintptr_t wait_token,
 	unsigned long fallback_pid, unsigned int timeout_ms);
 
 void Sys_SetDockProgress (float fraction, int port_probe);
-// Show platform download progress: macOS Dock badge or Windows taskbar strip.
+// Show platform download progress: macOS Dock badge, Windows taskbar strip or
+// Linux launcher progress bar.
 // fraction 0..1 shows progress; a negative value clears it.
-// port_probe selects "P" instead of "1" in the macOS progress badge.
-// No-op on other platforms or when the shell API is unavailable.
+// port_probe selects "P" instead of an arrow in the macOS progress badge.
+// No-op when the shell API is unavailable.
 
 void Sys_IncrementDockNotificationBadge (void);
-// Increment the macOS Dock or Windows taskbar notification count. The badge is
-// cleared when the game regains focus. No-op on other platforms.
+// Increment the Dock, taskbar or launcher notification count. The badge is
+// cleared when the game regains focus.
 void Sys_ClearDockNotificationBadge (void);
+
+void Sys_SetDockPlayers (int players, int maxplayers);
+// Show the server's player count in a ring that fills as the server does, or
+// clear it when players is 0. Progress replaces it on the macOS Dock icon, and
+// notifications replace it on the Windows taskbar. Linux launchers only take a
+// number, which notifications replace too.
 
 #if defined(_WIN32) // woods #disablecaps via ironwail
 void Sys_ActivateKeyFilter (qboolean active);

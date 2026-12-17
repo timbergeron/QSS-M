@@ -2885,10 +2885,19 @@ void Sys_Sleep (unsigned long msecs)
 	SDL_Delay (msecs);
 }
 
+#ifndef __APPLE__
+static qboolean launcher_unsent;	/* no session bus when the launcher state last changed */
+static void Sys_UpdateLauncher (void);
+#endif
+
 void Sys_SendKeyEvents (void)
 {
 	IN_Commands();		//ericw -- allow joysticks to add keys so they can be used to confirm SCR_ModalMessage
 	IN_SendKeyEvents();
+#ifndef __APPLE__
+	if (launcher_unsent)
+		Sys_UpdateLauncher ();
+#endif
 }
 
 int Sys_WaitForInputOrEvent (double timeout_seconds, void *wait_handle)
@@ -2909,39 +2918,185 @@ qboolean Sys_HasPendingActionInput (void)
 }
 
 #ifndef __APPLE__
-// macOS provides a real implementation in SDLMain.m (dock icon progress ring).
-// Elsewhere SDL publishes it to launchers that match our app id's .desktop file.
-void Sys_SetDockProgress (float fraction, int port_probe)
-{
-#if SDL_VERSION_ATLEAST(3, 4, 0)
-	SDL_Window *window = isDedicated ? NULL : (SDL_Window *)VID_GetWindow();
-	SDL_ProgressState state;
+/* macOS provides a real implementation in SDLMain.m. Elsewhere the Unity
+   launcher API, which KDE Plasma, Ubuntu's dock, Dash to Dock and others follow,
+   shows a number and a progress bar on the icon whose .desktop file matches our
+   app id.
 
-	(void)port_probe;
-	if (!window)
+   Docks drop an entry once its sender leaves the bus, and Dash to Dock replaces
+   all of one sender's properties with the next sender's. So everything goes out
+   together over one connection we keep, not through SDL's progress call, which
+   would use its own. libdbus is loaded at run time to stay optional. */
+typedef struct { void *opaque[16]; } qss_DBusIter;	/* DBusMessageIter is 14 words at most */
+
+static struct
+{
+	void *(*bus_get_private) (int type, void *error);
+	void (*connection_set_exit_on_disconnect) (void *conn, uint32_t exit);
+	uint32_t (*connection_get_is_connected) (void *conn);
+	void (*connection_close) (void *conn);
+	void (*connection_unref) (void *conn);
+	uint32_t (*connection_send) (void *conn, void *msg, uint32_t *serial);
+	void (*connection_flush) (void *conn);
+	uint32_t (*connection_read_write_dispatch) (void *conn, int timeout);
+	void *(*message_new_signal) (const char *path, const char *iface, const char *name);
+	void (*message_unref) (void *msg);
+	void (*message_iter_init_append) (void *msg, qss_DBusIter *iter);
+	uint32_t (*message_iter_append_basic) (qss_DBusIter *iter, int type, const void *value);
+	uint32_t (*message_iter_open_container) (qss_DBusIter *iter, int type, const char *sig, qss_DBusIter *sub);
+	uint32_t (*message_iter_close_container) (qss_DBusIter *iter, qss_DBusIter *sub);
+	void *conn;
+} launcher;
+
+static float		launcher_progress = -1.0f;	/* <0 when there is none */
+static unsigned int	launcher_notifications;
+static unsigned int	launcher_players;	/* shown only while there are no notifications */
+
+#define LAUNCHER_RETRY	30000	/* ms between attempts to reach the session bus */
+
+static qboolean Sys_LoadLauncher (void)
+{
+	static qboolean attempted, loaded;
+	SDL_SharedObject *lib;
+
+	if (attempted)
+		return loaded;
+	attempted = true;
+
+	lib = SDL_LoadObject ("libdbus-1.so.3");
+	if (!lib)
+		return false;
+
+#define LAUNCHER_SYM(name) \
+	if (!(launcher.name = (void *)SDL_LoadFunction (lib, "dbus_" #name))) \
+	{ \
+		SDL_UnloadObject (lib); \
+		return false; \
+	}
+	LAUNCHER_SYM (bus_get_private)
+	LAUNCHER_SYM (connection_set_exit_on_disconnect)
+	LAUNCHER_SYM (connection_get_is_connected)
+	LAUNCHER_SYM (connection_close)
+	LAUNCHER_SYM (connection_unref)
+	LAUNCHER_SYM (connection_send)
+	LAUNCHER_SYM (connection_flush)
+	LAUNCHER_SYM (connection_read_write_dispatch)
+	LAUNCHER_SYM (message_new_signal)
+	LAUNCHER_SYM (message_unref)
+	LAUNCHER_SYM (message_iter_init_append)
+	LAUNCHER_SYM (message_iter_append_basic)
+	LAUNCHER_SYM (message_iter_open_container)
+	LAUNCHER_SYM (message_iter_close_container)
+#undef LAUNCHER_SYM
+	loaded = true;
+	return true;
+}
+
+/* Connect to the session bus, or again if it went away. */
+static qboolean Sys_ConnectLauncher (void)
+{
+	static Uint64 next_attempt;
+	const Uint64 now = SDL_GetTicks ();
+
+	if (launcher.conn)
+	{
+		if (launcher.connection_get_is_connected (launcher.conn))
+			return true;
+		launcher.connection_close (launcher.conn);
+		launcher.connection_unref (launcher.conn);
+		launcher.conn = NULL;
+	}
+
+	if (now < next_attempt)
+		return false;
+	next_attempt = now + LAUNCHER_RETRY;
+
+	launcher.conn = launcher.bus_get_private (0 /* DBUS_BUS_SESSION */, NULL);
+	if (!launcher.conn)
+		return false;
+	launcher.connection_set_exit_on_disconnect (launcher.conn, false);
+	return true;
+}
+
+static void Sys_AddLauncherProperty (qss_DBusIter *props, const char *name, char type, const void *value)
+{
+	const char sig[2] = {type, 0};
+	qss_DBusIter entry, variant;
+
+	launcher.message_iter_open_container (props, 'e', NULL, &entry);
+	launcher.message_iter_append_basic (&entry, 's', &name);
+	launcher.message_iter_open_container (&entry, 'v', sig, &variant);
+	launcher.message_iter_append_basic (&variant, type, value);
+	launcher.message_iter_close_container (&entry, &variant);
+	launcher.message_iter_close_container (props, &entry);
+}
+
+static void Sys_UpdateLauncher (void)
+{
+	const char *uri = "application://com.quakeone.qssm.desktop";	/* the app id set in main_sdl.c */
+	const int64_t count = launcher_notifications ? launcher_notifications : launcher_players;
+	const uint32_t count_visible = count > 0;
+	const uint32_t urgent = launcher_notifications > 0;
+	const uint32_t progress_visible = launcher_progress >= 0.0f;
+	const double progress = progress_visible ? launcher_progress : 0.0;
+	qss_DBusIter args, props;
+	void *msg;
+
+	launcher_unsent = false;
+	if (isDedicated || (!launcher.conn && !count_visible && !progress_visible) || !Sys_LoadLauncher ())
+		return;
+	if (!Sys_ConnectLauncher ())
+	{
+		launcher_unsent = true;	/* Sys_SendKeyEvents tries again */
+		return;
+	}
+
+	msg = launcher.message_new_signal ("/com/quakeone/qssm", "com.canonical.Unity.LauncherEntry", "Update");
+	if (!msg)
 		return;
 
-	if (fraction < 0.0f)
-		state = SDL_PROGRESS_STATE_NONE;
-	else
-	{
-		state = fraction > 0.0f ? SDL_PROGRESS_STATE_NORMAL : SDL_PROGRESS_STATE_INDETERMINATE;
-		// launchers have no indeterminate display, so this also resets the bar to 0
-		SDL_SetWindowProgressValue(window, fraction);
-	}
-	if (SDL_GetWindowProgressState(window) != state)
-		SDL_SetWindowProgressState(window, state);
-#else
-	(void)fraction;
+	launcher.message_iter_init_append (msg, &args);
+	launcher.message_iter_append_basic (&args, 's', &uri);
+	launcher.message_iter_open_container (&args, 'a', "{sv}", &props);
+	Sys_AddLauncherProperty (&props, "count", 'x', &count);
+	Sys_AddLauncherProperty (&props, "count-visible", 'b', &count_visible);
+	Sys_AddLauncherProperty (&props, "urgent", 'b', &urgent);
+	Sys_AddLauncherProperty (&props, "progress", 'd', &progress);
+	Sys_AddLauncherProperty (&props, "progress-visible", 'b', &progress_visible);
+	launcher.message_iter_close_container (&args, &props);
+
+	launcher.connection_send (launcher.conn, msg, NULL);
+	launcher.connection_flush (launcher.conn);
+	launcher.message_unref (msg);
+	launcher.connection_read_write_dispatch (launcher.conn, 0);	/* discard anything the bus sent us */
+}
+
+void Sys_SetDockProgress (float fraction, int port_probe)
+{
 	(void)port_probe;
-#endif
+	launcher_progress = fraction;
+	Sys_UpdateLauncher ();
 }
 
 void Sys_IncrementDockNotificationBadge (void)
 {
+	if (launcher_notifications < UINT_MAX)
+		launcher_notifications++;
+	Sys_UpdateLauncher ();
 }
 
 void Sys_ClearDockNotificationBadge (void)
 {
+	if (!launcher_notifications)
+		return;
+	launcher_notifications = 0;
+	Sys_UpdateLauncher ();
+}
+
+void Sys_SetDockPlayers (int players, int maxplayers)
+{
+	(void)maxplayers;	/* launchers only take a number */
+	launcher_players = players > 0 ? players : 0;
+	Sys_UpdateLauncher ();
 }
 #endif
