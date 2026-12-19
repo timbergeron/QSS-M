@@ -88,7 +88,7 @@ module.exports = async function notifyDependencyUpdates({ github, context, core,
   const reviewNotes = [
     "This is a review notification only. Verify compatibility, licensing, and packaging before updating bundled files.",
   ];
-  if (unreported.some((change) => change.repository.startsWith("mingw"))) {
+  if (unreported.some((change) => /^(mingw|ucrt)/.test(change.repository))) {
     reviewNotes.push(
       "Do not replace Windows DLLs without checking ABI compatibility and the transitive runtime requirements documented in `Windows/codecs/README.md`."
     );

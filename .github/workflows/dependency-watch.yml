@@ -99,22 +99,22 @@ jobs:
         with:
           node-version: "24.18.0"
 
-      - name: Download current MSYS2 package indexes
+      # Only version numbers are compared, so the repository need not match the
+      # bundled DLLs' runtime. MSYS2 is retiring mingw32 and mingw64.
+      - name: Download current MSYS2 package index
         shell: bash
         run: |
           set -euo pipefail
-          for repository in mingw32 mingw64; do
-            database="$RUNNER_TEMP/$repository.db"
-            extracted="$RUNNER_TEMP/$repository-db"
-            mkdir -p "$extracted"
-            curl --fail --location --silent --show-error \
-              --retry 5 --retry-all-errors --connect-timeout 15 --max-time 120 \
-              --output "$database" \
-              "https://repo.msys2.org/mingw/$repository/$repository.db"
-            test -s "$database"
-            tar -xf "$database" -C "$extracted"
-            test -n "$(find "$extracted" -mindepth 2 -maxdepth 2 -name desc -print -quit)"
-          done
+          database="$RUNNER_TEMP/ucrt64.db"
+          extracted="$RUNNER_TEMP/ucrt64-db"
+          mkdir -p "$extracted"
+          curl --fail --location --silent --show-error \
+            --retry 5 --retry-all-errors --connect-timeout 15 --max-time 120 \
+            --output "$database" \
+            "https://repo.msys2.org/mingw/ucrt64/ucrt64.db"
+          test -s "$database"
+          tar -xf "$database" -C "$extracted"
+          test -n "$(find "$extracted" -mindepth 2 -maxdepth 2 -name desc -print -quit)"
 
       - name: Compare bundled and available packages
         shell: bash
@@ -130,8 +130,7 @@ jobs:
             .github/dependency-watch.json \
             . \
             "$RUNNER_TEMP/dependency-updates.json" \
-            "mingw32=$RUNNER_TEMP/mingw32-db" \
-            "mingw64=$RUNNER_TEMP/mingw64-db"
+            "ucrt64=$RUNNER_TEMP/ucrt64-db"
 
       - name: Find latest controller database snapshot
         id: controller-db

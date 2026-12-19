@@ -441,7 +441,7 @@ while playing, and onset latency against the SDL2 baseline measured with loopbac
 - `windows.yml` no longer installs the unused `libsdl2-dev`, and the MSYS2 diagnostics list SDL3 packages.
   Both MinGW paths build against the vendored SDL3 and ship its `SDL3.dll`.
 - Dependency watch: SDL3 3.4.16 against `mingw-w64-x86_64-sdl3` 3.4.16-1, the MSYS2 revision on
-  2026-09-13. MSYS2 has no i686 `sdl3` package (404), so only mingw64 is monitored. The DLL inventory
+  2026-09-13. MSYS2 has no i686 `sdl3` package (404), so only the x86_64 package is monitored. The DLL inventory
   root is `Windows/SDL3`.
 - Linux CI: `ubuntu-latest` is Ubuntu 24.04, which has no SDL3 package (Launchpad's first `libsdl3` is
   3.2.8 in 25.04). `.github/scripts/build-sdl3-linux.sh` fetches exactly the commit behind the release
