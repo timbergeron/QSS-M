@@ -1411,6 +1411,12 @@ reenter:
 	}
 
 	side = t1 < 0;
+	if (t1 == t2)
+	{
+		// A rounded subsegment can straddle a plane parallel to the sweep.
+		num = node->children[side];
+		goto reenter;
+	}
 
 	midf = t1 / (t1 - t2);
 	if (midf < p1f) midf = p1f;
@@ -1439,14 +1445,9 @@ reenter:
 		midf = (t1 - DIST_EPSILON) / (t1 - t2);
 	}
 
-	t1 = DoublePrecisionDotProduct (trace->plane.normal, ctx->start) - trace->plane.dist;
-	t2 = DoublePrecisionDotProduct (trace->plane.normal, ctx->end) - trace->plane.dist;
-	midf = (t1 - DIST_EPSILON) / (t1 - t2);
-
 	midf = CLAMP(0, midf, 1);
 	trace->fraction = midf;
 	trace->impact_node = num + 1;
-	VectorCopy (mid, trace->endpos);
 	VectorInterpolate(ctx->start, midf, ctx->end, trace->endpos);
 
 	return rht_impact;
@@ -2416,3 +2417,56 @@ trace_t SV_MoveWithLagOwner (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end,
 	return clip.trace;
 }
 
+/*
+==================
+SV_DropToFloor
+
+Moves ent down onto the floor. Returns false, leaving it in place, if there is
+none within 256 units or it is stuck in solid. From vkQuake ebefe83.
+==================
+*/
+qboolean SV_DropToFloor (edict_t *ent)
+{
+	vec3_t	end;
+	trace_t	trace;
+
+	VectorCopy (ent->v.origin, end);
+	end[2] -= 256;
+
+	trace = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, end, MOVE_NORMAL, ent);
+
+	if (trace.fraction == 1 || trace.allsolid)
+		return false;
+
+	// Original maps rely on dropping out of solid, but the FTE hull walk can also
+	// cross adjoining solid leaves into a different room (vkQuake #787). For
+	// ambiguous spawns, keep Quake's decision about escaping the world.
+	if (trace.startsolid)
+	{
+		edict_t		*world = qcvm->edicts;
+		qmodel_t	*brushmodel = NULL;
+		hull_t		*hull;
+		vec3_t		offset, start_l, end_l;
+		trace_t		worldtrace;
+
+		hull = SV_HullForEntityAtOrigin (world, ent->v.mins, ent->v.maxs, world->v.origin,
+			world->v.mins, world->v.maxs, offset, &brushmodel);
+		VectorSubtract (ent->v.origin, offset, start_l);
+		VectorSubtract (end, offset, end_l);
+
+		memset (&worldtrace, 0, sizeof(worldtrace));
+		worldtrace.fraction = 1;
+		worldtrace.allsolid = true;
+		SV_SlowRecursiveHullCheck (hull, hull->firstclipnode, 0, 1, start_l, end_l, &worldtrace);
+		if (worldtrace.allsolid)
+			return false;
+	}
+
+	VectorCopy (trace.endpos, ent->v.origin);
+	SV_LinkEdict (ent, false);
+	ent->v.flags = (int)ent->v.flags | FL_ONGROUND;
+	if (trace.ent)
+		ent->v.groundentity = EDICT_TO_PROG(trace.ent);
+	SV_PushCache_RefreshEdict (ent);
+	return true;
+}

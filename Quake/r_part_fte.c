@@ -709,8 +709,8 @@ reenter:
 	}
 	else
 	{
-		t1 = DotProduct (plane->normal, p1) - plane->dist;
-		t2 = DotProduct (plane->normal, p2) - plane->dist;
+		t1 = DoublePrecisionDotProduct (plane->normal, p1) - plane->dist;
+		t2 = DoublePrecisionDotProduct (plane->normal, p2) - plane->dist;
 	}
 
 	/*if its completely on one side, resume on that side*/
@@ -734,11 +734,18 @@ reenter:
 	}
 	else
 	{
-		t1 = DotProduct (plane->normal, ctx->start) - plane->dist;
-		t2 = DotProduct (plane->normal, ctx->end) - plane->dist;
+		// Match the side tests above so an endpoint near the plane stays on the same side.
+		t1 = DoublePrecisionDotProduct (plane->normal, ctx->start) - plane->dist;
+		t2 = DoublePrecisionDotProduct (plane->normal, ctx->end) - plane->dist;
 	}
 
 	side = t1 < 0;
+	if (t1 == t2)
+	{
+		// A rounded subsegment can straddle a plane parallel to the sweep.
+		num = node->children[side];
+		goto reenter;
+	}
 
 	midf = t1 / (t1 - t2);
 	if (midf < p1f) midf = p1f;
@@ -767,15 +774,11 @@ reenter:
 		midf = (t1 - DIST_EPSILON) / (t1 - t2);
 	}
 
-	t1 = DotProduct (trace->plane.normal, ctx->start) - trace->plane.dist;
-	t2 = DotProduct (trace->plane.normal, ctx->end) - trace->plane.dist;
-	midf = (t1 - DIST_EPSILON) / (t1 - t2);
 	if (midf < 0)
 		midf = 0;
 	if (midf > 1)
 		midf = 1;
 	trace->fraction = midf;
-	VectorCopy (mid, trace->endpos);
 	VectorInterpolate(ctx->start, midf, ctx->end, trace->endpos);
 
 	return rht_impact;

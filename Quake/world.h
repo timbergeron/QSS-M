@@ -82,6 +82,9 @@ int SV_PointContents (vec3_t p);
 
 edict_t	*SV_TestEntityPosition (edict_t *ent);
 
+qboolean SV_DropToFloor (edict_t *ent);
+// lands ent on the floor below it, false if there isn't one in reach
+
 #define CONTENTMASK_FROMQ1(c) (1u<<(-(c)))
 #define CONTENTMASK_ANYSOLID (CONTENTMASK_FROMQ1(CONTENTS_SOLID) | CONTENTMASK_FROMQ1(CONTENTS_CLIP))
 #define FTE_CONTENTS_PLAYERCLIP 0x00010000u
