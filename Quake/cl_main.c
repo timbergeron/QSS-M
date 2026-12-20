@@ -1915,6 +1915,46 @@ static qboolean CL_EntitySnappedOrStepJumped(const entity_t* ent)
 
 /*
 ===============
+CL_OnPlatform
+
+Whether the view player stands on this brush entity. Servers send onground but
+not groundentity, so check the standing hull at the latest snapshot, where the
+order entities interpolate in doesn't matter. From vkQuake 0271936.
+===============
+*/
+static qboolean CL_OnPlatform (const entity_t *player, const entity_t *ent)
+{
+	const float	tolerance = 0.25f;	// both origins can be rounded to eighths independently
+	qmodel_t	*model = ent->model;
+	hull_t		*hull;
+	vec3_t		start, end;
+	trace_t		trace;
+	int			i;
+
+	if (model->type != mod_brush || model->needload || ent->netstate.tagentity ||
+		ent->msg_angles[0][0] || ent->msg_angles[0][1] || ent->msg_angles[0][2])
+		return false;
+	hull = &model->hulls[1];
+	if (!hull->clipnodes)
+		return false;
+
+	VectorSubtract (player->msg_origins[0], ent->msg_origins[0], start);
+	VectorCopy (start, end);
+	start[2] += tolerance;
+	end[2] -= tolerance;
+	for (i = 0; i < 3; i++)
+		if (start[i] + hull->clip_maxs[i] < model->mins[i] || end[i] + hull->clip_mins[i] > model->maxs[i])
+			return false;
+
+	memset (&trace, 0, sizeof(trace));
+	trace.fraction = 1;
+	trace.allsolid = true;
+	SV_RecursiveHullCheck (hull, start, end, &trace, CONTENTMASK_ANYSOLID);
+	return !trace.startsolid && trace.fraction < 1 && trace.plane.normal[2] > 0.7f;
+}
+
+/*
+===============
 CL_RocketTrail - woods (ironwail) #pemission
 Rate-limiting wrapper over R_RocketTrail
 ===============
@@ -2690,6 +2730,11 @@ void CL_RefreshLiveLerpAngles (void)
 	}
 }
 
+// What CL_ViewCrouch needs to know about the view player's ride. Running totals,
+// so the native and CSQC crouch states each take in every change exactly once.
+static double		view_platform_z;	// rendered height gained from supporting platforms
+static unsigned int	view_snaps;			// times the view player was placed without moving there
+
 void CL_RelinkEntities (void)
 {
 	entity_t	*ent;
@@ -2702,6 +2747,7 @@ void CL_RelinkEntities (void)
 	int			modelflags;
 	qboolean	hidden_viewentity;
 	qboolean	jumped, classic_trail;
+	const entity_t	*rider = NULL;	// view player, until the platform under it is found
 	qmodel_t	*model; // woods #r2g
 
 // determine partial update time
@@ -2755,6 +2801,11 @@ void CL_RelinkEntities (void)
 			cl.active_entities_valid = true;
 		}
 	}
+
+	// cl.onground isn't checked here: prediction only updates it once the loop gets to the player
+	if (cl.viewentity > 0 && cl.viewentity < cl.num_entities &&
+		cl.entities[cl.viewentity].model && cl.entities[cl.viewentity].msgtime == cl.mtime[0])
+		rider = &cl.entities[cl.viewentity];
 
 // start on the entity after the world
 	for (active_idx = 0; active_idx < (cl.active_entities_valid ? cl.num_active_entities : cl.num_entities - 1); active_idx++)
@@ -2811,7 +2862,14 @@ void CL_RelinkEntities (void)
 					jumped = true;
 			}
 			if (i == cl.viewentity)
+			{
 				PMCL_SetLegacyGlobals(ent, predicted);
+				if (jumped)
+				{
+					view_snaps++;
+					view_platform_z = 0;	// keeps the total small: a snap discards it anyway
+				}
+			}
 		}
 		classic_trail = false;
 
@@ -2839,6 +2897,16 @@ void CL_RelinkEntities (void)
 		{
 			VectorCopy (ent->origin, oldorg);
 			PScript_DelinkTrailstate(&ent->trailstate);
+		}
+
+		// smooth only steps relative to the rendered deck. The first platform found is
+		// enough: at a seam between two, both carry the player by the same amount.
+		// bobbing pickups aren't platforms, and oldorg has their bob in it.
+		if (rider && ent != rider && ent->origin[2] != oldorg[2] &&
+			!(modelflags & EF_ROTATE) && CL_OnPlatform (rider, ent))
+		{
+			view_platform_z += ent->origin[2] - oldorg[2];
+			rider = NULL;
 		}
 
 // rotate binary objects locally
@@ -3163,11 +3231,19 @@ float CL_ViewCrouch (const vec3_t origin, qboolean onground, qboolean csqc)
 	{
 		vec3_t oldorigin;
 		float oldz, extracrouch, crouchspeed, offset;
+		double platform_z;
+		unsigned int snaps;
 	} crouchstate_t;
 	static crouchstate_t native = {.crouchspeed = 80}, scripted = {.crouchspeed = 80};
 	crouchstate_t *state = csqc ? &scripted : &native;
-	float		steptime;
+	float		steptime, platform_dz;
+	qboolean	snapped;
 	vec3_t		odiff;
+
+	platform_dz = view_platform_z - state->platform_z;
+	state->platform_z = view_platform_z;
+	snapped = state->snaps != view_snaps;
+	state->snaps = view_snaps;
 
 	if (!cl.entities || cl.viewentity < 1 || cl.viewentity >= cl.num_entities)
 	{
@@ -3181,7 +3257,7 @@ float CL_ViewCrouch (const vec3_t origin, qboolean onground, qboolean csqc)
 		steptime = 0;
 
 	VectorSubtract (origin, state->oldorigin, odiff);
-	if (DotProduct (odiff, odiff) > 48 * 48)
+	if (snapped || DotProduct (odiff, odiff) > 48 * 48)
 	{
 		state->oldz = origin[2];
 		state->extracrouch = 0;
@@ -3191,6 +3267,11 @@ float CL_ViewCrouch (const vec3_t origin, qboolean onground, qboolean csqc)
 		return 0;
 	}
 	VectorCopy (origin, state->oldorigin);
+
+	// Ride along with the platform, or a lift faster than crouchspeed looks like
+	// endless stairs. Going down only matters to a step still being smoothed.
+	if (onground && (platform_dz > 0 || state->offset < 0))
+		state->oldz += platform_dz;
 
 	if (!noclip_anglehack && onground && origin[2] - state->oldz > 0)
 	{
