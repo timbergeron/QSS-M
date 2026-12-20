@@ -38,3 +38,15 @@ The licenses are unchanged.
   `libgcc_s_dw2-1.dll` import resolves against the bundled runtime. `zlib.h`
   is byte-identical to the package header.
 - Native Windows testing requires Windows; the macOS refresh host cannot run it.
+
+## December 20 follow-up
+
+- **libmikmod:** Windows static builds use 3.3.17. The source archive
+  matches the [MSYS2 recipe](https://github.com/msys2/MINGW-packages/blob/master/mingw-w64-libmikmod/PKGBUILD);
+  its public header changes only the revision macro and its license files
+  are unchanged. The legacy 3.3.16 MSVCRT DLLs and matching headers stay
+  paired; the MSYS2 3.3.17 binaries are not MSVCRT replacements.
+- **GnuTLS:** The MSYS2 3.8.14-2 rebuild
+  [enables leancrypto for non-MINGW64 targets](https://github.com/msys2/MINGW-packages/commit/b1f6faff62e5ec4dededf699d4e268608ed12fa0).
+  The source archive is unchanged and QSS-M builds with
+  `--without-leancrypto`, so only the monitor's package baseline changes.

@@ -47,10 +47,10 @@
   {
     "name": "libmikmod",
     "source": "mikmod",
-    "vendored": "3.3.16",
+    "vendored": "3.3.17",
     "dlls": ["Windows/codecs/x86/libmikmod-3.dll", "Windows/codecs/x64/libmikmod-3.dll"],
     "packages": [
-      { "repository": "ucrt64", "name": "mingw-w64-ucrt-x86_64-libmikmod", "baseline": "3.3.16-1" }
+      { "repository": "ucrt64", "name": "mingw-w64-ucrt-x86_64-libmikmod", "baseline": "3.3.17-1" }
     ]
   },
   {
@@ -162,7 +162,7 @@
     "vendored": "3.8.14",
     "dlls": [],
     "packages": [
-      {"repository": "ucrt64", "name": "mingw-w64-ucrt-x86_64-gnutls", "baseline": "3.8.14-1"}
+      {"repository": "ucrt64", "name": "mingw-w64-ucrt-x86_64-gnutls", "baseline": "3.8.14-2"}
     ]
   }
 ]
