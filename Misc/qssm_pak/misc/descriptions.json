@@ -1126,7 +1126,7 @@
   {
    "name": "cl_lowlatency",
    "short": "Reduces input and network delay on remote servers. 0 off, 1 on, 2 adds server-tick timing",
-   "long": "Mode 1 sends moves to remote servers independently of the render frame rate and reads fresh input right before sending and rendering. Mode 2 also times sends to the server's tick when the server supports PEXT2 and the connection is steady enough. Has no effect on local games or demos"
+   "long": "Mode 1 sends moves to remote servers independently of the render frame rate and reads fresh input right before sending and rendering. Mode 2 also times sends to the server's tick when the server supports PEXT2 and the connection is steady enough. Local games only get the fresher input, and demos are unaffected"
   },
   {
    "name": "cl_lowlatency_status",

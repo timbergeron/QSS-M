@@ -709,6 +709,18 @@ qboolean NET_QSocketHasSustainedPacketLoss(const qsocket_t *s, int min_loss_pct,
 	return NET_QSocketGetPacketLoss(s) >= min_loss_pct;
 }
 
+#ifndef _WIN32
+/* Only Datagram connections own a UDP socket; the others leave the field at 0. */
+static qboolean NET_QSocketHasUDPSocket(const qsocket_t *s)
+{
+	return s && !s->disconnected && !s->isvirtual && s->socket != INVALID_SOCKET &&
+		s->driver >= 0 && s->driver < net_numdrivers &&
+		!strcmp (net_drivers[s->driver].name, "Datagram");
+}
+#endif
+
+/* Something Sys_WaitForInputOrEvent can wait on, or NULL. An event handle on
+ * Windows, elsewhere the socket descriptor + 1. */
 void *NET_QSocketGetReadEvent(const qsocket_t *s)
 {
 #ifdef _WIN32
@@ -716,8 +728,7 @@ void *NET_QSocketGetReadEvent(const qsocket_t *s)
 		return NULL;
 	return WINS_GetReadEvent(s->socket);
 #else
-	(void)s;
-	return NULL;
+	return NET_QSocketHasUDPSocket(s) ? (void *)((intptr_t)s->socket + 1) : NULL;
 #endif
 }
 
@@ -735,8 +746,8 @@ qboolean NET_QSocketHasPendingRead(const qsocket_t *s)
 		return false;
 	return WINS_HasPendingRead(s->socket);
 #else
-	(void)s;
-	return false;
+	int avail = 0;
+	return NET_QSocketHasUDPSocket(s) && ioctl (s->socket, FIONREAD, &avail) == 0 && avail > 0;
 #endif
 }
 

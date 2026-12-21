@@ -735,6 +735,7 @@ int  CL_ReadFromServerPackets (qboolean advance_time, qboolean update_oldtime);
 int  CL_FinishReadFromServer (void);
 void CL_FlushReliable (void);
 void CL_NoteServerSnapshot (double svtime, double wall_now);
+void CL_LowLatency_f (cvar_t *var);
 void CL_NoteCmdSent (int seq, double wall_now);
 void CL_NoteCmdAck (int seq, double wall_now);
 double CL_ComputeSendPhaseCorrection (double send_wall, double net_interval);

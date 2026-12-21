@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 host_src = (ROOT / "Quake/host.c").read_text(encoding="utf-8", errors="replace")
 cl_main_src = (ROOT / "Quake/cl_main.c").read_text(encoding="utf-8", errors="replace")
 cl_input_src = (ROOT / "Quake/cl_input.c").read_text(encoding="utf-8", errors="replace")
+sys_unix_src = (ROOT / "Quake/sys_sdl_unix.c").read_text(encoding="utf-8", errors="replace")
 net_main_src = (ROOT / "Quake/net_main.c").read_text(encoding="utf-8", errors="replace")
 net_dgrm_src = (ROOT / "Quake/net_dgrm.c").read_text(encoding="utf-8", errors="replace")
 in_sdl_src = (ROOT / "Quake/in_sdl.c").read_text(encoding="utf-8", errors="replace")
@@ -67,6 +68,9 @@ for field in ("reliable_min_rtt_cur", "reliable_min_rtt_prev",
               "lastSendWallTime"):
     assert f"sock->{field} = 0;" in new_qsocket_src, f"NET_NewQSocket must reset {field}"
 
+assert "Cvar_SetCallback (&cl_lowlatency, CL_LowLatency_f);" in host_src, \
+       "changing cl_lowlatency must restart the phase tracking"
+
 phase_state = cl_main_src[cl_main_src.index("#define CL_PHASE_CMD_RING"):]
 phase_state = phase_state[:phase_state.index("static cl_phase_state_t cl_phase;")] + "static cl_phase_state_t cl_phase;\n"
 
@@ -93,6 +97,7 @@ production = "\n".join([
     extract_function(cl_main_src, "void CL_NoteServerSnapshot (double svtime, double wall_now)"),
     extract_function(cl_main_src, "void CL_NoteCmdSent (int seq, double wall_now)"),
     extract_function(cl_main_src, "void CL_NoteCmdAck (int seq, double wall_now)"),
+    extract_function(cl_main_src, "void CL_LowLatency_f (cvar_t *var)"),
     extract_function(cl_main_src, "static double CL_PhaseIdle (cl_phase_status_t status)"),
     extract_function(cl_main_src, "double CL_ComputeSendPhaseCorrection (double send_wall, double net_interval)"),
     extract_function(cl_input_src, "float CL_KeyState (kbutton_t *key, qboolean isfinal)"),
@@ -1001,6 +1006,7 @@ typedef struct
 	double	hitch_every, hitch_len;
 	double	t_work;
 	double	seconds, settle;
+	double	sv_uptime;		/* server time is sent as a float, so this costs precision */
 } link_t;
 
 typedef struct
@@ -1077,7 +1083,7 @@ static link_result_t run_link (const link_t *l, int mode, uint32_t seed)
 			{
 				if (ack > 0)
 					CL_NoteCmdAck (ack, seen_at);
-				CL_NoteServerSnapshot (0.1 + shown * srv_dt, seen_at);
+				CL_NoteServerSnapshot ((float)(l->sv_uptime + 0.1 + shown * srv_dt), seen_at);
 			}
 			shown++;
 		}
@@ -1182,6 +1188,34 @@ static void test_link_rtt_estimate_does_not_drift (void)
 		check_link ("steady link", b.wait < a.wait - 2.5 && b.missed < 0.05 &&
 			b.est > l.rtt * 1000.0 - 0.1 && b.est < l.rtt * 1000.0 + 1.5 && b.locked > 90.0, &a, &b);
 	}
+}
+
+static void test_link_long_map_uptime (void)
+{
+	/* Dedicated servers can sit on one map all day. */
+	const double hours[] = {2.0, 5.0, 10.0, 20.0};
+	unsigned i;
+
+	for (i = 0; i < sizeof (hours) / sizeof (hours[0]); i++)
+	{
+		link_t l = steady_link ();
+		link_result_t a, b;
+		l.sv_uptime = hours[i] * 3600.0;
+		a = average_link (&l, 1, 8);
+		b = average_link (&l, 2, 8);
+		check_link ("long map uptime", b.wait < a.wait - 1.5 && b.missed < 0.1 && b.locked > 80.0, &a, &b);
+	}
+}
+
+static void test_mode_change_starts_over (void)
+{
+	link_t l = steady_link ();
+
+	(void)run_link (&l, 2, 3);
+	cl_phase.arm = PHASE_ARM_HOLD_FREE;
+	cl_phase.hold_until = 1e9;
+	CL_LowLatency_f (&cl_lowlatency);
+	assert (cl_phase.arm == PHASE_ARM_ADAPT && cl_phase.pext_est_rtt == 0.0 && cl_phase.stable_snaps == 0);
 }
 
 static void test_link_rtt_changes (void)
@@ -1496,6 +1530,8 @@ int main (void)
 	test_jitter_sweep_no_regression ();
 	test_negative_accum_disable_isolation_no_stall ();
 	test_link_rtt_estimate_does_not_drift ();
+	test_link_long_map_uptime ();
+	test_mode_change_starts_over ();
 	test_link_rtt_changes ();
 	test_link_uplink_jitter ();
 	test_link_gusty_jitter ();
@@ -1505,6 +1541,75 @@ int main (void)
 	test_link_double_rate ();
 	test_jitter_hysteresis ();
 	puts ("net_scheduler: all checks passed");
+	return 0;
+}
+'''
+
+
+# The Unix wait against a real socket: early wakeup for a packet, no oversleep
+# without one, and no descriptor mix-ups. Not built on Windows.
+unix_wait = r'''
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+#ifdef __sun
+#include <sys/filio.h>
+#endif
+typedef int qboolean;
+#define INVALID_SOCKET (-1)
+#define SYS_WAIT_TIMEOUT 0
+#define SYS_WAIT_EVENT 1
+#define q_min(a,b) ((a) < (b) ? (a) : (b))
+typedef struct { int disconnected, isvirtual, socket, driver; } qsocket_t;
+static struct { const char *name; } net_drivers[] = {{"Loopback"}, {"Datagram"}, {"ICE"}};
+static const int net_numdrivers = 3;
+static double Sys_DoubleTime (void)
+{
+	struct timespec t;
+	clock_gettime (CLOCK_MONOTONIC, &t);
+	return t.tv_sec + t.tv_nsec * 1e-9;
+}
+''' + "\n".join([
+    extract_function(sys_unix_src, "int Sys_WaitForInputOrEvent (double timeout_seconds, void *wait_handle)"),
+    extract_function(net_main_src, "static qboolean NET_QSocketHasUDPSocket(const qsocket_t *s)"),
+    extract_function(net_main_src, "void *NET_QSocketGetReadEvent(const qsocket_t *s)"),
+    extract_function(net_main_src, "qboolean NET_QSocketHasPendingRead(const qsocket_t *s)"),
+]) + r'''
+int main (void)
+{
+	qsocket_t s = {0, 0, 0, 1}, ice = {0, 0, 0, 2};
+	double start, over = 1.0;
+	int fds[2], i;
+
+	assert (!NET_QSocketGetReadEvent (NULL) && !NET_QSocketGetReadEvent (&ice));
+	assert (Sys_WaitForInputOrEvent (0.01, NULL) == -1);
+	assert (socketpair (AF_UNIX, SOCK_DGRAM, 0, fds) == 0);
+	s.socket = fds[0];
+	assert (!NET_QSocketHasPendingRead (&s));
+
+	/* Best of several: a loaded machine can delay any one wakeup. */
+	for (i = 0; i < 20; i++)
+	{
+		start = Sys_DoubleTime ();
+		assert (Sys_WaitForInputOrEvent (0.006, NET_QSocketGetReadEvent (&s)) == SYS_WAIT_TIMEOUT);
+		over = q_min (over, Sys_DoubleTime () - start - 0.006);
+	}
+	assert (over > -0.0005 && over < 0.0005);
+
+	assert (send (fds[1], "x", 1, 0) == 1);
+	assert (NET_QSocketHasPendingRead (&s));
+	assert (Sys_WaitForInputOrEvent (5.0, NET_QSocketGetReadEvent (&s)) == SYS_WAIT_EVENT);
+	s.disconnected = 1;
+	assert (!NET_QSocketGetReadEvent (&s) && !NET_QSocketHasPendingRead (&s));
+	puts ("net_scheduler: unix socket wait passed");
 	return 0;
 }
 '''
@@ -1521,6 +1626,10 @@ def main():
             check=True,
         )
         subprocess.run([str(exe)], check=True)
+        if os.name != "nt":
+            src.write_text(unix_wait, encoding="utf-8")
+            subprocess.run([cc, "-O2", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
 
 
 if __name__ == "__main__":

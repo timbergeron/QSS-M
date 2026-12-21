@@ -2904,11 +2904,35 @@ void Sys_SendKeyEvents (void)
 #endif
 }
 
+/* Waits on the socket only: input is picked up by the caller's next wakeup. */
 int Sys_WaitForInputOrEvent (double timeout_seconds, void *wait_handle)
 {
-	(void)timeout_seconds;
-	(void)wait_handle;
-	return -1;
+	int fd = (int)(intptr_t)wait_handle - 1;	// see NET_QSocketGetReadEvent
+	double deadline = Sys_DoubleTime () + timeout_seconds;
+	double left;
+
+	if (fd < 0 || fd >= FD_SETSIZE)
+		return -1;
+
+	/* macOS oversleeps in proportion to the timeout, so close in on the deadline
+	 * in short steps and leave the last bit to the caller's precise delay. */
+	while ((left = deadline - Sys_DoubleTime ()) > 0.0003)
+	{
+		struct timeval tv;
+		fd_set readfds;
+		int ret;
+
+		FD_ZERO (&readfds);
+		FD_SET (fd, &readfds);
+		tv.tv_sec = 0;
+		tv.tv_usec = (int)(q_min (0.001, left * 0.5) * 1000000.0);
+		ret = select (fd + 1, &readfds, NULL, NULL, &tv);
+		if (ret > 0)
+			return SYS_WAIT_EVENT;
+		if (ret < 0 && errno != EINTR)
+			return -1;
+	}
+	return SYS_WAIT_TIMEOUT;
 }
 
 qboolean Sys_HasPendingInput (void)

@@ -8116,6 +8116,9 @@ void CL_NoteServerSnapshot (double svtime, double wall_now)
 		{
 			double interval = cl_phase.srv_interval;
 			int ticks = (interval > 0.0) ? (int)(dt_sv / interval + 0.5) : 0;
+			/* Server time is sent as a float, whose steps reach 2 ms after 4.5
+			 * hours on a map and 4 ms after 9. That rounding isn't jitter. */
+			double grain = nextafterf ((float)svtime, INFINITY) - (float)svtime;
 
 			if (interval <= 0.0)
 			{
@@ -8124,11 +8127,12 @@ void CL_NoteServerSnapshot (double svtime, double wall_now)
 				cl_phase.stable_snaps = 1;
 			}
 			/* A gap of a few whole ticks is lost snapshots, unless it keeps up. */
-			else if (ticks >= 1 && ticks <= 4 && fabs (dt_sv - ticks * interval) <= interval * 0.15 &&
+			else if (ticks >= 1 && ticks <= 4 && fabs (dt_sv - ticks * interval) <= interval * 0.15 + grain &&
 				(ticks == 1 || ++cl_phase.skipped_snaps < 4))
 			{
-				double jitter = q_min (fabs (dt_wall - dt_sv), 0.015);
-				cl_phase.srv_interval = interval * 0.9 + dt_sv / ticks * 0.1;
+				double jitter = CLAMP (0.0, fabs (dt_wall - dt_sv) - grain, 0.015);
+				double blend = (grain > 0.0005) ? 0.1 * 0.0005 / grain : 0.1;
+				cl_phase.srv_interval = interval + (dt_sv / ticks - interval) * blend;
 				/* Asymmetric EMA: react quickly to jitter spikes and decay slowly
 				 * so genuinely jittery links do not flicker steering on during brief
 				 * calm runs and park sends near the tick cliff. */
@@ -8310,13 +8314,7 @@ double CL_ComputeSendPhaseCorrection (double send_wall, double net_interval)
 	 * measure RTT + T_work + w2srv directly and absorb busy-server T_work via
 	 * cliff recovery, whereas classic NQ has no per-move ack feedback. */
 	if (cl_lowlatency.value < 2)
-	{
-		if (cl_phase.arm != PHASE_ARM_ADAPT)	// turning it back on tries again
-			CL_PhaseSetArm (PHASE_ARM_ADAPT, send_wall);
-		cl_phase.hold_time = 0.0;
-		cl_phase.extra_margin = 0.0;
 		return CL_PhaseIdle (PHASE_OFF_MODE);
-	}
 	if (sv.active || cls.demoplayback || cls.state != ca_connected || cls.signon != SIGNONS)
 		return CL_PhaseIdle (PHASE_OFF_SESSION);
 	if (pq_lag.value)
@@ -8447,6 +8445,14 @@ double CL_ComputeSendPhaseCorrection (double send_wall, double net_interval)
 	return CLAMP (-0.0015, freq_comp + err * 0.35, 0.0015);
 }
 
+/* Nothing is measured while the mode is 0, so what was learned before may be
+ * stale. Start over, which also retries a link steering had given up on. */
+void CL_LowLatency_f (cvar_t *var)
+{
+	(void)var;
+	memset (&cl_phase, 0, sizeof (cl_phase));
+}
+
 /* cl_lowlatency_status: what the send scheduler is doing, and why */
 static void CL_LowLatencyStatus_f (void)
 {
@@ -8481,8 +8487,14 @@ static void CL_LowLatencyStatus_f (void)
 	if (!live)
 	{
 		name = "OFF";
-		reason = host_netinterval > 0.f ? "rendering is slower than the send rate" :
-			"host_maxfps 1 to 72 ties sending to rendering";
+		if (host_netinterval <= 0.f)
+			reason = "host_maxfps 1 to 72 ties sending to rendering";
+		else if (Host_IdleFrameInterval () > 0)
+			reason = "cl_idlefps is limiting an idle, paused or background window";
+		else if (host_timescale.value > 0 || host_framerate.value > 0)
+			reason = "host_timescale or host_framerate is set";
+		else
+			reason = "rendering is slower than the send rate";
 	}
 	else if (status == PHASE_OFF_FALLBACK)
 		reason = cl_phase.arm == PHASE_ARM_TRY_FREE ? "measuring delivery without steering" :

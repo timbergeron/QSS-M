@@ -81,6 +81,7 @@ void Sys_SendKeyEvents (void);
 #define SYS_WAIT_INPUT		2
 
 int Sys_WaitForInputOrEvent (double timeout_seconds, void *wait_handle);
+// wait_handle comes from NET_QSocketGetReadEvent. Returns -1 if it can't wait on anything.
 qboolean Sys_HasPendingInput (void);
 qboolean Sys_HasPendingActionInput (void);
 

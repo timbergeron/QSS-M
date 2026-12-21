@@ -1147,6 +1147,7 @@ void Host_InitLocal (void)
 	Cvar_RegisterVariable (&host_maxfps); //johnfitz
 	Cvar_RegisterVariable (&cl_idlefps); // #idlefps
 	Cvar_RegisterVariable (&cl_lowlatency);
+	Cvar_SetCallback (&cl_lowlatency, CL_LowLatency_f);
 	Cvar_SetCallback (&host_maxfps, Max_Fps_f);
 	Cvar_SetCompletion (&host_maxfps, Max_Fps_Completion_f);
 	Cvar_RegisterVariable (&host_timescale); //johnfitz
