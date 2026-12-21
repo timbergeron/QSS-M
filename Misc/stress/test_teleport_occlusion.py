@@ -15,7 +15,10 @@ checks that:
 * refraction sharing pairs a slab's back face with the nearest parallel face in
   front of it (not too far, overlapping on screen, in front of the eye),
   widens that face's screen area and visibility to cover it, and a group only
-  skips while every face in it is hidden.
+  skips while every face in it is hidden;
+* an earlier image is reused only while it holds what the view shows on the
+  plane, and visible images take turns redrawing: evenly spread and never old
+  at high frame rates, all of them in every view at low ones.
 
 Compile with CC, or run from a Visual Studio developer shell on Windows.
 """
@@ -79,6 +82,8 @@ typedef unsigned char byte;
 static struct { vec3_t vieworg; } r_refdef;
 static byte teleport_vis[64 * 2 * 4];
 static int teleport_pvsbytes = 4;
+static double realtime;
+static struct { double time; } cl;
 '''
 source += defines + "\n" + plane_type + r'''
 static teleport_plane_t teleport_planes[MAX_TELEPORT_PLANES];
@@ -95,7 +100,12 @@ for decl in ("static qboolean R_TeleportScreenBounds (",
              "static GLuint R_TeleportFaceQuery (",
              "static qboolean R_TeleportRectsOverlap (",
              "static void R_TeleportSharePlanes (",
-             "static qboolean R_TeleportGroupHidden ("):
+             "static qboolean R_TeleportGroupHidden (",
+             "static qboolean R_TeleportPasses (",
+             "static qboolean R_TeleportUnseen (",
+             "static qboolean R_TeleportImageCovers (",
+             "static double R_TeleportImageAge (",
+             "static void R_TeleportScheduleImages ("):
     source += function(decl) + "\n"
 source += r'''
 /* perspective looking down +x from the origin: clip = (y, z, -, x) */
@@ -274,12 +284,138 @@ static void sharing(void) {
     teleport_planes[1].imageframe[1] = 200;
     CHECK(R_TeleportGroupHidden(1, 3), "with both images recent a hidden style 3 group may skip");
 }
+/* setup_view's camera moved to (x,y) and turned by an angle in degrees */
+static void camera(float *m, float x, float y, float degrees) {
+    float c = cosf(degrees * 0.0174532925f), s = sinf(degrees * 0.0174532925f);
+    memset(m, 0, sizeof(mat4_t));
+    m[0] = -s; m[4] = c; m[12] = s * x - c * y;
+    m[9] = 1;
+    m[3] = c; m[7] = s; m[15] = -c * x - s * y;
+}
+/* a wall at x=100 facing the eye, with its rect in the current view */
+static void wall(teleport_plane_t *p, float halfwidth) {
+    msurface_t s; glpoly_t poly;
+    p->normal[0] = -1; p->normal[1] = p->normal[2] = 0; p->dist = -100;
+    quad(&s, &poly, 100, 100, -halfwidth, halfwidth, -20, 20);
+    CHECK(R_TeleportScreenBounds(&s, NULL, p->screenmins, p->screenmaxs), "test wall must be on screen");
+}
+static void render(teleport_plane_t *p, int image) {
+    p->imageframe[image] = teleport_frame; p->imagetime[image] = realtime; p->imagecltime[image] = cl.time;
+    memcpy(p->imagematrix[image], teleport_screenmatrix, sizeof(mat4_t));
+    memcpy(p->imagemins[image], p->screenmins, sizeof(p->screenmins));
+    memcpy(p->imagemaxs[image], p->screenmaxs, sizeof(p->screenmaxs));
+}
+static void covers(void) {
+    teleport_plane_t *p = fresh_plane();
+    camera(teleport_screenmatrix, 0, 0, 0); wall(p, 20); render(p, 0);
+    CHECK(R_TeleportImageCovers(p, 0), "an unmoved view must reuse its image");
+    camera(teleport_screenmatrix, 0, 0, 5); wall(p, 20);
+    CHECK(R_TeleportImageCovers(p, 0), "a face fully on screen stays covered while turning");
+    camera(teleport_screenmatrix, 20, 6, -4); wall(p, 20);
+    CHECK(R_TeleportImageCovers(p, 0), "a face fully on screen stays covered while moving");
+    camera(teleport_screenmatrix, 0, 0, 0); wall(p, 40);
+    CHECK(!R_TeleportImageCovers(p, 0), "more of the plane than was rendered must render again");
+    camera(teleport_screenmatrix, 0, 0, 0); wall(p, 400); render(p, 0);
+    CHECK(R_TeleportImageCovers(p, 0), "a face filling the screen is covered while still");
+    camera(teleport_screenmatrix, 0, 0, 0.5f); wall(p, 400);
+    CHECK(R_TeleportImageCovers(p, 0), "a tiny turn stays within the slack");
+    camera(teleport_screenmatrix, 0, 0, 5); wall(p, 400);
+    CHECK(!R_TeleportImageCovers(p, 0), "turning towards an unrendered part must render again");
+    camera(teleport_screenmatrix, 0, 0, 0); wall(p, 20);
+    camera(p->imagematrix[0], 0, 0, 180);
+    CHECK(!R_TeleportImageCovers(p, 0), "an image from a view facing away must not be used");
+}
+/* Three images on screen: refraction and reflection of one face, and the
+ * reflection of the face behind it. A fourth plane has nothing to render. */
+static struct { double rate[3], perview, oldest; int most; } sim;
+static void simulate(double fps, double jitter, int style, int reuse, int forced) {
+    static const int planes[3] = {0, 0, 1}, passes[3] = {0, 1, 1};
+    int v, i, views = (int)(fps * 4), warm = views / 8, total = 0, counts[3] = {0, 0, 0};
+    double start = 0;
+    memset(&sim, 0, sizeof(sim));
+    memset(teleport_planes, 0, sizeof(teleport_planes)); teleport_numplanes = 3;
+    camera(teleport_screenmatrix, 0, 0, 0);
+    for (v = 0; v < views; ++v) {
+        /* an uneven but repeatable spread of frame times */
+        double dt = (1 + jitter * sin(v * 2.399963)) / fps;
+        int count = 0;
+        ++teleport_frame; realtime += dt; cl.time += dt;
+        if (v == warm) start = realtime - dt;
+        for (i = 0; i < 3; ++i) { teleport_planes[i].seenframe = teleport_frame; teleport_planes[i].shareof = -1; wall(&teleport_planes[i], 20); }
+        teleport_planes[1].shareof = 0;
+        teleport_planes[2].slab_occluded = 1;
+        if (forced >= 0) teleport_planes[planes[forced]].imageframe[passes[forced]] = 0;
+        R_TeleportScheduleImages(style, reuse);
+        for (i = 0; i < (style == 3 ? 3 : 1); ++i) {
+            teleport_plane_t *p = &teleport_planes[planes[i]];
+            if (!p->imagekeep[passes[i]]) { render(p, passes[i]); ++count; if (v >= warm) ++counts[i]; }
+            CHECK(p->imageframe[passes[i]], "an image that was never rendered must not be kept");
+            if (v >= warm) sim.oldest = q_max(sim.oldest, R_TeleportImageAge(p, passes[i]));
+        }
+        if (v >= warm) { total += count; sim.most = q_max(sim.most, count); }
+    }
+    for (i = 0; i < 3; ++i) sim.rate[i] = counts[i] / (realtime - start);
+    sim.perview = (double)total / (views - warm);
+}
+static int rates(void) {
+    static const double fps[] = {60, 144, 200, 240, 250, 300, 360, 480, 500, 720, 1000, 2000};
+    static const double jitter[] = {0, 0.02, 0.10};
+    int f, j, i, style, forced, bad = 0;
+    for (style = 2; style <= 3; ++style)
+        for (forced = -1; forced < (style == 3 ? 3 : 0); ++forced)
+            for (j = 0; j < 3; ++j)
+                for (f = 0; f < (int)(sizeof(fps) / sizeof(fps[0])); ++f) {
+                    double want = q_min(fps[f], 1 / TELEPORT_IMAGE_INTERVAL);
+                    simulate(fps[f], jitter[j], style, true, forced);
+                    for (i = 0; i < (style == 3 ? 3 : 1); ++i) {
+                        double expect = i == forced ? fps[f] : want;
+                        /* an uneven rate right at the limit can only lose views, not make them up */
+                        double low = fabs(fps[f] - 240) < 11 && jitter[j] > 0 ? 0.95 : 0.985;
+                        if (sim.rate[i] < expect * low || sim.rate[i] > expect * 1.015) {
+                            printf("BAD RATE: style %d, %.0f fps, jitter %.0f%%, forced %d: image %d at %.0f Hz, wanted %.0f\n",
+                                style, fps[f], jitter[j] * 100, forced, i, sim.rate[i], expect);
+                            ++bad;
+                        }
+                    }
+                }
+    return bad;
+}
+static void schedule(void) {
+    int first, last;
+    teleport_plane_t *p = fresh_plane();
+    p->shareof = 0;
+    CHECK(!R_TeleportPasses(p, 2, &first, &last), "style 2 renders nothing for a face sharing refraction");
+    CHECK(R_TeleportPasses(p, 3, &first, &last) && first == 1 && last == 1, "style 3 still renders its reflection");
+    CHECK(!rates(), "every image must refresh at the intended rate");
+    simulate(720, 0, 3, true, -1);
+    CHECK(sim.most == 1 && sim.oldest < 1.5 * TELEPORT_IMAGE_INTERVAL, "three images at 720 fps must take turns, one per view");
+    simulate(720, 0.02, 3, true, -1);
+    CHECK(sim.most == 1 && sim.oldest < 1.5 * TELEPORT_IMAGE_INTERVAL, "slightly uneven 720 fps must stay at one per view");
+    simulate(2000, 0.02, 3, true, -1);
+    CHECK(sim.most == 1 && sim.oldest < 1.5 * TELEPORT_IMAGE_INTERVAL, "faster views must not age images further");
+    simulate(144, 0, 3, true, -1);
+    CHECK(sim.perview == 3 && sim.oldest == 0, "below the refresh rate every view renders every image");
+    simulate(720, 0, 3, false, -1);
+    CHECK(sim.perview == 3, "several views per frame must not reuse images");
+    simulate(720, 0, 3, true, -1);
+    realtime += 1e12; ++teleport_frame;
+    for (first = 0; first < 3; ++first) teleport_planes[first].seenframe = teleport_frame;
+    R_TeleportScheduleImages(3, true);
+    CHECK(!teleport_planes[0].imagekeep[0] && !teleport_planes[0].imagekeep[1] && !teleport_planes[1].imagekeep[1],
+          "a clock jump must render everything");
+    p = fresh_plane(); teleport_frame = 5000; p->seenframe = teleport_frame; p->shareof = -1;
+    camera(teleport_screenmatrix, 0, 0, 0); wall(p, 20); render(p, 0); p->imageframe[0] = 4999; p->minqueryframe = 5000;
+    R_TeleportScheduleImages(2, true);
+    CHECK(!p->imagekeep[0], "a camera jump must render again");
+}
 int main(void) {
     bounds();
+    covers();
+    schedule();
     sharing();
     hidden_decisions();
     slots();
-    puts("PASS: teleporter screen bounds, query read-back, skip decisions, face queries, slot reuse and face sharing");
+    puts("PASS: teleporter screen bounds, query read-back, skip decisions, face queries, slot reuse, face sharing and image reuse");
     return 0;
 }
 '''

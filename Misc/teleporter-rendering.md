@@ -18,6 +18,46 @@ as with subterfuge's starfield, that leaves a still mirror with a few dimples,
 so a built-in pattern matched to id's `*teleport` is used instead. A
 `textures/#<name>_norm` replacement still takes priority.
 
+## Paced extra views (December 2026)
+
+At 4K on an RTX 4070 each extra view cost the GPU about 0.02 ms but the CPU
+0.05-0.14 ms, spread over target setup, world, models and particles. Style 3
+drew three of them per teleporter in every frame, far more often than a display
+can show at 1,500 fps.
+
+- An image on screen is redrawn every `TELEPORT_IMAGE_INTERVAL` (1/240 s). The
+  images take turns, oldest first, so three images at 720 fps cost one extra
+  view per frame instead of three. Rounding error in the number of redraws
+  carries to the next frame and equally old images alternate, so each image
+  gets its full rate at any frame rate and with uneven frame times. At or below
+  240 fps every frame still redraws every image, so nothing changes there,
+  speed included.
+- Each image remembers the matrix that rendered it, and the shader looks the
+  face up through that matrix. Turning is therefore exact, and moving only
+  delays the parallax behind the face by a few milliseconds.
+- An image is redrawn at once if it is missing, older than two intervals, from
+  before a camera jump, or no longer covers what the view shows on the plane
+  (`R_TeleportImageCovers`). Such redraws do not use up the other images'
+  turns. `cl.time` counts as age too, for captures that outrun the clock.
+- Timedemos and frames with several views (stereo, CSQC insets) never reuse
+  images.
+- Scene caches built for teleporter views stay current for 50 ms after use
+  instead of three frames, because their images now skip frames.
+
+Median FPS, 3840x2160, `r_telealpha .6`, `r_telestyle_detail 1`, uncapped, with
+the camera sweeping 20 degrees and 50 units either way in front of the teleporter:
+
+| View | Style 1 | Style 2 before -> after | Style 3 before -> after |
+| --- | ---: | ---: | ---: |
+| bravado | 2,642 | 2,312 -> 2,569 | 1,442 -> 2,426 |
+| aerowalk | 2,574 | 1,977 -> 2,508 | 1,570 -> 2,428 |
+
+In a frozen scene, reused and fresh images were identical with a still camera.
+After a 1.5 degree turn or a 2 unit move with refreshing disabled, at most 1.3%
+of pixels differed by more than 8 levels. `test_teleport_occlusion.py` checks
+each image's refresh rate from 60 to 2,000 fps with even and uneven frame times,
+and timers in the engine showed 240-242 Hz per image at caps from 250 to 1,000.
+
 ## Cheaper extra views (September 2026)
 
 Each teleporter plane costs a full scene render per pass. Measured at 4K on

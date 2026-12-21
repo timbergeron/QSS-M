@@ -174,7 +174,7 @@ From [FTEQW](https://www.fteqw.org/) by Spoike and the FTE team ([source](https:
 **Rendering, Audio, and Client Controls**
 
 - Scriptable particles, model and sprite trails, styled dynamic lights, and fullbright entity effects
-- Teleporter refraction (`r_telestyle 2`) and reflection (`r_telestyle 3`); `0` and `1` keep the classic surface. QSS-M renders the extra views at half width and height, keeps the main view's scene cache, skips teleporters hidden behind walls or off screen, and shares views between matching faces. `r_telestyle_detail` sets what those views draw: `2` everything, `1` (default) no outlines or shadows, `0` no particles either.
+- Teleporter refraction (`r_telestyle 2`) and reflection (`r_telestyle 3`); `0` and `1` keep the classic surface. QSS-M renders the extra views at half width and height, keeps the main view's scene cache, skips teleporters hidden behind walls or off screen, shares views between matching faces, and redraws them at up to 240 Hz rather than in every frame. `r_telestyle_detail` sets what those views draw: `2` everything, `1` (default) no outlines or shadows, `0` no particles either.
 - World-space item timer rings for observers, including later work from the QW-CTF fork of FTEQW
 - Angled sprites and grouped-frame replacement textures, rotating skyboxes using `skyrotate` and `skyaxis`, and water fog adapted from JoeQuake and FTEQW
 - FXAA, FTE-style `nll` texture filtering, and dynamic-light cleanup when disabling `r_dynamic`

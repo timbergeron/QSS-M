@@ -232,6 +232,16 @@ unsigned int r_teleport_visframe;
 #define TELEPORT_FACE_QUERIES 4
 #define TELEPORT_HIDDEN_REFRESH 64
 #define TELEPORT_HIDDEN_REFRESH_TIME 0.125 /* max 125 ms stale image on hidden planes */
+/* Images on screen are redrawn this often, taking turns so that each view does
+ * about the same work. Views in between place the last image on the face through
+ * the camera that drew it, so turning is exact and only the parallax behind the
+ * face waits. Below this frame rate every view redraws every image. */
+#define TELEPORT_IMAGE_INTERVAL (1.0 / 240.0)
+/* How far a reused image may fall short of the area this view needs, as a
+ * fraction of the target. Every image is drawn this much larger to allow it,
+ * except past the screen's edges, where GL_CLAMP_TO_EDGE fills in as it already
+ * does for the ripples. */
+#define TELEPORT_IMAGE_SLACK 0.02f
 /* Shared refraction: a teleporter is a thin slab, so both of its faces point at
  * the eye, one just behind the other, and the farther is only seen through the
  * nearer (r_telealpha) or past its edge. Up to this far apart, the farther
@@ -266,7 +276,11 @@ typedef struct
 	/* Slots persist across views so a plane keeps its images and queries. */
 	unsigned int seenframe; /* view that last collected it; only those are drawn */
 	unsigned int imageframe[2]; /* view that last rendered each image, 0 = never */
-	double imagetime[2]; /* realtime when each image was last rendered */
+	double imagetime[2], imagecltime[2]; /* realtime and cl.time when each image was last rendered */
+	mat4_t imagematrix[2]; /* teleport_screenmatrix of the view that rendered each image */
+	float imagemins[2][2], imagemaxs[2][2]; /* screenmins/maxs each image was rendered for */
+	qboolean imagekeep[2]; /* this view: reuse the image instead of rendering it */
+	qboolean imageold[2]; /* this view: image is from an earlier view; look it up with imagematrix */
 	unsigned int visibleframe, resolvedframe; /* newest query view with pixels / resolved at all */
 	unsigned int minqueryframe; /* ignore queries issued before a camera jump/teleport */
 	GLuint query[TELEPORT_QUERY_RING][TELEPORT_FACE_QUERIES];
@@ -297,6 +311,7 @@ static qboolean teleport_have_last_view;
 static int teleport_hidden_cursor;
 static GLint teleport_time, teleport_eye, teleport_normal, teleport_strength;
 static GLint teleport_reflect, teleport_fogmode, teleport_alpha, teleport_opaque;
+static GLint teleport_refractview, teleport_reflectview;
 static int teleport_pvsbytes;
 static unsigned int teleport_vis_gen; /* 0 in standalone tests -> caching disabled */
 
@@ -440,8 +455,12 @@ static qboolean R_TeleportCreateShader (void)
 	const GLchar *vs =
 		"#version 110\n"
 		"uniform vec3 Eye;\n"
-		"varying vec2 tc; varying vec4 tf; varying vec3 eye;\n"
+		/* x, y and w rows of the matrix that each image was rendered with */
+		"uniform vec4 RefractView[3], ReflectView[3];\n"
+		"varying vec2 tc; varying vec4 tf; varying vec3 eye, refractpos, reflectpos;\n"
 		"void main() {\n"
+		" refractpos = vec3(dot(RefractView[0], gl_Vertex), dot(RefractView[1], gl_Vertex), dot(RefractView[2], gl_Vertex));\n"
+		" reflectpos = vec3(dot(ReflectView[0], gl_Vertex), dot(ReflectView[1], gl_Vertex), dot(ReflectView[2], gl_Vertex));\n"
 		" tc = gl_MultiTexCoord0.st;\n"
 		" tf = gl_ModelViewProjectionMatrix * gl_Vertex;\n"
 		" eye = Eye - gl_Vertex.xyz; gl_Position = tf;\n"
@@ -451,10 +470,11 @@ static qboolean R_TeleportCreateShader (void)
 		"uniform sampler2D Refract, Reflect, NormalMap, Diffuse;\n"
 		"uniform float Time, Alpha; uniform vec3 Normal; uniform vec2 Strength;\n"
 		"uniform bool UseReflect, Opaque; uniform int FogMode;\n"
-		"varying vec2 tc; varying vec4 tf; varying vec3 eye;\n"
+		"varying vec2 tc; varying vec4 tf; varying vec3 eye, refractpos, reflectpos;\n"
 		"void main() {\n"
-		" vec2 stc = (1.0 + tf.xy / tf.w) * 0.5;\n"
-		" stc.t -= 1.5 * Normal.z / 1080.0;\n"
+		" vec2 shift = vec2(0.0, 1.5 * Normal.z / 1080.0);\n"
+		" vec2 refracttc = (1.0 + refractpos.xy / refractpos.z) * 0.5 - shift;\n"
+		" vec2 reflecttc = (1.0 + reflectpos.xy / reflectpos.z) * 0.5 - shift;\n"
 		" vec3 n = texture2D(NormalMap, 0.2 * tc + vec2(Time * 0.1, 0.0)).xyz;\n"
 		" n += texture2D(NormalMap, 0.2 * tc - vec2(0.0, Time * 0.097)).xyz;\n"
 		" n = normalize(n - (1.0 - 4.0 / 256.0));\n"
@@ -463,8 +483,8 @@ static qboolean R_TeleportCreateShader (void)
 		" vec3 warped = texture2D(Diffuse, tc + sin(tc.ts + Time) * 0.125).rgb;\n"
 		/* A face on a solid wall has nothing behind it to look through, so style 2
 		 * shows the classic warped texture... */
-		" vec3 refr = Opaque ? warped : texture2D(Refract, stc + n.st * 0.1 * Strength.x).rgb * vec3(0.7, 0.8, 0.7);\n"
-		" vec3 refl = UseReflect ? texture2D(Reflect, stc - n.st * 0.1 * Strength.y).rgb : warped;\n"
+		" vec3 refr = Opaque ? warped : texture2D(Refract, refracttc + n.st * 0.1 * Strength.x).rgb * vec3(0.7, 0.8, 0.7);\n"
+		" vec3 refl = UseReflect ? texture2D(Reflect, reflecttc - n.st * 0.1 * Strength.y).rgb : warped;\n"
 		" vec3 color = mix(refr, refl, fres);\n"
 		/* ...so style 3 makes it a rippling mirror instead. */
 		" if (Opaque && UseReflect) color = refl * vec3(0.7, 0.8, 0.7);\n"
@@ -487,6 +507,8 @@ static qboolean R_TeleportCreateShader (void)
 	teleport_reflect = GL_GetUniformLocation(&program, "UseReflect");
 	teleport_fogmode = GL_GetUniformLocation(&program, "FogMode");
 	teleport_opaque = GL_GetUniformLocation(&program, "Opaque");
+	teleport_refractview = GL_GetUniformLocation(&program, "RefractView");
+	teleport_reflectview = GL_GetUniformLocation(&program, "ReflectView");
 	refract = GL_GetUniformLocation(&program, "Refract");
 	reflect = GL_GetUniformLocation(&program, "Reflect");
 	normalmap = GL_GetUniformLocation(&program, "NormalMap");
@@ -989,6 +1011,145 @@ static qboolean R_TeleportGroupHidden (int index, int style)
 	return true;
 }
 
+/* The images this plane renders for itself: refraction (0), reflection (1).
+ * False if it has none, because a face in front covers it, it only shows another
+ * plane's refraction, or style 2 has nothing to look at behind it. */
+static qboolean R_TeleportPasses (const teleport_plane_t *plane, int style, int *first, int *last)
+{
+	*first = (plane->opaque || plane->shareof >= 0) ? 1 : 0;
+	*last = style == 3 ? 1 : 0;
+	return !plane->slab_occluded && *first <= *last;
+}
+
+/* Neither this plane nor any plane showing its refraction had pixels lately. */
+static qboolean R_TeleportUnseen (int index)
+{
+	int i;
+	if (!R_TeleportQueryHidden(&teleport_planes[index]))
+		return false;
+	if (teleport_planes[index].shareof < 0)
+		for (i = 0; i < teleport_numplanes; i++)
+			if (teleport_planes[i].seenframe == teleport_frame && teleport_planes[i].shareof == index &&
+				!teleport_planes[i].slab_occluded && !R_TeleportQueryHidden(&teleport_planes[i]))
+				return false;
+	return true;
+}
+
+/* Whether an earlier image holds everything this view shows on the plane. Both
+ * views see the plane itself at known places, so the corners of the area needed
+ * now map straight to where they were in the image. Working with homogeneous
+ * points keeps corners at or past the plane's horizon valid. */
+static qboolean R_TeleportImageCovers (const teleport_plane_t *plane, int image)
+{
+	const float *now = teleport_screenmatrix, *old = plane->imagematrix[image];
+	int corner, i;
+	for (corner = 0; corner < 4; corner++)
+	{
+		double screen[2], a[4], b[4], point[4], nowclip = 0, clip[4];
+		screen[0] = 2.0 * (corner & 1 ? plane->screenmaxs[0] : plane->screenmins[0]) - 1.0;
+		screen[1] = 2.0 * (corner & 2 ? plane->screenmaxs[1] : plane->screenmins[1]) - 1.0;
+		/* Two planes through the eye and this corner; the third is the face's. */
+		for (i = 0; i < 4; i++)
+		{
+			a[i] = now[i*4] - screen[0] * now[i*4+3];
+			b[i] = now[i*4+1] - screen[1] * now[i*4+3];
+		}
+		{
+			const float *n = plane->normal;
+			double ab[3], bn[3], na[3];
+			ab[0] = a[1]*b[2] - a[2]*b[1]; ab[1] = a[2]*b[0] - a[0]*b[2]; ab[2] = a[0]*b[1] - a[1]*b[0];
+			bn[0] = b[1]*n[2] - b[2]*n[1]; bn[1] = b[2]*n[0] - b[0]*n[2]; bn[2] = b[0]*n[1] - b[1]*n[0];
+			na[0] = n[1]*a[2] - n[2]*a[1]; na[1] = n[2]*a[0] - n[0]*a[2]; na[2] = n[0]*a[1] - n[1]*a[0];
+			for (i = 0; i < 3; i++)
+				point[i] = -a[3] * bn[i] - b[3] * na[i] + plane->dist * ab[i];
+			point[3] = ab[0]*n[0] + ab[1]*n[1] + ab[2]*n[2];
+		}
+		clip[0] = clip[1] = clip[3] = 0;
+		for (i = 0; i < 4; i++)
+		{
+			nowclip += now[i*4+3] * point[i];
+			clip[0] += old[i*4] * point[i];
+			clip[1] += old[i*4+1] * point[i];
+			clip[3] += old[i*4+3] * point[i];
+		}
+		if (!(clip[3] * nowclip > 0))
+			return false; /* the old view had this corner behind it */
+		for (i = 0; i < 2; i++)
+		{
+			double coord = (1.0 + clip[i] / clip[3]) * 0.5;
+			if (!(coord >= plane->imagemins[image][i] - TELEPORT_IMAGE_SLACK &&
+				coord <= plane->imagemaxs[image][i] + TELEPORT_IMAGE_SLACK))
+				return false;
+		}
+	}
+	return true;
+}
+
+/* cl.time counts too, for recordings and timedemos that outrun the clock. */
+static double R_TeleportImageAge (const teleport_plane_t *plane, int image)
+{
+	return q_max(fabs(realtime - plane->imagetime[image]), fabs(cl.time - plane->imagecltime[image]));
+}
+
+/* Choose which images on screen this view reuses. Unusable ones always render
+ * and leave the others' turns alone; those are redrawn oldest first, at a rate
+ * that reaches each of them every TELEPORT_IMAGE_INTERVAL. Planes out of sight
+ * have their own refresh rule. */
+static void R_TeleportScheduleImages (int style, qboolean reuse)
+{
+	static double lastreal, lasttime;
+	static double turns; /* redraws owed; the rounding error carries to the next view */
+	static int cursor; /* where to start looking, so equally old images alternate */
+	double elapsed = q_max(fabs(realtime - lastreal), fabs(cl.time - lasttime));
+	int i, pass, first, last, redraws, kept = 0;
+	lastreal = realtime;
+	lasttime = cl.time;
+	for (i = 0; i < teleport_numplanes; i++)
+	{
+		teleport_plane_t *plane = &teleport_planes[i];
+		plane->imagekeep[0] = plane->imagekeep[1] = false;
+		if (!reuse || plane->seenframe != teleport_frame || !R_TeleportPasses(plane, style, &first, &last) ||
+			R_TeleportUnseen(i))
+			continue;
+		for (pass = first; pass <= last; pass++)
+		{
+			plane->imagekeep[pass] = plane->imageframe[pass] && plane->imageframe[pass] >= plane->minqueryframe &&
+				R_TeleportImageAge(plane, pass) < 2 * TELEPORT_IMAGE_INTERVAL && R_TeleportImageCovers(plane, pass);
+			if (plane->imagekeep[pass])
+				kept++;
+		}
+	}
+	if (!kept)
+	{
+		turns = 0;
+		return;
+	}
+	/* Round to the nearest redraw: rounding down would turn slightly uneven
+	 * frame times into views that redraw nothing and views that redraw two. */
+	turns += kept * elapsed / TELEPORT_IMAGE_INTERVAL;
+	redraws = turns >= kept ? kept : (int)floor(turns + 0.5);
+	turns = q_min(turns - redraws, 0.5);
+	while (redraws-- > 0)
+	{
+		int slot, oldest = -1;
+		double age, oldestage = -1;
+		for (i = 0; i < teleport_numplanes * 2; i++)
+		{
+			slot = (cursor + i) % (teleport_numplanes * 2);
+			if (teleport_planes[slot / 2].imagekeep[slot & 1] &&
+				(age = R_TeleportImageAge(&teleport_planes[slot / 2], slot & 1)) > oldestage)
+			{
+				oldestage = age;
+				oldest = slot;
+			}
+		}
+		if (oldest < 0)
+			break;
+		teleport_planes[oldest / 2].imagekeep[oldest & 1] = false;
+		cursor = oldest + 1;
+	}
+}
+
 static void R_TeleportCollect (msurface_t *surf, const float *matrix)
 {
 	vec3_t normal, center, behind;
@@ -1101,8 +1262,9 @@ static void R_TeleportCollect (msurface_t *surf, const float *matrix)
 }
 
 /* The shader samples at most 0.1 * abs(strength) away from the projected face:
- * its distortion normal is normalized. Include the vertical shader offset and
- * two texels for linear filtering/roundoff, preserving full target resolution.
+ * its distortion normal is normalized. Include the vertical shader offset, two
+ * texels for linear filtering/roundoff and the slack that lets later views reuse
+ * the image, preserving full target resolution.
  */
 static void R_TeleportScissorBounds (const teleport_plane_t *plane, int image, int lo[2], int hi[2])
 {
@@ -1110,7 +1272,7 @@ static void R_TeleportScissorBounds (const teleport_plane_t *plane, int image, i
 	int i, size[2] = {teleport_width, teleport_height};
 	for (i = 0; i < 2; i++)
 	{
-		float margin = 0.1f * fabsf(strength) + 2.0f / size[i] + (i ? 1.5f / 1080.0f : 0.0f);
+		float margin = 0.1f * fabsf(strength) + TELEPORT_IMAGE_SLACK + 2.0f / size[i] + (i ? 1.5f / 1080.0f : 0.0f);
 		if (!isfinite(margin))
 		{
 			lo[i] = 0;
@@ -1451,7 +1613,7 @@ void R_TeleportPrepare (void)
 	entity_t **savedents, reflectedplayer;
 	int i, j, k, pass, width, height, seen = 0, style = (int)r_telestyle.value;
 	int saved_visframe = r_visframecount;
-	qboolean used_legacy = false;
+	qboolean used_legacy = false, reuse;
 
 	if (++teleport_frame == 0)
 	{	/* keep 0 meaning "never" on wraparound */
@@ -1460,6 +1622,19 @@ void R_TeleportPrepare (void)
 	}
 	if (!R_TeleportActive() || !r_refdef.drawworld || !r_drawworld_cheatsafe || r_drawflat_cheatsafe || r_lightmap_cheatsafe)
 		return;
+	/* Stereo eyes and CSQC insets share the slots, so with several views per
+	 * frame an earlier image can belong to a different camera. A timedemo
+	 * measures full rendering, however closely its frames are spaced. */
+	{
+		static int viewframe, views, lastviews;
+		if (viewframe != host_framecount)
+		{
+			lastviews = views;
+			views = 0;
+			viewframe = host_framecount;
+		}
+		reuse = ++views == 1 && lastviews <= 1 && !cls.timedemo;
+	}
 	width = CLAMP(1, (int)(r_viewport[2] * TELEPORT_TARGET_SCALE), gl_hardware_maxsize);
 	height = CLAMP(1, (int)(r_viewport[3] * TELEPORT_TARGET_SCALE), gl_hardware_maxsize);
 	if (width != teleport_width || height != teleport_height)
@@ -1616,6 +1791,8 @@ void R_TeleportPrepare (void)
 		}
 	}
 
+	R_TeleportScheduleImages(style, reuse);
+
 	savedents = teleport_savedents;
 	{
 		qboolean hidden_refreshed = false;
@@ -1624,47 +1801,21 @@ void R_TeleportPrepare (void)
 		for (step = 0; step < teleport_numplanes && !teleport_failed; step++)
 		{
 			teleport_plane_t *plane;
-			int firstpass = 0, lastpass = style == 3 ? 1 : 0;
-			qboolean has_images = true, query_hidden;
+			int firstpass, lastpass;
+			qboolean has_images = true;
 			i = (start + step) % teleport_numplanes;
 			plane = &teleport_planes[i];
 			if (plane->seenframe != teleport_frame)
 				continue;
-			if (plane->slab_occluded)
+			if (!R_TeleportPasses(plane, style, &firstpass, &lastpass))
 			{
 				plane->ready = true;
 				continue;
 			}
-			if (plane->opaque)
-			{	/* no refraction; only style 3 has a reflection to render */
-				if (style != 3)
-				{
-					plane->ready = true;
-					continue;
-				}
-				firstpass = 1;
-			}
-			if (plane->shareof >= 0)
-			{	/* refraction comes from the plane in front; only a reflection is its own */
-				if (style != 3)
-					continue;
-				firstpass = 1;
-			}
 			for (pass = firstpass; pass <= lastpass; pass++)
 				if (!plane->imageframe[pass])
 					has_images = false;
-			query_hidden = R_TeleportQueryHidden(plane);
-			if (query_hidden && plane->shareof < 0)
-			{
-				for (j = 0; j < teleport_numplanes; j++)
-					if (teleport_planes[j].seenframe == teleport_frame && teleport_planes[j].shareof == i &&
-						!teleport_planes[j].slab_occluded && !R_TeleportQueryHidden(&teleport_planes[j]))
-					{
-						query_hidden = false;
-						break;
-					}
-			}
-			if (query_hidden && has_images)
+			if (has_images && R_TeleportUnseen(i))
 			{
 				qboolean time_fresh = true;
 				for (pass = firstpass; pass <= lastpass; pass++)
@@ -1682,6 +1833,13 @@ void R_TeleportPrepare (void)
 				}
 				hidden_refreshed = true;
 				teleport_hidden_cursor = (i + 1) % MAX_TELEPORT_PLANES;
+			}
+			for (pass = firstpass; pass <= lastpass && plane->imagekeep[pass]; pass++)
+				;
+			if (pass > lastpass)
+			{
+				plane->ready = true;
+				continue;
 			}
 			if (!teleport_restore.active)
 			{
@@ -1768,6 +1926,8 @@ void R_TeleportPrepare (void)
 			{
 				vec3_t clipnormal, pvsorigin;
 				float clipdist;
+				if (plane->imagekeep[pass])
+					continue;
 				if (!R_TeleportTarget(plane, pass))
 					break;
 				r_refdef = teleport_restore.savedref;
@@ -1855,19 +2015,28 @@ void R_TeleportPrepare (void)
 			if (plane->ready)
 				for (pass = firstpass; pass <= lastpass; pass++)
 				{
+					if (plane->imagekeep[pass])
+						continue;
 					plane->imageframe[pass] = teleport_frame;
 					plane->imagetime[pass] = realtime;
+					plane->imagecltime[pass] = cl.time;
+					memcpy(plane->imagematrix[pass], teleport_screenmatrix, sizeof(mat4_t));
+					memcpy(plane->imagemins[pass], plane->screenmins, sizeof(plane->screenmins));
+					memcpy(plane->imagemaxs[pass], plane->screenmaxs, sizeof(plane->screenmaxs));
 				}
 		}
 	}
 	for (i = 0; i < teleport_numplanes; i++)
 	{
 		teleport_plane_t *plane = &teleport_planes[i];
-		if (plane->seenframe != teleport_frame || plane->shareof < 0)
+		if (plane->seenframe != teleport_frame)
 			continue;
-		if (style != 3)
-			plane->ready = true; /* nothing of its own to render */
-		plane->ready = plane->ready && teleport_planes[plane->shareof].ready;
+		for (pass = 0; pass < 2; pass++)
+			plane->imageold[pass] = plane->imagekeep[pass] || /* already checked */
+				(plane->imageframe[pass] && plane->imageframe[pass] != teleport_frame &&
+				R_TeleportImageCovers(plane, pass));
+		if (plane->shareof >= 0)
+			plane->ready = plane->ready && teleport_planes[plane->shareof].ready;
 	}
 
 	if (!teleport_restore.active)
@@ -1902,6 +2071,28 @@ typedef struct
 	float dist;
 } teleport_drawface_t;
 
+/* Tell the shader where the vertices were on screen in the view that rendered
+ * an image. NULL stands for the current view. */
+static void R_TeleportImageView (GLint uniform, const float *imagematrix, const float *entitymatrix)
+{
+	const float *m = imagematrix ? imagematrix : teleport_screenmatrix;
+	GLfloat rows[3][4];
+	mat4_t combined;
+	int i;
+	if (entitymatrix)
+	{
+		Matrix4_Multiply(m, entitymatrix, combined);
+		m = combined;
+	}
+	for (i = 0; i < 4; i++)
+	{
+		rows[0][i] = m[i*4];
+		rows[1][i] = m[i*4+1];
+		rows[2][i] = m[i*4+3];
+	}
+	GL_Uniform4fvFunc(uniform, 3, rows[0]);
+}
+
 qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 {
 	msurface_t *s;
@@ -1913,6 +2104,7 @@ qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 	int index, k, numfaces = 0, capfaces = 64, style = (int)r_telestyle.value;
 	teleport_drawface_t stackfaces[64], *faces = stackfaces;
 	GLuint last_refract = 0, last_reflect = 0;
+	const float *refractview = NULL, *reflectview = NULL, *view;
 	int last_opaque = 0;
 	if (r_teleport_view)
 		return true; /* Match FTE's default one-level portal recursion. */
@@ -2009,6 +2201,8 @@ qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 	GL_Uniform1iFunc(teleport_reflect, style == 3);
 	GL_Uniform1iFunc(teleport_fogmode, Fog_GetMode());
 	GL_Uniform1iFunc(teleport_opaque, 0);
+	R_TeleportImageView(teleport_refractview, NULL, matrix);
+	R_TeleportImageView(teleport_reflectview, NULL, matrix);
 	GL_DisableVertexAttribArrayFunc(0);
 	if (alpha < 1)
 		glEnable(GL_BLEND);
@@ -2033,6 +2227,18 @@ qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 			refract_tex = style == 3 ? reflect_tex : chain->texinfo->texture->gltexture->texnum;
 			if (style != 3)
 				reflect_tex = refract_tex;
+		}
+		view = refraction->imageold[0] ? refraction->imagematrix[0] : NULL;
+		if (view != refractview)
+		{
+			R_TeleportImageView(teleport_refractview, view, matrix);
+			refractview = view;
+		}
+		view = teleport_planes[index].imageold[1] ? teleport_planes[index].imagematrix[1] : NULL;
+		if (view != reflectview)
+		{
+			R_TeleportImageView(teleport_reflectview, view, matrix);
+			reflectview = view;
 		}
 		if (teleport_planes[index].opaque != last_opaque)
 		{

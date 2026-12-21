@@ -8430,6 +8430,7 @@ static struct
 
 		vec3_t pos;
 		int hostframe;	//forget them if they get too old.
+		double teleporttime;	// realtime a teleporter view last drew from it
 		qmodel_t *worldmodel;
 		byte *pvs;
 		unsigned int pvs_bits;
@@ -10111,6 +10112,15 @@ static void RSceneCache_CollectStaticEntities(const byte *vis, qboolean emit_par
 	}
 }
 
+/* Frames since a cache was last used, to pick one to recycle. Teleporter images
+ * are not redrawn every frame, so their caches stay current for a while. */
+static unsigned int RSceneCache_Age(const struct rscenecache_s *cache)
+{
+	if (cache->teleportonly && fabs(realtime - cache->teleporttime) < 0.05)
+		return 0;
+	return host_framecount - cache->hostframe;
+}
+
 static void RSceneCache_QueueTeleportPending(const byte *vis, unsigned int rowbytes)
 {
 	if (rscenecache.teleportpending || rowbytes == 0)
@@ -10193,6 +10203,7 @@ static qboolean RSceneCache_SelectTeleportCache(const byte *vis, unsigned int ro
 	{
 		RSceneCache_CollectStaticEntities(vis, false);
 		best->hostframe = host_framecount;
+		best->teleporttime = realtime;
 		rscenecache.drawing = best;
 		rscenecache.doingskybox = false;
 		skipsubmodels = best->cachedsubmodels;
@@ -10287,7 +10298,7 @@ void RSceneCache_FinishTeleport(void)
 			oldest = cache;
 			break;
 		}
-		age = host_framecount - cache->hostframe;
+		age = RSceneCache_Age(cache);
 		if (age >= oldestage)
 		{
 			oldestage = age;
@@ -10356,6 +10367,7 @@ void RSceneCache_FinishTeleport(void)
 	SDL_SetAtomicInt(&cache->status, SCS_BUILDING);
 	VectorCopy(r_origin, cache->pos);
 	cache->hostframe = host_framecount;
+	cache->teleporttime = realtime;
 	cache->zfix = !!gl_zfix.value;
 	cache->teleportonly = true;
 	cache->want_spatial_cells = want_spatial_cells;
@@ -10621,7 +10633,7 @@ static qboolean RSceneCache_Queue(byte *vis)
 				break;
 			}
 
-			a = host_framecount-cache->hostframe;	//keep it current
+			a = RSceneCache_Age(cache);	//keep it current
 			if (a >= oldestage)
 				a = oldestage, oldest = cache;
 		}
