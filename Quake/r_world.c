@@ -67,6 +67,7 @@ static float R_GrassWeatherNoise (float x, float y, unsigned int salt);
 static qboolean R_GrassEntityAllowsGrass (const entity_t *ent);
 static void R_DrawGrassBlades (qmodel_t *model, entity_t *ent, texchain_t chain);
 static qboolean R_GrassSurfaceCanHaveBlades (const msurface_t *s);
+static void R_GrassResetCachesIfWorldChanged (void);
 static grass_presence_cache_t *R_GrassGetPresenceCache (qmodel_t *model, qboolean create);
 static qboolean R_GrassPresenceCacheHasBladeSurfaces (const grass_presence_cache_t *cache);
 static qboolean R_GrassSurfaceCanHaveBladesCached (const grass_presence_cache_t *cache, qmodel_t *model, const msurface_t *s);
@@ -3794,6 +3795,8 @@ static grass_presence_cache_t *R_GrassGetPresenceCache (qmodel_t *model, qboolea
 	if (!model)
 		return NULL;
 
+	// A world change frees both caches, including any presence data used by the draw loop.
+	R_GrassResetCachesIfWorldChanged();
 	texhash = R_GrassTexStringHash();
 	for (link = &r_grass_presence_caches; (cache = *link); )
 	{
@@ -4751,8 +4754,6 @@ static qboolean R_GrassBuildSurfaceCache (grass_surface_cache_t *cache, const qm
 static grass_model_cache_t *R_GrassGetModelCache (qmodel_t *model, float density, float cellsize)
 {
 	grass_model_cache_t *cache;
-
-	R_GrassResetCachesIfWorldChanged();
 
 	for (cache = r_grass_model_caches; cache; cache = cache->next)
 	{

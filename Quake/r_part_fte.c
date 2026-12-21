@@ -1562,7 +1562,7 @@ static void P_LoadTexture(part_type_t *ptype, qboolean warn)
 				for (y = 0;y < PARTICLETEXTURESIZE;y++)
 				{
 					dy = (y - 0.5f*PARTICLETEXTURESIZE) / (PARTICLETEXTURESIZE*0.5f-1);
-					d = 256 * (1 - (dy*dy));
+					d = 255 * (1 - (dy*dy));
 					if (d < 0) d = 0;
 					for (x = 0;x < PARTICLETEXTURESIZE;x++)
 					{
@@ -1587,7 +1587,7 @@ static void P_LoadTexture(part_type_t *ptype, qboolean warn)
 					for (x = 0;x < PARTICLETEXTURESIZE;x++)
 					{
 						dx = x / (PARTICLETEXTURESIZE*0.5f-1);
-						d = 256 * (1 - (dx+dy));
+						d = 255 * (1 - (dx+dy));
 						if (d < 0) d = 0;
 						data[(y*PARTICLETEXTURESIZE+x)*4+0] = (byte) d;
 						data[(y*PARTICLETEXTURESIZE+x)*4+1] = (byte) d;
@@ -1621,7 +1621,7 @@ static void P_LoadTexture(part_type_t *ptype, qboolean warn)
 					for (x = 0;x < PARTICLETEXTURESIZE;x++)
 					{
 						dx = (x - 0.5f*PARTICLETEXTURESIZE) / (PARTICLETEXTURESIZE*0.5f-1);
-						d = 256 * (1 - (dx*dx+dy*dy));
+						d = 255 * (1 - (dx*dx+dy*dy));
 						if (d < 0) d = 0;
 						data[(y*PARTICLETEXTURESIZE+x)*4+3] = (byte) d;
 					}
@@ -6882,6 +6882,7 @@ static void PScript_PreageParticle(particle_t *p, part_type_t *ptype, float age)
 int PScript_RunParticleEffectState (vec3_t org, vec3_t dir, float count, int typenum, trailstate_t **tsk)
 {
 	part_type_t *ptype;
+	vec3_t bestdir; // A decal can supply the direction for the rest of the effect chain.
 	int i, j, k, l, spawnspc;
 	float m, pcount;//, orgadd, veladd;
 	vec3_t axis[3]={{1,0,0},{0,1,0},{0,0,-1}};
@@ -6981,7 +6982,6 @@ int PScript_RunParticleEffectState (vec3_t org, vec3_t dir, float count, int typ
 			vec3_t vec={0.5, 0.5, 0.5};
 			int i, prevfrags;
 			decalctx_t ctx;
-			vec3_t bestdir;
 			vec3_t start, end;
 
 			// spawnchance, as for other types: a failed roll ends the chain here
@@ -7055,9 +7055,10 @@ int PScript_RunParticleEffectState (vec3_t org, vec3_t dir, float count, int typ
 			else
 			{	//try to get it exactly on the plane, otherwise network or collision inprecisions can leave us further away from the surface than the radius of the decal
 				float tracefrac;
+				vec3_t normal;
 				VectorSubtract(org, dir, start);
 				VectorAdd(org, dir, end);
-				tracefrac = CL_TraceLine(start, end, ctx.center, bestdir, &ctx.entity);
+				tracefrac = CL_TraceLine(start, end, ctx.center, normal, &ctx.entity);
 				if (pscript_mapdecal_spawn)
 				{
 					pscript_mapdecal_trace_hit = tracefrac < 1;
