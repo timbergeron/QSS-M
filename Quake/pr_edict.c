@@ -2024,6 +2024,14 @@ ed should be a properly initialized empty edict.
 Used for initial level load and for savegames.
 ====================
 */
+static qboolean ED_IsWorldspawnAlphaKey (const char *keyname)
+{
+	return !strcmp(keyname, "wateralpha") ||
+		!strcmp(keyname, "lavaalpha") ||
+		!strcmp(keyname, "slimealpha") ||
+		!strcmp(keyname, "telealpha");
+}
+
 static const char *ED_ParseEdictInternal(const char *data, edict_t *ent, qboolean strict, qboolean escapedstrings)
 {
 	qboolean	quoted;
@@ -2159,7 +2167,8 @@ static const char *ED_ParseEdictInternal(const char *data, edict_t *ent, qboolea
 #endif
 			if (!strcmp(keyname, "skyroom") && ent == sv.qcvm.edicts)
 				SV_SetupSkyRoom(com_token); //*barf* mapper should have used a leading underscore. hack around their bugs.
-			else if (strncmp(keyname, "sky", 3) && strcmp(keyname, "fog") && strcmp(keyname, "alpha"))
+			else if (strncmp(keyname, "sky", 3) && strcmp(keyname, "fog") && strcmp(keyname, "alpha") &&
+				!(ent == qcvm->edicts && ED_IsWorldspawnAlphaKey(keyname)))
 				Con_DPrintf ("\"%s\" is not a field\n", keyname); //johnfitz -- was Con_Printf
 			continue;
 		}
