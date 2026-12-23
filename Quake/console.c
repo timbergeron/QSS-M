@@ -798,6 +798,16 @@ qboolean Con_ChatMouseButton (qboolean down)
 
 static qboolean Con_HasSelection (void) { return Con_OfsCompare(&con_selection.begin,&con_selection.end)!=0; }
 
+void Con_ForgetCursor (void *cursor)
+{
+    if (!cursor)
+        return;
+    if (con_cursor_current == (SDL_Cursor *)cursor)
+        con_cursor_current = NULL;
+    if (con_cursor_saved == (SDL_Cursor *)cursor)
+        con_cursor_saved = NULL;
+}
+
 /* Enter/leave routines to avoid cursor flicker between console/menu/game */
 static void Con_EnterCursorMode(void)
 {
@@ -810,13 +820,16 @@ static void Con_EnterCursorMode(void)
 
 static void Con_LeaveCursorMode(void)
 {
-    /* If leaving to menu, force a stable visible arrow.
-       If leaving to game, restore what the host had. */
+    /* Restore the current destination's cursor rather than a saved handle that
+       may have been replaced or freed while the console was open. */
     if (key_dest == key_menu) {
         SDL_ShowCursor();
-        if (con_cursor_arrow) VID_SetCursorHandle(con_cursor_arrow);
+        VID_UpdateCursor();
     } else {
-        if (con_cursor_saved) VID_SetCursorHandle(con_cursor_saved);
+        if (!con_forcedup)
+            VID_UpdateCursor();
+        else if (con_cursor_saved)
+            VID_SetCursorHandle(con_cursor_saved);
         if (con_cursor_saved_visible)
             SDL_ShowCursor();
         else

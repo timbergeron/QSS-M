@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "q_hash.h"
 #include "platform.h"
 #include "net_curl.h" // woods #uri
+#include "descriptions.h"
 
 static float g_menu_vm_scale_override = 0.0f; // woods #spinnymodel
 static float PR_GetVMScale(void)
@@ -3439,6 +3440,13 @@ static void PF_cvar_defstring(void)
 	else
 		G_INT(OFS_RETURN) = 0;
 }
+//description of a cvar that gamecode may see, or NULL. descriptions.json also has
+//commands, so the cvar must exist. after daniel svensson's ezquake (8f6b74aa)
+static const char *PR_CvarDescription(const char *name)
+{
+	cvar_t *var = Cvar_FindVarForGamecode(name);	// woods #remotecmd
+	return var ? Desc_Long(var->name) : NULL;
+}
 static void PF_cvar_type(void)
 {
 	const char	*str = G_STRING(OFS_PARM0);
@@ -3455,14 +3463,15 @@ static void PF_cvar_type(void)
 //			ret |= 4; // CVAR_TYPE_PRIVATE
 		if(!(v->flags & CVAR_USERDEFINED))
 			ret |= 8; // CVAR_TYPE_ENGINE
-//		if (v->description)
-//			ret |= 16; // CVAR_TYPE_HASDESCRIPTION
+		if (PR_CvarDescription(str))
+			ret |= 16; // CVAR_TYPE_HASDESCRIPTION
 	}
 	G_FLOAT(OFS_RETURN) = ret;
 }
 static void PF_cvar_description(void)
-{	//quakespasm does not support cvar descriptions. we provide this stub to avoid crashes.
-	G_INT(OFS_RETURN) = 0;
+{
+	//descriptions stay loaded, and some are too long for a tempstring.
+	G_INT(OFS_RETURN) = PR_SetEngineString(PR_CvarDescription(G_STRING(OFS_PARM0)));
 }
 static void PF_registercvar(void)
 {
@@ -9601,23 +9610,14 @@ static void PF_m_getmousetarget(void)
 }
 static void PF_cl_getresolution(void)
 {
-	int mode = G_FLOAT(OFS_PARM0);
-	static struct
-	{
-		int w, h;
-	} modes[] = {
-		{640,480},{800,600},{1024,768},
+	//the windowed list is the same: every size here fits the window's monitor.
+	float mode = G_FLOAT(OFS_PARM0);
+	int index = -1, width, height;
 
-		{1366,768},
-		{1920,1080},
-		{2560,1440}
-	};
-	if (mode == -1)
-		G_VECTORSET(OFS_RETURN, 0,0,0);
-	else if (mode < 0 || mode >= countof(modes))
-		G_VECTORSET(OFS_RETURN, 0,0,0);
+	if ((mode == -1 || PR_IndexFromFloat(mode, INT_MAX, &index)) && VID_GetResolution(index, &width, &height))
+		G_VECTORSET(OFS_RETURN, width, height, 1);
 	else
-		G_VECTORSET(OFS_RETURN, modes[mode].w,modes[mode].h,1);
+		G_VECTORSET(OFS_RETURN, 0, 0, 0);
 }
 
 enum
@@ -13603,7 +13603,7 @@ static struct
 	{"argv_start_index",PF_argv_start_index,PF_argv_start_index,515,	PF_argv_start_index,515, D("float(float idx)", "Returns the character index that the tokenized arg started at.")},
 	{"argv_end_index",	PF_argv_end_index,	PF_argv_end_index,	516,	PF_argv_end_index,516, D("float(float idx)", "Returns the character index that the tokenized arg stopped at.")},
 	{"buf_cvarlist",	PF_buf_cvarlist,	PF_buf_cvarlist,	517,	PF_buf_cvarlist,517, D("void(strbuf strbuf, string pattern, string antipattern)", "Populates the strbuf with a list of known cvar names.")},
-	{"cvar_description",PF_cvar_description,PF_cvar_description,518,	PF_cvar_description,518, D("string(string cvarname)", "Retrieves the description of a cvar, which might be useful for tooltips or help files. This may still not be useful.")},
+	{"cvar_description",PF_cvar_description,PF_cvar_description,518,	PF_cvar_description,518, D("string(string cvarname)", "Retrieves the description of a cvar, for tooltips or help files. Returns null if it has none, see CVAR_TYPE_HASDESCRIPTION in cvar_type.")},
 	{"gettime",			PF_gettimef,		PF_gettimef,		519,	PF_gettimef,67, "float(optional float timetype)"},
 	{"boxparticles", PF_NoSSQC, PF_SCRIPT_CLIENT(PF_cl_boxparticles), 502, PF_NoMenu, D("void(float effectnum, entity owner, vector orgmin, vector orgmax, vector velmin, vector velmax, float count, optional float flags)", "Flag 128 draws a trail. Other particle override flags have no effect.")},
 
@@ -13627,7 +13627,7 @@ static struct
 	{"callfunction",	PF_callfunction,	PF_callfunction,			605,PF_callfunction,			605, D("void(.../*, string funcname*/)", "Invokes the named function. The function name is always passed as the last parameter and must always be present. The others are passed to the named function as-is")},
 	{"writetofile",		PF_writetofile,		PF_writetofile,				606,PF_writetofile,				606, D("void(filestream fh, entity e)", "Writes an entity's fields to a frik_file file handle.")},
 	{"isfunction",		PF_isfunction,		PF_isfunction,				607,PF_isfunction,				607, D("float(string s)", "Returns true if the named function exists and can be called with the callfunction builtin.")},
-	{"getresolution",			PF_NoSSQC,	PF_cl_getresolution,		608,PF_cl_getresolution,		608, D("vector(float mode, optional float forfullscreen)", "Returns available/common video modes.")},
+	{"getresolution",			PF_NoSSQC,	PF_cl_getresolution,		608,PF_cl_getresolution,		608, D("vector(float mode, optional float forfullscreen)", "Returns the sizes the window's monitor supports, smallest first, or its desktop size for -1. Returns '0 0 0' past the last one.")},
 	{"gethostcachevalue",		PF_NoSSQC,	PF_gethostcachevalue,		611,PF_gethostcachevalue,		611, D("float(float type)", "Returns number of servers known")},
 	{"gethostcachestring",		PF_NoSSQC,	PF_gethostcachestring,		612,PF_gethostcachestring,		612, D("string(float type, float hostnr)", "Retrieves some specific type of info about the specified server.")},
 	{"parseentitydata",	PF_parseentitydata, PF_parseentitydata,			613,PF_parseentitydata,			613, D("float(entity e, string s, optional float offset)", "Reads a single entity's fields into an already-spawned entity. s should contain field pairs like in a saved game: {\"foo1\" \"bar\" \"foo2\" \"5\"}. Returns <=0 on failure, otherwise returns the offset in the string that was read to.")},
@@ -14151,6 +14151,8 @@ void PR_ShutdownExtensions(void)
 	PF_search_shutdown();
 	PF_buf_shutdown();
 	tokenize_flush();
+	if (qcvm->cursorhandle)
+		VID_SetCursor(qcvm, NULL, NULL, 1);	//its handle is about to be forgotten
 	if (qcvm == &cl.qcvm)
 	{
 		for (int i = 1; i < (int)countof(csqc_tables); ++i)

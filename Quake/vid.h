@@ -106,6 +106,7 @@ qboolean VID_IsOccluded (void); // #idlefps
 int VID_GetCurrentWidth (void);
 int VID_GetCurrentHeight (void);
 int VID_GetCurrentRefreshRate (void);
+qboolean VID_GetResolution (int index, int *width, int *height); // for QC, -1 is the desktop
 const char *VID_GetRendererName (void);
 float VID_GetCurrentDisplayScale (void); // content scale of the window's display, for diagnostics
 int VID_GetCurrentDisplayPPI (void); // physical pixels per inch, or zero if unavailable

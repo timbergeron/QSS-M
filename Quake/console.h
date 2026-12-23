@@ -118,6 +118,7 @@ qboolean Con_CopySelectionToClipboard (void);
 qboolean Con_ChatMouseButton (qboolean down);
 qboolean Con_CopyHotLink (void); // woods #conurl -- right-click copies the hovered link
 void Con_ReloadIBeamCursor (void); // woods #customcursor - reload console cursors
+void Con_ForgetCursor (void *cursor); // woods #conselection - clear cached pointer before destroying an SDL cursor
 
 //
 // debuglog

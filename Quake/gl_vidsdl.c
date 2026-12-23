@@ -2951,15 +2951,23 @@ void	VID_Shutdown (void)
 		FXAA_Shutdown(); // woods #fxaa
 		R_DeleteBrushModelInstancingBuffers ();
 		R_DeleteAliasModelInstancingBuffers ();
-		// Free custom cursor before tearing down video subsystem
+		// Free custom and QC cursors before tearing down video subsystem
+		if (cl.qcvm.cursorhandle)
+			VID_SetCursor(&cl.qcvm, NULL, NULL, 1);
+		if (cls.menu_qcvm.cursorhandle)
+			VID_SetCursor(&cls.menu_qcvm, NULL, NULL, 1);
 		if (custom_cursor)
 		{
 			VID_SetCursorHandle(NULL); // restore default before freeing
+			Con_ForgetCursor(custom_cursor);
 			SDL_DestroyCursor(custom_cursor);
 			custom_cursor = NULL;
 		}
 		if (menu_text_cursor)
 		{
+			if (vid_cursor == menu_text_cursor)
+				VID_SetCursorHandle(NULL);
+			Con_ForgetCursor(menu_text_cursor);
 			SDL_DestroyCursor(menu_text_cursor);
 			menu_text_cursor = NULL;
 		}
@@ -3600,6 +3608,7 @@ static SDL_Cursor *VID_GetMenuTextCursor(void)
 		{
 			if (vid_cursor == menu_text_cursor)
 				VID_SetCursorHandle(NULL);
+			Con_ForgetCursor(menu_text_cursor);
 			SDL_DestroyCursor(menu_text_cursor);
 			menu_text_cursor = NULL;
 		}
@@ -3907,6 +3916,28 @@ static void VID_EnsureModelist (void)
 
 	VID_InitModelist ();
 	VID_Menu_Init ();
+}
+
+/* The resolutions of the monitor the window is on, one per size and smallest
+ * first, or its desktop size for -1. False past the end or without a display.
+ * QC getresolution, listed like daniel svensson's ezquake does (8cb74b72). */
+qboolean VID_GetResolution (int index, int *width, int *height)
+{
+	VID_EnsureModelist ();
+
+	if (index == -1)
+	{
+		*width = vid_display_info.desktop_width;
+		*height = vid_display_info.desktop_height;
+		return *width > 0 && *height > 0;
+	}
+	if (index < 0 || index >= vid_menu_nummodes)
+		return false;
+
+	// the menu list has the largest size first
+	*width = vid_menu_modes[vid_menu_nummodes - 1 - index].width;
+	*height = vid_menu_modes[vid_menu_nummodes - 1 - index].height;
+	return true;
 }
 
 /* Refresh pacing and menu choices after monitor/mode changes without applying
@@ -4922,26 +4953,43 @@ void VID_SetCursorHandle(SDL_Cursor *cursor)
 void VID_SetCursor(qcvm_t *vm, const char *cursorname, float hotspot[2], float cursorscale)
 {
 	SDL_Cursor *oldcursor;
-	int mark = Hunk_LowMark();
+	int mark = 0;
 	qboolean malloced = false;
 	char npath[MAX_QPATH];
 	SDL_Surface *surf = NULL;
 	byte *imagedata = NULL;
+	// QC may omit the hotspot or pass garbage: use the top left corner and the
+	// image's own size, as daniel svensson's ezquake does (1cc66c2c)
+	const float hotspot_x = hotspot && isfinite(hotspot[0]) ? hotspot[0] : 0;
+	const float hotspot_y = hotspot && isfinite(hotspot[1]) ? hotspot[1] : 0;
+	if (!(cursorscale > 0) || !isfinite(cursorscale))
+		cursorscale = 1;
 	if (cursorname && *cursorname)
 	{
 		enum srcformat fmt;
 		int width, height;
+		mark = Hunk_LowMark();
 		COM_StripExtension(cursorname, npath, sizeof(npath));
 		imagedata = Image_LoadImage(npath, &width, &height, &fmt, &malloced);
-		if (imagedata && fmt == SRC_RGBA)
+		if (imagedata && fmt == SRC_RGBA && width > 0 && height > 0)
 		{	//simple 32bit RGBA byte-ordered data.
 			surf = SDL_CreateSurfaceFrom(width, height, SDL_PIXELFORMAT_RGBA32, imagedata, width*4);
+			// a mod picks the scale, so don't enlarge past 256 pixels
+			cursorscale = q_min(cursorscale, q_max(1.f, 256.f / q_max(width, height)));
 			if (cursorscale != 1 && surf)
 			{	//rescale image by cursorscale
-				int nwidth = q_max(1,width*cursorscale);
-				int nheight = q_max(1,height*cursorscale);
+				int nwidth = (int)q_max(1.f, width * cursorscale);
+				int nheight = (int)q_max(1.f, height * cursorscale);
 				SDL_Surface *scaled = SDL_CreateSurface(nwidth, nheight, SDL_PIXELFORMAT_RGBA32);
-				SDL_BlitSurfaceScaled(surf, NULL, scaled, NULL, SDL_SCALEMODE_NEAREST);
+				if (scaled)
+				{
+					SDL_SetSurfaceBlendMode(surf, SDL_BLENDMODE_NONE); // copy alpha, blending would darken soft edges
+					if (!SDL_BlitSurfaceScaled(surf, NULL, scaled, NULL, SDL_SCALEMODE_NEAREST))
+					{
+						SDL_DestroySurface(scaled);
+						scaled = NULL;
+					}
+				}
 				SDL_DestroySurface(surf);
 				surf = scaled;
 			}
@@ -4951,19 +4999,28 @@ void VID_SetCursor(qcvm_t *vm, const char *cursorname, float hotspot[2], float c
 	oldcursor = vm->cursorhandle;
 	if (surf)
 	{
-		vm->cursorhandle = SDL_CreateColorCursor(surf, hotspot[0], hotspot[1]);
+		// SDL makes no cursor if the hotspot is outside the image: use the nearest edge
+		vm->cursorhandle = SDL_CreateColorCursor(surf,
+			(int)CLAMP(0.f, hotspot_x, (float)(surf->w - 1)),
+			(int)CLAMP(0.f, hotspot_y, (float)(surf->h - 1)));
 		SDL_DestroySurface(surf);
 	}
 	else
 		vm->cursorhandle = NULL;
 
-	Hunk_FreeToLowMark(mark);
+	if (cursorname && *cursorname)
+		Hunk_FreeToLowMark(mark);
 	if (malloced)
 		free(imagedata);
 
 	VID_UpdateCursor();
 	if (oldcursor)
+	{
+		if (vid_cursor == oldcursor)
+			VID_SetCursorHandle(NULL); // not replaced while the console or chat is open; switch away before freeing
+		Con_ForgetCursor(oldcursor);
 		SDL_DestroyCursor(oldcursor);
+	}
 }
 
 /*
@@ -5019,6 +5076,7 @@ void LoadCustomCursorImage (void)
 	if (custom_cursor)
 	{
 		VID_SetCursorHandle(NULL); // switch away before freeing
+		Con_ForgetCursor(custom_cursor);
 		SDL_DestroyCursor(custom_cursor);
 		custom_cursor = NULL;
 	}
