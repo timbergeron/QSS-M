@@ -4886,7 +4886,7 @@ static void R_DrawAliasModelPrepared (entity_t *e, const lerpdata_t *prepared, q
 
 	if (e->eflags & EFLAGS_VIEWMODEL)
 	{
-		if (skyroom_drawing)
+		if (skyroom_drawing || r_powcam_drawing) // woods #powcam
 			return;	//no viewmodels inside skyrooms!
 
 		//transform it relative to the view, by rebuilding the modelview matrix without the view position.
@@ -5543,7 +5543,7 @@ static void R_DrawAliasXray (entity_t *e, qboolean clear_bit, const GLboolean *b
 
 		R_EnsureCleanAliasStencil();
 		// A stereo eye keeps only its own channels.
-		if (r_stereo.value && !r_teleport_view)
+		if (r_stereo.value && !r_teleport_view && !r_powcam_drawing) // woods #powcam
 			glGetBooleanv (GL_COLOR_WRITEMASK, colormask);
 		glPushAttrib (GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT |
 			GL_STENCIL_BUFFER_BIT | GL_POLYGON_BIT);
@@ -5803,7 +5803,7 @@ void R_DrawDeferredAliasOutlines(void)
 
 	// Every opaque occluder is in place now, and the xray bit is still clean:
 	// the outline replay below may leave per-model values in it.
-	if ((r_num_deferred_xrays || r_num_deferred_alias_outlines) && r_stereo.value && !r_teleport_view)
+	if ((r_num_deferred_xrays || r_num_deferred_alias_outlines) && r_stereo.value && !r_teleport_view && !r_powcam_drawing) // woods #powcam
 		glGetBooleanv (GL_COLOR_WRITEMASK, colormask);
 	if (r_num_deferred_xrays)
 	{

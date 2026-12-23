@@ -872,6 +872,7 @@ static void R_NewMap_Load (void);
 
 void R_NewMap (void)
 {
+	SCR_PowcamNewMap (); // woods #powcam
 	COM_BeginLoadCache ();
 	R_NewMap_Load ();
 	COM_EndLoadCache ();

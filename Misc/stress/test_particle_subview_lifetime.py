@@ -200,7 +200,7 @@ typedef struct part_type_s {
 /* Engine globals read by the production functions */
 static client_state_t cl;
 static client_static_t cls;
-static qboolean r_teleport_view, skyroom_drawing, r_stereo_first_eye;
+static qboolean r_teleport_view, skyroom_drawing, r_powcam_drawing, r_stereo_first_eye;
 static qboolean r_plooksdirty = false;
 static qboolean pscript_decals_early_done = false;
 static cvar_t r_stereo = {0};

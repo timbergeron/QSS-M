@@ -9287,7 +9287,7 @@ static void PScript_RunTypeDecals (part_type_t *type, float pframetime, int filt
 	clippeddecal_t *d, *dkill;
 	ramp_t *ramp;
 	int rampind;
-	const qboolean subview = (r_teleport_view || skyroom_drawing);
+	const qboolean subview = (r_teleport_view || skyroom_drawing || r_powcam_drawing); // woods #powcam
 
 	if (!subview)
 	{
@@ -9449,7 +9449,7 @@ static void PScript_DrawParticleTypes (float pframetime)
 	int batchflags;
 	unsigned int i;
 	extern cvar_t r_stereo;
-	const qboolean subview = (r_teleport_view || skyroom_drawing);
+	const qboolean subview = (r_teleport_view || skyroom_drawing || r_powcam_drawing); // woods #powcam
 	const qboolean keep_instant = (subview || r_stereo_first_eye);
 	const qboolean cull_behind = (r_part_cullbehind.value != 0.0f);
 	const qboolean cull_frustum = cull_behind && !r_stereo.value;
@@ -10660,7 +10660,7 @@ static float PScript_SceneFrameTime (void)
 		pframetime = 0;
 	if (pframetime > 1)
 		pframetime = 1;
-	if (r_teleport_view || skyroom_drawing)
+	if (r_teleport_view || skyroom_drawing || r_powcam_drawing) // woods #powcam
 		pframetime = 0;
 	else
 		oldtime = cl.time;
@@ -10722,7 +10722,7 @@ void PScript_DrawParticles (void)
 		return;
 	}
 
-	if (r_part_rain.value && !r_teleport_view && !skyroom_drawing && r_skytris_models > 0)
+	if (r_part_rain.value && !r_teleport_view && !skyroom_drawing && !r_powcam_drawing && r_skytris_models > 0) // woods #powcam
 	{
 		for (i = 0; i < cl.num_entities; i++)
 		{

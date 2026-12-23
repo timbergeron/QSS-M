@@ -141,3 +141,20 @@ Switching straight from one VM to another `Sys_Error`s. The 2D HUD pass in
   is tuned around it, so don't "fix" it without retuning outlines.
 - **FTE textured particles are 45° diamonds:** `R_AddTexturedParticle` places
   quad corners on `±pup`/`±pright`, so `rotationstart 225` displays upright.
+
+## A second view in the same frame (`#powcam`)
+
+`R_RenderPowcamView` (`gl_rmain.c`) draws the observer powerup cam on top of
+the finished main view. Things that bite when adding any such view:
+
+- `R_Clear`'s `glClear` is unscissored: enable a scissor around the view first
+  and set `r_csqc_scissor_active`/`r_csqc_scissor_box`, which passes that drop
+  the scissor use to put it back.
+- `R_SetupView` advances `r_framecount`, overwrites the contents colour shift
+  and `v_blend`, and moves `r_viewleaf`; once-per-frame work keyed on those
+  (misc_emitters, particle steps, the teleporter prepass) must check the
+  view's flag (`r_powcam_drawing`, like `skyroom_drawing`).
+- The renderer multiplies the view player's `angles[0]` by 0.3 on every draw,
+  and first person leaves that player out of `cl_visedicts`: add them for the
+  extra view and restore their angles afterwards.
+- Skip `R_WarpScaleView`: force `r_scale` to 1 and `water_warp` off for the view.

@@ -819,6 +819,8 @@ void Sky_AsyncDownload_Complete (const char *filename, const char *source_url,
 qboolean Sky_DrawMenuPreview (float pixel_x, float pixel_y, float pixel_w, float pixel_h,
 	float yaw, float pitch, float fov);
 extern qboolean skyroom_drawn, skyroom_drawing;		//we draw a skyroom this frame
+extern qboolean r_powcam_drawing; // woods #powcam -- the observer powerup cam is drawing
+qboolean R_RenderPowcamView (const vec3_t origin, const vec3_t angles, float fov_x, const vrect_t *rect, entity_t **extra, int numextra); // woods #powcam
 extern qboolean skyroom_enabled;	//we know where the skyroom is ...
 extern vec4_t skyroom_origin;		//... and it is here. [3] is paralax scale
 extern vec4_t skyroom_orientation;

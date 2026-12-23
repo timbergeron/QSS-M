@@ -2108,7 +2108,7 @@ qboolean R_TeleportDrawChain (msurface_t *chain, entity_t *ent)
 	int last_opaque = 0;
 	if (r_teleport_view)
 		return true; /* Match FTE's default one-level portal recursion. */
-	if (skyroom_drawing || !R_TeleportActive() || !teleport_program || !chain->texinfo->texture->tele_normal)
+	if (skyroom_drawing || r_powcam_drawing || !R_TeleportActive() || !teleport_program || !chain->texinfo->texture->tele_normal) // woods #powcam
 		return false;
 	if (ent)
 	{

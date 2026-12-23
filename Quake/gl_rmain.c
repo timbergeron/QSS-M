@@ -2142,7 +2142,7 @@ qboolean R_HideExteriorEntity (const entity_t *ent)
 qboolean R_HideFirstPersonEntity(const entity_t *ent)
 {
 	return (ent->csqc_renderflags & CSQC_RENDER_FIRSTPERSON) &&
-		(chase_active.value || r_teleport_view || skyroom_drawing);
+		(chase_active.value || r_teleport_view || skyroom_drawing || r_powcam_drawing); // woods #powcam
 }
 
 static void R_CheckFlagSwap(entity_t *ent);
@@ -4034,7 +4034,7 @@ static void R_DrawLightningBeamsPolygons(void)
 	if (!r_drawentities.value)
 		return;
 
-	if (!r_teleport_view)
+	if (!r_teleport_view && !r_powcam_drawing) // woods #powcam
 		r_lightningbeam_scroll += host_frametime * 1.0f;
 	if (r_lightningbeam_scroll > 1000.0f || r_lightningbeam_scroll < -1000.0f)
 		r_lightningbeam_scroll = 0.0f;
@@ -4522,7 +4522,7 @@ void R_RenderScene (void)
 	qboolean rogue_models;
 	currententity = &r_worldentity;
 	R_SetupScene (); //johnfitz -- this does everything that should be done once per call to RenderScene
-	if (!r_teleport_view && !skyroom_drawing)
+	if (!r_teleport_view && !skyroom_drawing && !r_powcam_drawing) // woods #powcam
 		R_TeleportPrepare ();
 
 	// Use one mesh for all passes of this view, including shadows and outlines.
@@ -4537,7 +4537,7 @@ void R_RenderScene (void)
 	}
 	currententity = NULL;
 
-	if (!r_teleport_view)
+	if (!r_teleport_view && !r_powcam_drawing) // woods #powcam
 		S_ExtraUpdate (); // don't let sound get messed up if going slow
 
 	if (r_refdef.drawworld)
@@ -4593,7 +4593,7 @@ void R_RenderScene (void)
 	// Translucent weapons need a depth prepass to hide their internal surfaces.
 	// Draw them after world transparency and particles, so that weapon depth
 	// cannot reject background effects that should remain visible through them.
-	if (r_drawentities.value && !r_teleport_view)
+	if (r_drawentities.value && !r_teleport_view && !r_powcam_drawing) // woods #powcam
 	{
 		int i;
 		// Scripted particles leave fixed-function fog off; the legacy alias path needs it.
@@ -4608,7 +4608,7 @@ void R_RenderScene (void)
 
 	Fog_DisableGFog (); //johnfitz
 
-	if (r_teleport_view)
+	if (r_teleport_view || r_powcam_drawing) // woods #powcam -- debug and pointer overlays belong to the main view
 		goto restore_models;
 
 	if (gl_laserpoint.value)
@@ -5128,4 +5128,169 @@ void R_RenderView (void)
 					rs_aliaspolys,
 					rs_dynamiclightmaps);
 	//johnfitz
+}
+
+/*
+================
+R_RenderPowcamView -- woods #powcam
+
+Draws one extra view of the world into a small rectangle on top of the
+finished main view (the observer powerup cam). It runs after V_RenderView,
+renders like a subview (no viewmodel, no teleporter prepass, no second
+particle step) and puts back every piece of view state that the 2D pass and
+the next frame read, so the main view never sees it.
+
+extra/numextra are entities drawn in this view only, e.g. the eyecam player
+that CL_RelinkEntities leaves out of the first-person list.
+================
+*/
+qboolean r_powcam_drawing;
+float CalcFovy (float fov_x, float width, float height); // gl_screen.c
+
+qboolean R_RenderPowcamView (const vec3_t origin, const vec3_t angles, float fov_x, const vrect_t *rect,
+	entity_t **extra, int numextra)
+{
+	refdef_t saved_refdef;
+	vec3_t saved_origin, saved_vpn, saved_vright, saved_vup;
+	mleaf_t *saved_viewleaf, *saved_oldviewleaf;
+	mat4_t saved_world, saved_projection;
+	int saved_viewport[4];
+	mplane_t saved_frustum[5];
+	int saved_frustumplanes;
+	float saved_fovx, saved_fovy, saved_scale, saved_blend[4];
+	qboolean saved_water_warp, saved_matrices_valid;
+	cshift_t saved_contents;
+	qboolean saved_forceunderwater, drawn = false;
+	static entity_t **saved_ents;
+	static int saved_ents_max;
+	int saved_numvisedicts, i, n;
+	GLint scissor[4];
+
+	if (!cl.worldmodel || !rect || rect->width < 8 || rect->height < 8 || !cl_visedicts)
+		return false;
+
+	if (saved_ents_max < cl_maxvisedicts)
+	{
+		entity_t **grown = (entity_t **) realloc (saved_ents, cl_maxvisedicts * sizeof(*saved_ents));
+		if (!grown)
+			return false;
+		saved_ents = grown;
+		saved_ents_max = cl_maxvisedicts;
+	}
+
+	saved_refdef = r_refdef;
+	VectorCopy (r_origin, saved_origin);
+	VectorCopy (vpn, saved_vpn);
+	VectorCopy (vright, saved_vright);
+	VectorCopy (vup, saved_vup);
+	saved_viewleaf = r_viewleaf;
+	saved_oldviewleaf = r_oldviewleaf;
+	memcpy (saved_world, r_world_matrix, sizeof(saved_world));
+	memcpy (saved_projection, r_projection_matrix, sizeof(saved_projection));
+	memcpy (saved_viewport, r_viewport, sizeof(saved_viewport));
+	memcpy (saved_frustum, frustum, sizeof(saved_frustum));
+	saved_frustumplanes = r_frustumplanes;
+	saved_fovx = r_fovx;
+	saved_fovy = r_fovy;
+	saved_water_warp = water_warp;
+	saved_matrices_valid = r_view_matrices_valid;
+	saved_contents = cl.cshifts[CSHIFT_CONTENTS];
+	memcpy (saved_blend, v_blend, sizeof(saved_blend));
+	saved_scale = r_scale.value;
+	saved_forceunderwater = cl.forceunderwater;
+
+	// The cam keeps the main view's entities, minus the first-person weapon,
+	// plus the entities that only this view should show.
+	saved_numvisedicts = cl_numvisedicts;
+	memcpy (saved_ents, cl_visedicts, saved_numvisedicts * sizeof(*saved_ents));
+	for (i = n = 0; i < saved_numvisedicts; i++)
+	{
+		entity_t *e = saved_ents[i];
+		if (e == &cl.viewent || (e->eflags & EFLAGS_VIEWMODEL))
+			continue;
+		cl_visedicts[n++] = e;
+	}
+	for (i = 0; i < numextra && n < cl_maxvisedicts; i++)
+	{
+		int j;
+		for (j = 0; j < n && cl_visedicts[j] != extra[i]; j++)
+			;
+		if (j == n)
+			cl_visedicts[n++] = extra[i];
+	}
+	cl_numvisedicts = n;
+
+	r_refdef.vrect = *rect;
+	VectorCopy (origin, r_refdef.vieworg);
+	VectorCopy (angles, r_refdef.viewangles);
+	r_refdef.fov_x = CLAMP(10.0f, fov_x, 170.0f);
+	r_refdef.fov_y = CalcFovy (r_refdef.fov_x, rect->width, rect->height);
+	r_refdef.drawworld = true;
+	memset (&r_refdef.csqc, 0, sizeof(r_refdef.csqc));
+	r_refdef.csqc.clearcolor = 1;			// clear only this rectangle
+	r_refdef.csqc.skip_motionblur = true;
+	r_refdef.csqc.viewentity_override = true;	// hide nobody: the player we follow belongs in the cam
+	r_refdef.csqc.viewentity = 0;
+
+	// r_scale and the warp shader post-process a view through R_WarpScaleView,
+	// which a subview skips, so draw the cam at full resolution without them.
+	r_scale.value = 1;
+	cl.forceunderwater = false;	// the server's underwater look is for the player's own view
+
+	// Keep every clear and draw inside the cam and the main view, including
+	// glClear in R_Clear, so a cam sliding off the top never covers the border.
+	{
+		const vrect_t *view = &saved_refdef.vrect;
+		int left = q_max (rect->x, view->x);
+		int right = q_min (rect->x + rect->width, view->x + view->width);
+		int top = q_max (rect->y, view->y);
+		int bottom = q_min (rect->y + rect->height, view->y + view->height);
+		scissor[0] = glx + left;
+		scissor[1] = gly + glheight - bottom;
+		scissor[2] = right - left;
+		scissor[3] = bottom - top;
+	}
+	if (scissor[2] > 0 && scissor[3] > 0)
+	{
+		r_csqc_scissor_active = true;	// passes that disable the scissor put this box back
+		memcpy (r_csqc_scissor_box, scissor, sizeof(r_csqc_scissor_box));
+		glEnable (GL_SCISSOR_TEST);
+		glScissor (scissor[0], scissor[1], scissor[2], scissor[3]);
+
+		r_powcam_drawing = true;
+		r_view_matrices_valid = false;
+		R_SetupView ();
+		water_warp = false;
+		R_RenderScene ();
+		r_powcam_drawing = false;
+		drawn = true;
+
+		glDisable (GL_SCISSOR_TEST);
+		r_csqc_scissor_active = false;
+	}
+
+	r_scale.value = saved_scale;
+	cl.forceunderwater = saved_forceunderwater;
+	cl_numvisedicts = saved_numvisedicts;
+	memcpy (cl_visedicts, saved_ents, saved_numvisedicts * sizeof(*saved_ents));
+
+	r_refdef = saved_refdef;
+	VectorCopy (saved_origin, r_origin);
+	VectorCopy (saved_vpn, vpn);
+	VectorCopy (saved_vright, vright);
+	VectorCopy (saved_vup, vup);
+	r_viewleaf = saved_viewleaf;
+	r_oldviewleaf = saved_oldviewleaf;
+	memcpy (r_world_matrix, saved_world, sizeof(saved_world));
+	memcpy (r_projection_matrix, saved_projection, sizeof(saved_projection));
+	memcpy (r_viewport, saved_viewport, sizeof(saved_viewport));
+	memcpy (frustum, saved_frustum, sizeof(saved_frustum));
+	r_frustumplanes = saved_frustumplanes;
+	r_fovx = saved_fovx;
+	r_fovy = saved_fovy;
+	water_warp = saved_water_warp;
+	r_view_matrices_valid = saved_matrices_valid;
+	cl.cshifts[CSHIFT_CONTENTS] = saved_contents;
+	memcpy (v_blend, saved_blend, sizeof(saved_blend));
+	return drawn;
 }

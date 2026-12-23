@@ -290,7 +290,7 @@ void R_MarkSurfaces (void)
 	r_visframecount++;
 
 	// client-side misc_emitter entities (main view only; they run once per frame)
-	if (!r_teleport_view && !r_teleport_restoring)
+	if (!r_teleport_view && !r_teleport_restoring && !r_powcam_drawing) // woods #powcam
 		PScript_RunMapEmitters (vis);
 
 	// clear lightmap chains
@@ -11094,7 +11094,7 @@ static void RSceneCache_MarkTeleportSurfaces(void)
 	if (!cache || !gl_vbo_able || !gl_bmodel_vbo)
 		return;
 	cache->teleportchains = false;
-	if (!R_TeleportActive() || skyroom_drawing || r_drawflat_cheatsafe || r_lightmap_cheatsafe)
+	if (!R_TeleportActive() || skyroom_drawing || r_powcam_drawing || r_drawflat_cheatsafe || r_lightmap_cheatsafe) // woods #powcam
 		return;
 	RSceneCache_Finish(cache);
 	if (SDL_GetAtomicInt(&cache->status) != SCS_FINISHED || !cache->teleportscomplete)

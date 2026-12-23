@@ -1232,6 +1232,9 @@ static void SCR_CustomCursor_f(cvar_t* cvar)
 SCR_Init
 ==================
 */
+extern cvar_t scr_powcam, scr_powcam_size, scr_powcam_intro, scr_powcam_outro; // woods #powcam
+static void SCR_Powcam_f (void); // woods #powcam
+
 void SCR_Init (void)
 {
 	//johnfitz -- new cvars
@@ -1287,6 +1290,11 @@ void SCR_Init (void)
 	Cvar_RegisterVariable (&scr_shownet); // woods #shownet
 	Cvar_RegisterVariable (&scr_obscenterprint); // woods
 	Cvar_RegisterVariable (&scr_obsitems); // woods
+	Cvar_RegisterVariable (&scr_powcam); // woods #powcam
+	Cvar_RegisterVariable (&scr_powcam_size); // woods #powcam
+	Cvar_RegisterVariable (&scr_powcam_intro); // woods #powcam
+	Cvar_RegisterVariable (&scr_powcam_outro); // woods #powcam
+	Cmd_AddCommand ("powcam", SCR_Powcam_f); // woods #powcam
 	Cvar_RegisterVariable (&scr_hints); // woods #qssmhints
 	Cvar_RegisterVariable (&scr_customcursor); // woods #customcursor
 	Cvar_SetCallback (&scr_customcursor, SCR_CustomCursor_f); // woods #customcursor
@@ -7017,6 +7025,685 @@ void SCR_DrawObsTimers (void)
 /*
 ==============================================================================
 
+POWERUP CAM -- woods #powcam
+
+A picture-in-picture view of the next quad or pent spawn, for observers and
+demo playback. Ported from Daniel Svensson's powercam CSQC addon
+(https://github.com/qw-ctf/powercam), by way of the version Viktor Persson
+(vikpe) reworked for QuakeWorld Hub (hub_addon/src/powcam*.qc in
+https://github.com/vikpe/fteqw): the same schedule (intro before the respawn,
+stay until the pickup, outro after it, pent wins a tie), layout, slide,
+colours, captions and hand-placed cameras. The original's licence:
+
+Copyright (c) 2024 Daniel Svensson <dsvensson@gmail.com>
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+The hub runs in CSQC and learns about pickups from the KTX "//ktx took"
+stufftext in MVDs. Here the engine draws the second view itself, and the
+pickups come from the observer item timers that CRMod sends (//it, see
+#obstimers), so it works live and in recorded observer demos. Maps without a
+hand-placed camera get one picked from the room around the item.
+
+Players in the cam take the same team and enemy colours as the main view.
+==============================================================================
+*/
+
+cvar_t scr_powcam = {"scr_powcam", "0", CVAR_ARCHIVE};				// woods #powcam -- 0 off, 1 on
+cvar_t scr_powcam_size = {"scr_powcam_size", "0.25", CVAR_ARCHIVE};	// woods #powcam -- cam width as a fraction of the view width
+cvar_t scr_powcam_intro = {"scr_powcam_intro", "5", CVAR_ARCHIVE};	// woods #powcam -- seconds shown before the respawn
+cvar_t scr_powcam_outro = {"scr_powcam_outro", "3.5", CVAR_ARCHIVE};	// woods #powcam -- seconds shown after the pickup
+
+#define POWCAM_TRANSITION	0.8		// slide in/out seconds (hub default)
+#define POWCAM_FOV			110		// the hub's cameras are framed for this fov
+#define POWCAM_NONE			1e30	// unscheduled timestamp
+#define POWCAM_REWIND		0.1		// a backward time step at least this big is a demo seek
+
+// Pauses shift the item timers frame by frame and the cam's copy in one step
+// when it missed frames (loading, dialogs), so equal pickups may differ by rounding.
+#define POWCAM_SAME_PICKUP(a, b)	(fabs ((a) - (b)) < 0.01)
+
+typedef enum
+{
+	POWCAM_NOTYPE,
+	POWCAM_QUAD,
+	POWCAM_PENT
+} powcam_type_t;
+
+typedef struct
+{
+	const char *map;
+	powcam_type_t type;
+	float item[3];		// item entity origin
+	float origin[3];	// camera position
+	float angles[3];	// camera pitch yaw roll, as viewpos prints them
+} powcam_spot_t;
+
+// Daniel Svensson's camera list, from vikpe/fteqw 03218ee. Positions are QuakeWorld
+// item origins; CRMod's timers report the floor under the item, so matching
+// allows some height difference.
+static const powcam_spot_t powcam_spots[] =
+{
+	{"dm2",			POWCAM_QUAD, {1920, -704, 184},		{1846, -585, 355},	{71, 0, 0}},
+	{"dm3",			POWCAM_QUAD, {952, 296, 56},		{986, 316, 91},		{27, 225, 0}},
+	{"dm3",			POWCAM_PENT, {1008, 800, -296},		{1239, 664, 113},	{51, 139, 0}},
+	{"e1m2",		POWCAM_QUAD, {400, -1360, 432},		{332, -1243, 515},	{41, 11, 0}},
+	{"e2m2",		POWCAM_QUAD, {-184, 1512, 144},		{-266, 1582, 172},	{23, 322, 0}},
+	{"e2m5",		POWCAM_QUAD, {8, -416, -16},		{169, -210, 100},	{27, 227, 0}},
+	{"e2m5",		POWCAM_QUAD, {-32, 2432, 88},		{54, 2432, 191},	{22, 180, 0}},
+	{"e2m5",		POWCAM_PENT, {-320, 1088, -423},	{-154, 1005, -306},	{41, 135, 0}},
+	{"e3m6",		POWCAM_QUAD, {32, -8, 56},			{22, -131, 93},		{33, 40, 0}},
+	{"ctf5",		POWCAM_QUAD, {-672, 1188, -496},	{-850, 1188, -526},	{-22, 360, 0}},
+	{"ctf8",		POWCAM_QUAD, {652, 468, 160},		{692, 493, 278},	{57, 228, 0}},
+	{"ctf2m1",		POWCAM_QUAD, {160, -1584, -208},	{160, -1649, -33},	{69, 90, 0}},
+	{"ctf2m1",		POWCAM_PENT, {-296, -1584, -80},	{51, -1584, -118},	{-4, 180, 0}},
+	{"ctf2m3",		POWCAM_QUAD, {803, -684, 199},		{636, -684, 271},	{28, 360, 0}},
+	{"ztndm3",		POWCAM_QUAD, {-168, 824, 352},		{-200, 856, 411},	{45, 253, 0}},
+	{"schloss",		POWCAM_QUAD, {-216, -3344, 456},	{-280, -3354, 511},	{35, 36, 0}},
+	{"schloss",		POWCAM_PENT, {352, -2152, 264},		{453, -2170, 361},	{42, 228, 0}},
+	{"phantombase",	POWCAM_QUAD, {192, 256, 24},		{271, 350, 49},		{17, 229, 0}},
+	{"phantombase",	POWCAM_PENT, {-640, -256, 24},		{-735, -333, 58},	{23, 39, 0}},
+	{"bravado",		POWCAM_QUAD, {752, 24, 288},		{820, -9, 374},		{45, 142, 0}},
+	{"shifter",		POWCAM_QUAD, {40, -24, 168},		{81, -138, 239},	{37, 108, 0}},
+	{"catalyst",	POWCAM_QUAD, {836, 14, 235},		{748, -85, 282},	{26, 48, 0}},
+	{"ultrav",		POWCAM_QUAD, {608, -768, 632},		{610, -772, 716},	{90, 1, 0}},
+};
+
+typedef struct
+{
+	qmodel_t *world;
+	vec3_t item;
+	vec3_t origin, angles;
+	qboolean ok;
+	qboolean handplaced;
+} powcam_camera_t;
+
+static struct
+{
+	qmodel_t *world;
+	struct itemtimer_s *timer;
+	int entnum;
+	vec3_t item;				// identifies the timer together with entnum
+	powcam_type_t type;
+	powcam_camera_t camera;
+	double start, start_transition, end_transition, end;
+	double pickup;				// timer->start when this window was scheduled
+	double holder_until;		// keep looking for who took it until then
+	char holder[MAX_SCOREBOARDNAME];
+	float intro, outro;
+	double last_update;
+	qboolean was_paused;
+
+	int drawn_frame;			// host_framecount of the last drawn 3D view
+	vrect_t scene;				// where that view went, in window pixels
+	float margin;
+	int view_top, view_bottom;	// vertical bounds of the main view, which clip the cam
+} powcam;
+
+static powcam_camera_t powcam_autocams[8];
+static int powcam_autocam_next;
+
+static float SCR_PowcamEaseInExpo (float x) // hub easing.qc
+{
+	if (x <= 0.0f)
+		return 0.0f;
+	return powf (2.0f, 10.0f * x - 10.0f);
+}
+
+static powcam_type_t SCR_PowcamTimerType (const struct itemtimer_s *timer)
+{
+	if (!timer->timername || timer->duration <= 0 || timer->duration == FLT_MAX)
+		return POWCAM_NOTYPE;
+	if (!q_strcasecmp (timer->timername, "quad"))
+		return POWCAM_QUAD;
+	if (!q_strcasecmp (timer->timername, "pent"))
+		return POWCAM_PENT;
+	return POWCAM_NOTYPE;
+}
+
+static void SCR_PowcamReset (void)
+{
+	powcam.timer = NULL;
+	powcam.entnum = 0;
+	powcam.type = POWCAM_NOTYPE;
+	powcam.start = powcam.start_transition = powcam.end_transition = powcam.end = POWCAM_NONE;
+	powcam.pickup = 0;
+	powcam.holder_until = 0;
+	powcam.holder[0] = 0;
+}
+
+/* New map, or the same map loaded again: forget the schedule and the
+ * automatic cameras, which belong to the old geometry. Called from R_NewMap. */
+void SCR_PowcamNewMap (void)
+{
+	memset (powcam_autocams, 0, sizeof(powcam_autocams));
+	powcam_autocam_next = 0;
+	SCR_PowcamReset ();
+	powcam.world = NULL;
+	powcam.last_update = 0;
+	powcam.was_paused = false;
+	powcam.drawn_frame = 0;
+}
+
+
+// A cvar value in [lo, hi], or fallback for nan (atof takes "nan").
+static float SCR_PowcamCvar (const cvar_t *var, float lo, float hi, float fallback)
+{
+	if (!isfinite (var->value))
+		return fallback;
+	return CLAMP(lo, var->value, hi);
+}
+
+// The player in this slot is an observer by their own userinfo (the x-ray's test).
+static qboolean SCR_PowcamSlotObserving (int slot)
+{
+	char obs_buf[16], star_buf[16];
+	const char *userinfo, *obs, *star;
+
+	if (slot < 1 || slot > cl.maxclients)
+		return false;
+	userinfo = CL_GetSafeUserinfoForClientSlot (slot - 1);
+	obs = Info_GetKey (userinfo, "observer", obs_buf, sizeof(obs_buf));
+	star = Info_GetKey (userinfo, "*observer", star_buf, sizeof(star_buf));
+	return (obs[0] && q_strcasecmp (obs, "off")) || (star[0] && q_strcasecmp (star, "off"));
+}
+
+/* The observer timer rings' gate (R_DrawItemTimers): observers and demos, no
+ * intermission, no countdown before a match has started. A live client must
+ * also be an observer by its own userinfo: cl.notobserver starts at 0 and is
+ * only worked out from deathmatch prints, and the cam shows players far away. */
+static qboolean SCR_PowcamAllowed (void)
+{
+	char mode[32];
+
+	if (!(scr_powcam.value > 0) || !cl.worldmodel || cls.signon != SIGNONS || !cl.itemtimers)
+		return false;
+	if (!cls.demoplayback && (cl.notobserver || !SCR_PowcamSlotObserving (cl.realviewentity)))
+		return false;
+	if (cl.intermission || qeintermission || crxintermission)
+		return false;
+	if (!strcmp (Info_GetKey (cl.serverinfo, "playmode", mode, sizeof(mode)), "match") &&
+		!cl.matchinp && cl.match_pause_time <= 0)
+		return false;
+	return true;
+}
+
+/* Picks a camera for maps the hub has no entry for: the most open spot looking
+ * down at the item from one of 48 directions around it. */
+static qboolean SCR_PowcamAutoCamera (const vec3_t item, vec3_t origin, vec3_t angles)
+{
+	static const float elevations[] = {30, 45, 15};
+	static const float weights[] = {1.0f, 0.95f, 0.85f};
+	vec3_t focus;
+	float best = 0;
+	int e, k;
+
+	VectorCopy (item, focus);
+	focus[2] += 28;	// the item model floats about this far above its floor
+	if (Mod_PointInLeaf (focus, cl.worldmodel)->contents == CONTENTS_SOLID)
+		return false;
+
+	for (e = 0; e < (int)countof(elevations); e++)
+	{
+		for (k = 0; k < 16; k++)
+		{
+			float yaw = k * 22.5f;
+			float cp = cosf ((float)DEG2RAD(elevations[e]));
+			vec3_t dir, end, impact, pos;
+			float dist, score;
+			int contents;
+
+			dir[0] = cp * cosf ((float)DEG2RAD(yaw));
+			dir[1] = cp * sinf ((float)DEG2RAD(yaw));
+			dir[2] = sinf ((float)DEG2RAD(elevations[e]));
+			VectorMA (focus, 192, dir, end);
+			TraceLine (focus, end, 0, impact);
+			VectorSubtract (impact, focus, end);
+			// Pull 8 units back from any wall along dir (pushoff in TraceLine divides
+			// by the wall normal dot product and can jump behind focus on grazing hits).
+			dist = q_min (DotProduct (end, dir) - 8.0f, 160.0f);
+			if (dist < 24)
+				continue;
+			VectorMA (focus, dist, dir, pos);
+			contents = Mod_PointInLeaf (pos, cl.worldmodel)->contents;
+			if (contents == CONTENTS_SOLID || contents == CONTENTS_SKY)
+				continue;
+			score = dist * weights[e];
+			if (dist < 48)
+				score *= 0.25f;	// cramped: only if nothing better exists
+			if (score > best)
+			{
+				best = score;
+				VectorCopy (pos, origin);
+				angles[PITCH] = elevations[e];	// looking back down at the item
+				angles[YAW] = anglemod (yaw + 180);
+				angles[ROLL] = 0;
+			}
+		}
+	}
+	return best > 0;
+}
+
+// Hard-coded positions assume the original map geometry and item location.
+static qboolean SCR_PowcamSpotVisible (const powcam_spot_t *spot, const vec3_t item)
+{
+	vec3_t focus, origin, impact, delta;
+	int contents;
+
+	VectorCopy (item, focus);
+	focus[2] += 28;
+	VectorCopy (spot->origin, origin);
+	contents = Mod_PointInLeaf (origin, cl.worldmodel)->contents;
+	if (contents == CONTENTS_SOLID || contents == CONTENTS_SKY ||
+		Mod_PointInLeaf (focus, cl.worldmodel)->contents == CONTENTS_SOLID)
+		return false;
+
+	TraceLine (focus, origin, 0, impact);
+	VectorSubtract (impact, origin, delta);
+	return DotProduct (delta, delta) < 1;
+}
+
+static qboolean SCR_PowcamFindCamera (const vec3_t item, powcam_type_t type, powcam_camera_t *camera)
+{
+	int i;
+
+	memset (camera, 0, sizeof(*camera));
+	camera->world = cl.worldmodel;
+	VectorCopy (item, camera->item);
+
+	for (i = 0; i < (int)countof(powcam_spots); i++)
+	{
+		const powcam_spot_t *spot = &powcam_spots[i];
+		if (q_strcasecmp (spot->map, cl.mapname) || spot->type != type)
+			continue;
+		if (fabsf (spot->item[0] - item[0]) > 32 || fabsf (spot->item[1] - item[1]) > 32 ||
+			fabsf (spot->item[2] - item[2]) > 96 || !SCR_PowcamSpotVisible (spot, item))
+			continue;
+		VectorCopy (spot->origin, camera->origin);
+		VectorCopy (spot->angles, camera->angles);
+		camera->ok = camera->handplaced = true;
+		return true;
+	}
+
+	for (i = 0; i < (int)countof(powcam_autocams); i++)
+	{
+		powcam_camera_t *cached = &powcam_autocams[i];
+		if (cached->world == cl.worldmodel && VectorCompare (cached->item, item))
+		{
+			*camera = *cached;
+			return camera->ok;
+		}
+	}
+	camera->ok = SCR_PowcamAutoCamera (item, camera->origin, camera->angles);
+	powcam_autocams[powcam_autocam_next] = *camera;
+	powcam_autocam_next = (powcam_autocam_next + 1) % (int)countof(powcam_autocams);
+	return camera->ok;
+}
+
+static struct itemtimer_s *SCR_PowcamLiveTimer (void)
+{
+	struct itemtimer_s *timer;
+	for (timer = cl.itemtimers; timer; timer = timer->next)
+		if (timer == powcam.timer && timer->entnum == powcam.entnum && VectorCompare (timer->origin, powcam.item))
+			return timer;
+	return NULL;
+}
+
+// hub PowcamSelectNext: the earliest respawn, pent on a tie.
+static void SCR_PowcamSelectNext (void)
+{
+	struct itemtimer_s *timer, *best = NULL;
+	powcam_type_t best_type = POWCAM_NOTYPE;
+	powcam_camera_t camera;
+
+	for (timer = cl.itemtimers; timer; timer = timer->next)
+	{
+		powcam_type_t type = SCR_PowcamTimerType (timer);
+		if (!type)
+			continue;
+		if (!best || timer->end < best->end || (type == POWCAM_PENT && timer->end == best->end))
+		{
+			powcam_camera_t candidate;
+
+			if (timer == powcam.timer && timer->entnum == powcam.entnum &&
+				type == powcam.type && VectorCompare (timer->origin, powcam.item) && powcam.camera.ok)
+				candidate = powcam.camera;
+			else if (!SCR_PowcamFindCamera (timer->origin, type, &candidate))
+				continue; // a bad camera must not block another powerup
+			best = timer;
+			best_type = type;
+			camera = candidate;
+		}
+	}
+	if (!best)
+	{
+		SCR_PowcamReset ();
+		return;
+	}
+
+	if (best != powcam.timer || !POWCAM_SAME_PICKUP (powcam.pickup, best->start) ||
+		best->entnum != powcam.entnum || best_type != powcam.type || !VectorCompare (best->origin, powcam.item))
+	{
+		SCR_PowcamReset ();
+		powcam.timer = best;
+		powcam.entnum = best->entnum;
+		VectorCopy (best->origin, powcam.item);
+		powcam.type = best_type;
+		powcam.camera = camera;
+		powcam.pickup = best->start;
+		powcam.intro = SCR_PowcamCvar (&scr_powcam_intro, 0, 600, 5);
+		powcam.outro = SCR_PowcamCvar (&scr_powcam_outro, 0, 600, 3.5f);
+	}
+	powcam.start = q_max (best->end - powcam.intro, cl.time);	// a spawn that's already up slides in now
+	powcam.start_transition = powcam.start + POWCAM_TRANSITION;
+	powcam.end = powcam.end_transition = POWCAM_NONE;
+}
+
+static void SCR_PowcamFindHolder (struct itemtimer_s *timer)
+{
+	int i, items = powcam.type == POWCAM_QUAD ? IT_QUAD : IT_INVULNERABILITY;
+	int effect = powcam.type == POWCAM_QUAD ? EF_BLUE : EF_RED;
+	float best = 192 * 192;
+	int found = -1;
+
+	if (powcam.holder[0] || cl.time > powcam.holder_until)
+		return;
+
+	for (i = 0; i < cl.maxclients; i++)
+	{
+		scoreboard_t *s = &cl.scores[i];
+		const float *where = NULL;
+		vec3_t delta;
+		float dist;
+
+		if (!s->name[0])
+			continue;
+		if (s->tinfo.time > cl.time && (s->tinfo.items & items))
+			where = s->tinfo.origin;
+		else if (i + 1 < cl.num_entities)
+		{
+			entity_t *ent = &cl.entities[i + 1];
+			if (ent->model && ent->msgtime == cl.mtime[0] && (ent->effects & effect))
+				where = ent->origin;
+		}
+		if (!where)
+			continue;
+		VectorSubtract (where, timer->origin, delta);
+		dist = DotProduct (delta, delta);
+		if (dist < best)
+		{
+			best = dist;
+			found = i;
+		}
+	}
+	if (found >= 0)
+		q_strlcpy (powcam.holder, cl.scores[found].name, sizeof(powcam.holder));
+}
+
+// Returns the live timer when the cam should be on screen this frame.
+static struct itemtimer_s *SCR_PowcamUpdate (void)
+{
+	struct itemtimer_s *timer;
+	double delta = cl.time - powcam.last_update;
+
+	// Pauses push the item timers back (CL_UpdateItemTimers); move the window with them.
+	// cl.time also steps back a little on its own: CL_LerpPoint lets it run 1% past
+	// the newest snapshot, then pulls it back, so a fast live client sees tiny
+	// negative steps. Only a demo going backwards is a rewind; then reschedule.
+	if (delta < 0)
+	{
+		if (cls.demoplayback && (delta <= -POWCAM_REWIND || cls.demospeed < 0))
+			SCR_PowcamReset ();
+	}
+	else if (delta > 0 && powcam.was_paused && powcam.timer)
+	{
+		powcam.start += delta;
+		powcam.start_transition += delta;
+		powcam.pickup += delta;
+		if (powcam.end < POWCAM_NONE)
+		{
+			powcam.end += delta;
+			powcam.end_transition += delta;
+		}
+		if (powcam.holder_until > 0)
+			powcam.holder_until += delta;
+	}
+	powcam.last_update = cl.time;
+	powcam.was_paused = cl.paused || cl.match_pause_time > 0;
+
+	if (!SCR_PowcamAllowed ())
+	{
+		SCR_PowcamReset ();
+		return NULL;
+	}
+	if (powcam.world != cl.worldmodel)
+	{
+		powcam.world = cl.worldmodel;
+		SCR_PowcamReset ();
+	}
+
+	timer = SCR_PowcamLiveTimer ();
+	if (timer && powcam.end < POWCAM_NONE && cl.time >= powcam.end)
+		timer = NULL;	// outro finished: move on
+	if (!timer || cl.time < powcam.start)
+	{
+		SCR_PowcamSelectNext ();
+		timer = SCR_PowcamLiveTimer ();
+	}
+	if (!timer || cl.time < powcam.start)
+		return NULL;
+
+	// A pickup after the window opened starts the outro.
+	if (powcam.end >= POWCAM_NONE && timer->start >= powcam.start && !POWCAM_SAME_PICKUP (timer->start, powcam.pickup))
+	{
+		powcam.end = timer->start + powcam.outro;
+		powcam.end_transition = powcam.end - POWCAM_TRANSITION;
+		powcam.holder_until = timer->start + 1.0;
+	}
+	if (powcam.end < POWCAM_NONE)
+		SCR_PowcamFindHolder (timer);
+	return timer;
+}
+
+/*
+==============
+SCR_RenderPowcam -- woods #powcam
+
+Draws the cam's 3D view on top of the finished main view. Call right after
+V_RenderView; SCR_DrawPowcam adds the frame and caption in the 2D pass.
+==============
+*/
+void SCR_RenderPowcam (void)
+{
+	extern qboolean scr_drawdialog;
+	struct itemtimer_s *timer;
+	entity_t *extra[2], *player;
+	vec3_t saved_angles[2];
+	int numextra = 0, i;
+	float size, width, height, margin, delta = 0, font, slide;
+	vrect_t rect;
+	qboolean drawn;
+
+	if (con_forcedup || scr_drawloading || scr_drawdialog || glwidth <= 0 || glheight <= 0 ||
+		!(timer = SCR_PowcamUpdate ()))
+		return;
+
+	size = SCR_PowcamCvar (&scr_powcam_size, 0.1f, 0.5f, 0.25f);
+	width = r_refdef.vrect.width * size;
+	height = width * glheight / (float)glwidth;	// hub: the screen's own shape
+	margin = width / 10.0f;
+	font = 8.0f * CLAMP(1.0f, scr_sbarscale.value, (float)glwidth / 320.0f);
+
+	if (cl.time < powcam.start_transition)
+		delta = SCR_PowcamEaseInExpo ((float)((powcam.start_transition - cl.time) / POWCAM_TRANSITION));
+	else if (cl.time >= powcam.end_transition)
+		delta = 1.0f - SCR_PowcamEaseInExpo ((float)((powcam.end - cl.time) / POWCAM_TRANSITION));
+	slide = (height + margin + font) * CLAMP(0.0f, delta, 1.0f);	// up off the top of the view
+
+	rect.x = (int)(r_refdef.vrect.x + r_refdef.vrect.width - margin - width);
+	rect.y = (int)(r_refdef.vrect.y + margin - slide);
+	rect.width = (int)width;
+	rect.height = (int)height;
+	if (rect.y + rect.height + font <= r_refdef.vrect.y)
+		return;
+
+	// The followed player is left out of the first-person entity list.
+	if (cl.entities && cl.viewentity > 0 && cl.viewentity <= cl.maxclients && cl.viewentity < cl.num_entities)
+		extra[numextra++] = &cl.entities[cl.viewentity];
+	if (cl.entities && cls.demoplayback && cl_demo_eyecam.value && cl.demo_eyecam_target > 0 &&
+		cl.demo_eyecam_target <= cl.maxclients && cl.demo_eyecam_target < cl.num_entities &&
+		cl.demo_eyecam_target != cl.viewentity)
+		extra[numextra++] = &cl.entities[cl.demo_eyecam_target];
+	for (i = 0; i < numextra; )
+	{
+		player = extra[i];
+		if (!player->model || player->msgtime != cl.mtime[0] || strcmp (player->model->name, "progs/player.mdl") ||
+			(!cls.demoplayback && SCR_PowcamSlotObserving ((int)(player - cl.entities))))	// a free-flying observer, not a player
+			extra[i] = extra[--numextra];
+		else
+		{
+			VectorCopy (player->angles, saved_angles[i]);	// VectorCopy evaluates its target three times
+			i++;
+		}
+	}
+
+	drawn = R_RenderPowcamView (powcam.camera.origin, powcam.camera.angles, POWCAM_FOV, &rect, extra, numextra);
+
+	for (i = 0; i < numextra; i++)	// the renderer flattens the view player's pitch per draw
+		VectorCopy (saved_angles[i], extra[i]->angles);
+	if (!drawn)	// too small, or nothing of it inside the view: no empty frame either
+		return;
+
+	powcam.drawn_frame = host_framecount;
+	powcam.scene = rect;
+	powcam.margin = margin;
+	powcam.view_top = r_refdef.vrect.y;
+	powcam.view_bottom = r_refdef.vrect.y + r_refdef.vrect.height;
+}
+
+// One frame strip in window pixels, cut to the main view's vertical bounds like
+// the 3D view itself (R_RenderPowcamView's scissor) while the cam slides in or out.
+static void SCR_PowcamFill (float x, float y, float w, float h, const float rgba[4], float s, float top, float bottom)
+{
+	if (y < top)
+	{
+		h -= top - y;
+		y = top;
+	}
+	if (y + h > bottom)
+		h = bottom - y;
+	if (w > 0 && h > 0)
+		Draw_FillRoundedRGBA (x / s, y / s, w / s, h / s, rgba, false, 0, 0, 0);
+}
+
+static void SCR_PowcamFillRing (float x, float y, float w, float h, const vrect_t *hole, const float rgba[4], float s, float top, float bottom)
+{
+	float hx = (float)hole->x, hy = (float)hole->y, hw = (float)hole->width, hh = (float)hole->height;
+	// four strips around the 3D view, which is already drawn
+	SCR_PowcamFill (x, y, w, hy - y, rgba, s, top, bottom);
+	SCR_PowcamFill (x, hy + hh, w, y + h - hy - hh, rgba, s, top, bottom);
+	SCR_PowcamFill (x, hy, hx - x, hh, rgba, s, top, bottom);
+	SCR_PowcamFill (hx + hw, hy, x + w - hx - hw, hh, rgba, s, top, bottom);
+}
+
+/*
+==============
+SCR_DrawPowcam -- woods #powcam
+
+The cam's coloured frame and caption (hub PowcamRender's 2D part).
+==============
+*/
+void SCR_DrawPowcam (void)
+{
+	static const float quad_bg[4] = {0.2f, 0.2f, 0.5f, 0.5f};
+	static const float pent_bg[4] = {0.5f, 0.2f, 0.2f, 0.5f};
+	static const float border[4] = {0, 0, 0, 0.4f};
+	struct itemtimer_s *timer;
+	const vrect_t *r = &powcam.scene;
+	const char *item;
+	char text[64];
+	float s, font, m, top, bottom, caption_y;
+	int maxchars;
+	plcolour_t grey;
+
+	if (powcam.drawn_frame != host_framecount || !(timer = SCR_PowcamLiveTimer ()))
+		return;
+
+	s = CLAMP(1.0f, scr_sbarscale.value, (float)glwidth / 320.0f);
+	font = 8.0f * s;
+	m = powcam.margin;
+	top = (float)powcam.view_top;
+	bottom = (float)powcam.view_bottom;
+	item = powcam.type == POWCAM_QUAD ? "Quad" : "Pent";
+
+	GL_SetCanvas (CANVAS_NETGRAPH);
+	SCR_PowcamFillRing (r->x - m / 4, r->y - m / 4, r->width + m / 2, r->height + m / 2 + font, r,
+		powcam.type == POWCAM_QUAD ? quad_bg : pent_bg, s, top, bottom);
+	SCR_PowcamFillRing (r->x - m / 16, r->y - m / 16, r->width + m / 8, r->height + m / 8, r, border, s, top, bottom);
+
+	if (powcam.end >= POWCAM_NONE && cl.time < timer->end)
+		q_snprintf (text, sizeof(text), "%s in %i sec", item, (int)q_min (ceil (timer->end - cl.time), 999.0));
+	else if (powcam.end < POWCAM_NONE && powcam.holder[0])
+		q_snprintf (text, sizeof(text), "%s's %s", powcam.holder, item);
+	else if (powcam.end < POWCAM_NONE)
+		q_snprintf (text, sizeof(text), "%s taken", item);
+	else
+		q_snprintf (text, sizeof(text), "%s spawned!", item);
+
+	maxchars = (int)(r->width / font);
+	if (maxchars < (int)sizeof(text) && maxchars >= 0)
+		text[maxchars] = 0;
+	memset (&grey, 0, sizeof(grey));
+	grey.type = 2;
+	grey.rgb[0] = grey.rgb[1] = grey.rgb[2] = 178;	// hub caption colour 0.7
+	caption_y = r->y + r->height + m / 8;
+	if (caption_y >= top && caption_y + font <= bottom)	// no half caption clipped outside the view
+		Draw_StringRGBA ((int)(r->x / s), (int)(caption_y / s), text, grey, 1);
+}
+
+static void SCR_Powcam_f (void)
+{
+	struct itemtimer_s *timer;
+	qboolean enabled = scr_powcam.value > 0;
+
+	Con_Printf ("powcam: %s", enabled ? "on" : "off (scr_powcam 1 turns it on)");
+	if (enabled && !SCR_PowcamAllowed ())
+		Con_Printf (", waiting (observers and demos only, during a match, with item timers from the server)");
+	Con_Printf ("\n");
+
+	if ((timer = SCR_PowcamLiveTimer ()))
+	{
+		Con_Printf ("  %s at %.0f %.0f %.0f, %s camera %.0f %.0f %.0f (%.0f %.0f %.0f)\n",
+			powcam.type == POWCAM_QUAD ? "quad" : "pent",
+			timer->origin[0], timer->origin[1], timer->origin[2],
+			powcam.camera.handplaced ? "hand-placed" : "automatic",
+			powcam.camera.origin[0], powcam.camera.origin[1], powcam.camera.origin[2],
+			powcam.camera.angles[0], powcam.camera.angles[1], powcam.camera.angles[2]);
+		if (powcam.start > cl.time)
+			Con_Printf ("  shows in %.1f sec\n", powcam.start - cl.time);
+	}
+	for (timer = cl.itemtimers; timer; timer = timer->next)
+	{
+		powcam_type_t type = SCR_PowcamTimerType (timer);
+		if (type)
+			Con_Printf ("  timer %s #%i: %s %.1f sec\n", type == POWCAM_QUAD ? "quad" : "pent", timer->entnum,
+				timer->end > cl.time ? "respawn in" : "up for", fabs (timer->end - cl.time));
+	}
+}
+
+/*
+==============================================================================
+
 SCREEN SHOTS
 
 ==============================================================================
@@ -9231,6 +9918,7 @@ void SCR_UpdateScreen (void)
 			FXAA_BeginFrame();
 
 		V_RenderView ();
+		SCR_RenderPowcam (); // woods #powcam
 
 		if (FXAA_Enabled ()) // woods #fxaa end FXAA frame for 3D rendering
 			FXAA_EndFrame();
@@ -9322,6 +10010,7 @@ void SCR_UpdateScreen (void)
 			SCR_DrawMapName ();
 			TP_DrawClosestLocText (); // woods #locext
 			SCR_DrawObsTimers (); // woods #obstimers
+			SCR_DrawPowcam (); // woods #powcam
 			SCR_Mute (); // woods #usermute
 			SCR_Observing (); // woods
 		}

@@ -94,6 +94,10 @@ extern	cvar_t		scr_viewsize;
 #define OBSITEMS_RINGS 2
 extern cvar_t scr_obsitems;
 
+void SCR_RenderPowcam (void); // woods #powcam -- observer powerup cam, 3D part (after V_RenderView)
+void SCR_DrawPowcam (void); // woods #powcam -- its frame and caption (2D)
+void SCR_PowcamNewMap (void); // woods #powcam -- R_NewMap: drop the schedule and automatic cameras
+
 extern	cvar_t		scr_sbaralpha; //johnfitz
 extern	cvar_t		scr_sbaralphaqwammo; // woods #sbarstyles
 extern	cvar_t		scr_sbarshowqeammo; // woods #sbarstyles
