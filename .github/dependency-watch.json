@@ -162,7 +162,7 @@
     "vendored": "3.8.14",
     "dlls": [],
     "packages": [
-      {"repository": "ucrt64", "name": "mingw-w64-ucrt-x86_64-gnutls", "baseline": "3.8.14-2"}
+      {"repository": "ucrt64", "name": "mingw-w64-ucrt-x86_64-gnutls", "baseline": "3.8.14-3"}
     ]
   }
 ]

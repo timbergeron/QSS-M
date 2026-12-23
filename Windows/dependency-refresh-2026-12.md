@@ -50,3 +50,13 @@ The licenses are unchanged.
   [enables leancrypto for non-MINGW64 targets](https://github.com/msys2/MINGW-packages/commit/b1f6faff62e5ec4dededf699d4e268608ed12fa0).
   The source archive is unchanged and QSS-M builds with
   `--without-leancrypto`, so only the monitor's package baseline changes.
+
+## December 23 follow-up
+
+- **GnuTLS:** The MSYS2 3.8.14-3 rebuild
+  [defines `GMP_STATICLIB` for its static library](https://github.com/msys2/MINGW-packages/commit/ace146dcdb78a99b0c434904c57bb2a810f0a348),
+  because the MSYS2 GMP package installs the shared build's `gmp.h`, which
+  marks symbols `dllimport`. QSS-M builds GMP from source with
+  `--disable-shared`, so its `gmp.h` already sets `__GMP_LIBGMP_DLL` to 0 on
+  x86 and x64. The GnuTLS source archive is unchanged, so only the monitor's
+  package baseline changes.
