@@ -221,6 +221,7 @@ void() mq_bounds =
 
 void() mq_selftest =
 {
+	local float screenprop = VF_SCREENPSIZE;
 	if (!autocvar_hq_expect_connected)
 	{
 		st_eqs("cvar/startup-archive-loaded", cvar_string("hq_startup_archive"), "37");
@@ -242,6 +243,8 @@ void() mq_selftest =
 		autocvar_hq_expect_connected ? "active" : "disconnected");
 	st_getgamedirinfo();
 	st_setkeybind();
+	st_findkeysforcommand();
+	st_eqf("viewprop/menu-read-width", setproperty(screenprop), (float)getproperty(screenprop));
 	st_numbering_shared();
 	st_eqf("ext/menu-dp-qc-fs-search", checkextension("DP_QC_FS_SEARCH"), 1);
 	st_eqf("ext/menu-dp-qc-fs-search-packfile", checkextension("DP_QC_FS_SEARCH_PACKFILE"), 1);

@@ -157,6 +157,62 @@ void() st_setkeybind =
 	st_eqs("setkeybind/restored-original", getkeybind(k), saved);
 };
 
+// Key lookups match a command alone, or followed by arguments or another command.
+// Bindmap 3 is user-configurable, so save each binding before replacing it.
+void(string name, string cmd, string wantnums, string wantnames) st_findkeys =
+{
+	st_poisons();
+	st_eqs(strcat("findkeys/", name), findkeysforcommand(cmd, 3), wantnums);
+	st_poisons();
+	st_eqs(strcat("findkeysex/", name), findkeysforcommandex(cmd, 3), wantnames);
+};
+
+void() st_findkeysforcommand =
+{
+	local string k5 = ftos(stringtokeynum("F5")), k6 = ftos(stringtokeynum("F6"));
+	local string k7 = ftos(stringtokeynum("F7")), k8 = ftos(stringtokeynum("F8"));
+	local float i, keys[17];
+	local string saved[17];
+
+	for (i = 0; i < 17; i++)
+	{
+		keys[i] = stringtokeynum(i < 12 ? strcat("F", ftos(i + 1)) : substring("abcde", i - 12, 1));
+		saved[i] = strzone(getkeybind(keys[i], 3));
+	}
+
+	setkeybind(stringtokeynum("F5"), "hq_cmd 10", 3);
+	setkeybind(stringtokeynum("F6"), "hq_cmd 10; say hi", 3);
+	setkeybind(stringtokeynum("F7"), "hq_cmd 10 ; say hi", 3);
+	setkeybind(stringtokeynum("F8"), "hq_cmd 100", 3);
+	st_findkeys("exact-and-chained", "hq_cmd 10", strcat(k5, " ", k6, " ", k7), "F5 F6 F7");
+	st_findkeys("longer-number", "hq_cmd 100", strcat(k8, " -1"), "F8");
+	st_findkeys("shorter-number", "hq_cmd 1", "-1 -1", "");
+	st_findkeys("any-arguments", "hq_cmd", strcat(k5, " ", k6, " ", k7, " ", k8), "F5 F6 F7 F8");
+	st_findkeys("partial-name", "hq_cm", "-1 -1", "");
+	st_findkeys("later-command", "say hi", "-1 -1", "");
+
+	setkeybind(stringtokeynum("F5"), "+hq_btn;wait", 3);
+	setkeybind(stringtokeynum("F6"), "+hq_btn2", 3);
+	setkeybind(stringtokeynum("F7"), "hq_cmd 10\tx", 3);
+	setkeybind(stringtokeynum("F8"), "hq_cmd\t10", 3);
+	st_findkeys("chained-button", "+hq_btn", strcat(k5, " -1"), "F5");
+	st_findkeys("tab-after-arguments", "hq_cmd 10", strcat(k7, " -1"), "F7");
+	st_findkeys("tab-after-name", "hq_cmd", strcat(k7, " ", k8), "F7 F8");
+	st_eqs("findkeys/other-bindmap", findkeysforcommand("+hq_btn", 0), "-1 -1");
+
+	for (i = 0; i < 17; i++)
+		setkeybind(keys[i], "hq_many", 3);
+	st_eqf("findkeys/limit", tokenize(findkeysforcommand("hq_many", 3)), 16);
+	st_eqf("findkeysex/limit", tokenize(findkeysforcommandex("hq_many", 3)), 16);
+	for (i = 0; i < 17; i++)
+	{
+		setkeybind(keys[i], saved[i], 3);
+		st_eqs(strcat("findkeys/restored-", ftos(i)), getkeybind(keys[i], 3), saved[i]);
+		strunzone(saved[i]);
+	}
+	st_findkeys("cleared", "hq_many", "-1 -1", "");
+};
+
 // 66180b68 / dd50a274 -- FTE's menuqc numbers are bound alongside (or now
 // ahead of) the QSS ones. Both slots must reach the same builtin.
 void() st_numbering_shared =

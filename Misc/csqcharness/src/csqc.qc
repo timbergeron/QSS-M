@@ -132,6 +132,7 @@ void() cq_selftest =
 	st_eqs("serverkey/constate-active", serverkey("constate"), "active");
 	st_getgamedirinfo();
 	st_setkeybind();
+	st_findkeysforcommand();
 	st_numbering_shared();
 	st_report("csqc");
 	localcmd("quit\n");

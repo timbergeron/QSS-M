@@ -141,6 +141,48 @@ void() cq_parity_extensions =
 	st_eqf("uri_get/reject-configs-path", uri_get("http://127.0.0.1:1/x", 3, "text/plain", "@configs/config.cfg"), 0);
 };
 
+// Same builtin, declared to return the whole vector of a one-argument read.
+vector(float property, ...) cq_setproperty_vec = #303;
+
+// Leaves a known value where an omitted second argument would be read from.
+void(float a, vector b) cq_poisonparm1 = {};
+
+void(string name, float prop, vector want) cq_read_viewprop =
+{
+	local vector got;
+	cq_poisonparm1(0, '7 8 9');
+	got = cq_setproperty_vec(prop);	//straight after the poison, any other call would replace it
+	st_eqv(strcat("viewprop/read-", name), got, want);
+	st_eqv(strcat("viewprop/read-keeps-", name), (vector)getproperty(prop), want);
+};
+
+// setproperty without a value reads the property and changes nothing.
+void() cq_parity_viewprop_reads =
+{
+	local vector aim = (vector)getproperty(VF_CL_VIEWANGLES);
+
+	setproperty(VF_VIEWPORT, '10 20 0', '640 480 0');
+	st_eqf("viewprop/viewport-missing-size", setproperty(VF_VIEWPORT, '30 40 0'), 0);
+	setproperty(VF_ORIGIN, '11 22 33');
+	setproperty(VF_ANGLES, '15 45 -5');
+	setproperty(VF_FOV, '90 70 0');
+	cq_read_viewprop("min", VF_MIN, '10 20 0');
+	cq_read_viewprop("min-y", VF_MIN_Y, '20 0 0');
+	cq_read_viewprop("size", VF_SIZE, '640 480 0');
+	cq_read_viewprop("size-x", VF_SIZE_X, '640 0 0');
+	cq_read_viewprop("fov", VF_FOV, '90 70 0');
+	cq_read_viewprop("fov-x", VF_FOV_X, '90 0 0');
+	cq_read_viewprop("fov-y", VF_FOV_Y, '70 0 0');
+	cq_read_viewprop("origin", VF_ORIGIN, '11 22 33');
+	cq_read_viewprop("origin-z", VF_ORIGIN_Z, '33 0 0');
+	cq_read_viewprop("angles", VF_ANGLES, '15 45 -5');
+	cq_read_viewprop("angles-y", VF_ANGLES_Y, '45 0 0');
+	cq_read_viewprop("cl-viewangles", VF_CL_VIEWANGLES, aim);
+	setproperty(VF_CL_VIEWANGLES, aim);
+	setproperty(VF_AFOV, 90);
+	cq_read_viewprop("afov", VF_AFOV, '90 0 0');
+};
+
 void() cq_parity_viewprops =
 {
 	local vector p;
@@ -160,6 +202,7 @@ void() cq_parity_viewprops =
 	st_eqf("viewprop/set-activeseat-zero", setproperty(VF_ACTIVESEAT, 0), 1);
 	st_poisonf();
 	st_eqf("viewprop/set-activeseat-nonzero-false", setproperty(VF_ACTIVESEAT, 1), 0);
+	cq_parity_viewprop_reads();
 
 	// Single-axis FOV must derive the unset axis from the viewport aspect.
 	setproperty(VF_VIEWPORT, '0 0 0', '640 480 0');

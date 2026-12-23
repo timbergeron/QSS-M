@@ -82,7 +82,12 @@ void() cq_extended_viewprops =
 	st_eqf("viewprop/perspective-default", (float)getproperty(VF_PERSPECTIVE), 1);
 	st_eqf("viewprop/viewentity-default", (float)getproperty(VF_VIEWENTITY), player_localentnum);
 	st_eqf("viewprop/viewentity-set-zero", setproperty(VF_VIEWENTITY, 0), 1);
-	st_eqf("viewprop/viewentity-zero", (float)getproperty(VF_VIEWENTITY), 0);
+	// With no exterior model in the scene, zero keeps the player's view (89dc8975c).
+	st_eqf("viewprop/viewentity-zero-empty-scene", (float)getproperty(VF_VIEWENTITY), player_localentnum);
+	st_eqf("viewprop/viewentity-set-override", setproperty(VF_VIEWENTITY, 42), 1);
+	st_eqf("viewprop/viewentity-read-override", setproperty(VF_VIEWENTITY), 42);
+	st_eqf("viewprop/viewentity-keeps-override", (float)getproperty(VF_VIEWENTITY), 42);
+	setproperty(VF_VIEWENTITY, 0);
 	st_eqf("viewprop/statsentity-follows-player", (float)getproperty(VF_STATSENTITY), player_localentnum);
 	st_eqv("viewprop/single-seat-offset", (vector)getproperty(VF_SCREENVOFFSET), '0 0 0');
 	p = (vector)getproperty(VF_PIXELPSCALE);

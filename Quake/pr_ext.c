@@ -8948,16 +8948,22 @@ static void PF_cl_setbindmaps(void)
 		key_bindmap[i] = maps[i] >= 0 && maps[i] < MAX_BINDMAPS ? (int)maps[i] : 0;
 	G_FLOAT(OFS_RETURN) = true;
 }
+//matches the command alone, or followed by arguments or another command, like FTE.
+static qboolean PF_BindingMatchesCommand(const char *binding, const char *command, size_t len)
+{
+	return !strncmp(binding, command, len) &&
+		(!binding[len] || binding[len] == ' ' || binding[len] == '\t' || binding[len] == ';');
+}
 static void PF_cl_findkeysforcommand(void)
 {
 	const char *command = G_STRING(OFS_PARM0);
 	int bindmap = (qcvm->argc>1)?G_FLOAT(OFS_PARM1):0;
-	int keys[5];
+	int keys[16];
 	char gah[64];
 	char *s = PR_GetTempString();
 	int		count = 0;
 	int		j;
-	int		l = strlen(command);
+	size_t	l = strlen(command);
 	const char	*b;
 	if (bindmap < 0 || bindmap >= MAX_BINDMAPS)
 		bindmap = 0;
@@ -8967,7 +8973,7 @@ static void PF_cl_findkeysforcommand(void)
 		b = keybindings[bindmap][j];
 		if (!b)
 			continue;
-		if (!strncmp (b, command, l) && (!b[l] || (!strchr(command, ' ') && (b[l] == ' ' || b[l] == '\t'))))
+		if (PF_BindingMatchesCommand(b, command, l))
 		{
 			keys[count++] = Key_NativeToQC(j);
 			if (count == countof(keys))
@@ -9000,7 +9006,7 @@ static void PF_cl_findkeysforcommandex(void)
 	char *s = PR_GetTempString();
 	int		count = 0;
 	int		j;
-	int		l = strlen(command);
+	size_t	l = strlen(command);
 	const char	*b;
 	if (bindmap < 0 || bindmap >= MAX_BINDMAPS)
 		bindmap = 0;
@@ -9010,7 +9016,7 @@ static void PF_cl_findkeysforcommandex(void)
 		b = keybindings[bindmap][j];
 		if (!b)
 			continue;
-		if (!strncmp (b, command, l) && (!b[l] || (!strchr(command, ' ') && (b[l] == ' ' || b[l] == '\t'))))
+		if (PF_BindingMatchesCommand(b, command, l))
 		{
 			keys[count++] = j;
 			if (count == countof(keys))
@@ -11687,8 +11693,17 @@ static void PF_cl_getproperty(void)
 }
 static void PF_cl_setproperty(void)
 {
-	float value = G_FLOAT(OFS_PARM1);
-	int prop = G_FLOAT(OFS_PARM0);
+	float value;
+	int prop;
+
+	if (qcvm->argc < 2)
+	{	// With no value, read the property as in DP and FTE.
+		PF_cl_getproperty();
+		return;
+	}
+
+	prop = G_FLOAT(OFS_PARM0);
+	value = G_FLOAT(OFS_PARM1);
 	G_FLOAT(OFS_RETURN) = true;	//FTE returns whether the property was accepted
 	switch(prop)
 	{	//NOTE: These indexes are shared between engines. whoever thought THAT would be a good idea...
@@ -11713,6 +11728,8 @@ static void PF_cl_setproperty(void)
 		viewprops.rect_size[1] = G_FLOAT(OFS_PARM1);
 		break;
 	case VF_VIEWPORT:
+		if (qcvm->argc < 3)
+			goto rejected;
 		viewprops.rect_pos[0] = G_FLOAT(OFS_PARM1+0);
 		viewprops.rect_pos[1] = G_FLOAT(OFS_PARM1+1);
 		viewprops.rect_size[0] = G_FLOAT(OFS_PARM2+0);
@@ -13381,7 +13398,7 @@ static struct
 	{"addentity",		PF_NoSSQC,			PF_cs_addentity,	302,	PF_m_addentity,302, D("void(entity ent)", "Copies the entity fields into a new rentity for later rendering via addscene.")},// (EXT_CSQC)
 	{"removeentity", PF_NoSSQC, PF_cs_removeentity, 0, PF_NoMenu, D("void(entity ent)", "Removes every instance of this edict from the current scene.")},
 //	{"addtrisoup_simple",PF_NoSSQC,			PF_FullCSQCOnly,	0,		PF_NoMenu, D("typedef float vec2[2];\ntypedef float vec3[3];\ntypedef float vec4[4];\ntypedef struct trisoup_simple_vert_s {vec3 xyz;vec2 st;vec4 rgba;} trisoup_simple_vert_t;\nvoid(string texturename, int flags, struct trisoup_simple_vert_s *verts, int *indexes, int numindexes)", "Adds the specified trisoup into the scene as additional geometry. This permits caching geometry to reduce builtin spam. Indexes are a triangle list (so eg quads will need 6 indicies to form two triangles). NOTE: this is not going to be a speedup over polygons if you're still generating lots of new data every frame.")},
-	{"setproperty",		PF_NoSSQC,			PF_cl_setproperty,	303,	PF_cl_setproperty,303, D("#define setviewprop setproperty\nfloat(float property, ...)", "Allows you to override default view properties like viewport, fov, and whether the engine hud will be drawn. Different VF_ values have slightly different arguments, some are vectors, some floats.")},// (EXT_CSQC)
+	{"setproperty",		PF_NoSSQC,			PF_cl_setproperty,	303,	PF_cl_setproperty,303, D("#define setviewprop setproperty\nfloat(float property, ...)", "Allows you to override default view properties like viewport, fov, and whether the engine hud will be drawn. With only the property argument, reads it like getproperty. Use getproperty for vector results. Setting VF_VIEWPORT requires both position and size vectors.")},// (EXT_CSQC)
 	{"renderscene",		PF_NoSSQC,			PF_cl_renderscene,	304,	PF_cl_renderscene,304, D("void()", "Draws all entities, polygons, and particles on the rentity list (which were added via addentities or addentity), using the various view properties set via setproperty. There is no ordering dependancy.\nThe scene must generally be cleared again before more entities are added, as entities will persist even over to the next frame.\nYou may call this builtin multiple times per frame, but should only be called from CSQC_UpdateView.")},// (EXT_CSQC)
 	{"dynamiclight_add",PF_NoSSQC,			PF_cs_addlight,		305,	PF_NoMenu, D("float(vector org, float radius, vector lightcolours, optional float style, optional string cubemapname, optional float pflags)", "Adds a temporary dynamic light and returns its handle. QSS-M supports ordinary omnidirectional lights; cubemap and projected-light arguments are accepted but not rendered.")},// (EXT_CSQC)
 	{"dynamiclight_spawnstatic",PF_NoSSQC,	PF_cs_dynamiclight_spawnstatic,0,	PF_NoMenu, D("float(vector org, float radius, vector rgb)", "Creates a persistent light at the given position with the specified colour, lasting until the map changes. Returns -1 if no slots are available. Additional properties can be set via dynamiclight_set.")},
@@ -13609,8 +13626,8 @@ static struct
 
 	{"gettime_legacy",	PF_NoSSQC,			PF_NoCSQC,			0,	PF_gettimef,519, D("float(optional float timetype)", "alias. superseded qss menuqc slot, kept bound for existing bytecode")},
 	{"gettimed",		PF_gettimed,		PF_gettimed,		0,		PF_gettimed,0, "__double(optional int timetype)"},
-	{"findkeysforcommand",PF_NoSSQC,		PF_cl_findkeysforcommand,521,PF_cl_findkeysforcommand,610, D("string(string command, optional float bindmap)", "Returns a list of keycodes that perform the given console command in a format that can only be parsed via tokenize (NOT tokenize_console). This always returns at least two values - if only one key is actually bound, -1 will be returned. The bindmap argument is listed for compatibility with dp-specific defs, but is ignored in FTE.")},
-	{"findkeysforcommandex",PF_NoSSQC,		PF_cl_findkeysforcommandex,0,PF_cl_findkeysforcommandex,0, D("string(string command, optional float bindmap)", "Returns a list of key bindings in keyname format instead of keynums. Use tokenize to parse. This list may contain modifiers. May return large numbers of keys.")},
+	{"findkeysforcommand",PF_NoSSQC,		PF_cl_findkeysforcommand,521,PF_cl_findkeysforcommand,610, D("string(string command, optional float bindmap)", "Returns up to 16 keycodes in the selected bindmap (default 0). Matches at the start of a binding, including commands followed by arguments or a semicolon. Padded to at least two entries with -1. Parse with tokenize.")},
+	{"findkeysforcommandex",PF_NoSSQC,		PF_cl_findkeysforcommandex,0,PF_cl_findkeysforcommandex,0, D("string(string command, optional float bindmap)", "Matches like findkeysforcommand and returns up to 16 key names without padding. Parse with tokenize.")},
 	{"loadfromdata", PF_NoSSQC, PF_loadfromdata, 529, PF_NoMenu, D("float(string data)", "Restores saved fields into newly allocated client entities and returns 0 on success.")},
 	{"loadfromfile", PF_NoSSQC, PF_loadfromfile, 530, PF_NoMenu, D("float(string name)", "Restores client entities from a game file and returns 0 on success.")},
 	{"log",				PF_Logarithm,		PF_Logarithm,		532,	PF_Logarithm,532, D("float(float v, optional float base)", "Determines the logarithm of the input value according to the specified base. This can be used to calculate how much something was shifted by.")},
