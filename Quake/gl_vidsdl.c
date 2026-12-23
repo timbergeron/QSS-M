@@ -1508,6 +1508,58 @@ static void VID_ReassertExclusiveMode (void)
 #endif
 }
 
+#if defined(__APPLE__)
+/*
+================
+VID_UpdateFullscreenFocus -- woods #macfocus
+
+An exclusive mode other than the desktop's own has to be given up while another
+app is in front, or that app is stuck in it. SDL would minimize the window for
+that, but on macOS it then waits 2.5 seconds for a return to fullscreen that
+can't happen yet, and Cmd+Tab doesn't bring a minimized window back. So SDL's
+minimizing is turned off, and the app is hidden instead: macOS shows it again
+however the player returns. lost_focus is whether the window lost focus since
+the last call.
+================
+*/
+static qboolean			vid_fullscreen_suspended;
+static SDL_DisplayMode	vid_suspended_mode;
+
+void VID_UpdateFullscreenFocus (qboolean lost_focus)
+{
+	const SDL_DisplayMode *mode, *desktop;
+
+	if (vid_fullscreen_suspended)
+	{
+		if (!VID_HasInputFocus () || VID_IsMinimized ())
+			return;
+		vid_fullscreen_suspended = false;
+		if (!VID_TryFullscreenMode (false, "exclusive", &vid_suspended_mode) &&
+			!VID_TryEnterFullscreen (vid_suspended_mode.w, vid_suspended_mode.h,
+				VID_RefreshRateHz (&vid_suspended_mode), SDL_BITSPERPIXEL (vid_suspended_mode.format)))
+			VID_SyncCvars ();	// the display may be gone
+		return;
+	}
+
+	if (!lost_focus || VID_HasInputFocus () || !VID_GetFullscreen ())
+		return;
+	mode = SDL_GetWindowFullscreenMode (draw_context);
+	desktop = SDL_GetDesktopDisplayMode (SDL_GetDisplayForWindow (draw_context));
+	if (!mode || !desktop || (mode->w == desktop->w && mode->h == desktop->h &&
+		mode->pixel_density == desktop->pixel_density && mode->refresh_rate == desktop->refresh_rate))
+		return;
+
+	vid_suspended_mode = *mode;
+	if (!SDL_SetWindowFullscreen (draw_context, false))
+	{
+		Con_DPrintf ("Couldn't leave fullscreen on focus loss: %s\n", SDL_GetError ());
+		return;
+	}
+	vid_fullscreen_suspended = true;
+	Sys_HideInactiveApp ();
+}
+#endif
+
 /*
 ================
 VID_SetMode
@@ -1520,6 +1572,10 @@ static qboolean VID_SetMode (int width, int height, int refreshrate, int bpp, qb
 	char		caption[50];
 	int		depthbits, stencilbits;
 	SDL_DisplayID	previous_display;
+
+#if defined(__APPLE__)
+	vid_fullscreen_suspended = false;	// this mode replaces the one given up
+#endif
 
 	// so Con_Printfs don't mess us up by forcing vid and snd updates
 	temp = scr_disabled_for_loading;
@@ -2864,7 +2920,11 @@ void GL_BeginRendering (int *x, int *y, int *width, int *height)
 
 		vid.resized = false;
 
-		if (vid_saveresize.value && !VID_GetDesktopFullscreen() && !VID_GetFullscreen())
+		if (vid_saveresize.value && !VID_GetDesktopFullscreen() && !VID_GetFullscreen()
+#if defined(__APPLE__)
+			&& !vid_fullscreen_suspended // the window is only a stand-in
+#endif
+			)
 		{
 			qboolean was_changed = vid_changed;
 			qboolean was_locked = vid_locked;
@@ -3384,6 +3444,8 @@ void	VID_Init (void)
 	   along with the title bar's fullscreen button. */
 	SDL_SetHintWithPriority (SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES,
 		COM_CheckParm ("-fullscreenspaces") ? "1" : "0", SDL_HINT_DEFAULT);
+	/* VID_UpdateFullscreenFocus gives up the display instead. */
+	SDL_SetHintWithPriority (SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0", SDL_HINT_DEFAULT);
 #endif
 
 	if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
@@ -5246,11 +5308,6 @@ Returns a custom hand cursor for console links, or a system fallback.
 SDL_Cursor *LoadCustomLinkCursor (void)
 {
 	return LoadCustomSystemCursor("gfx/qssmlinkcursor", "link", SDL_SYSTEM_CURSOR_POINTER, 64, 2);
-}
-
-void VID_Minimize (void) // woods for mac command-tab
-{
-	SDL_MinimizeWindow(draw_context);
 }
 
 #if defined(_WIN32)

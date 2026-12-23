@@ -1584,7 +1584,6 @@ static NSImage *QSSHostAppIcon(void)
     [rows addObject:QSSKeyboardShortcutHeader(@"App and System")];
     [rows addObject:QSSKeyboardShortcutItem(@"App and System", @"Show keyboard shortcuts", @"Cmd+/")];
     [rows addObject:QSSKeyboardShortcutItem(@"App and System", @"Toggle fullscreen", @"Option+Enter")];
-    [rows addObject:QSSKeyboardShortcutItem(@"App and System", @"Minimize from fullscreen", @"Cmd+Tab")];
     [rows addObject:QSSKeyboardShortcutItem(@"App and System", @"Show command history", @"Cmd+Y")];
     [rows addObject:QSSKeyboardShortcutItem(@"App and System", @"Cancel active download, port probe, or connection", @"Cmd+.")];
     [rows addObject:QSSKeyboardShortcutItem(@"App and System", @"Paste clipboard file", @"Cmd+V")];

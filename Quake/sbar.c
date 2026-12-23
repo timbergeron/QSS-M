@@ -2207,6 +2207,32 @@ static qboolean AreTeamsEven (void)
 }
 
 /*===============
+Sbar_IsLastUnready -- the teams are even and only the local player is not ready #smartstatus
+============== */
+qboolean Sbar_IsLastUnready (void)
+{
+	int unready = -1;
+
+	if ((cl.modtype != 1 && cl.modtype != 4) || !cl.teamgame || cl.matchinp || !cl.notobserver)
+		return false;
+
+	for (int i = 0; cl.scores && i < cl.maxclients; i++)
+	{
+		const scoreboard_t *s = &cl.scores[i];
+
+		if (s->name[0] && !s->spectator && s->frags != -99 && s->pants.basic >= 1 &&
+			!CL_ScoreboardNameHasReadyStatus(s->name))
+		{
+			if (i != cl.realviewentity - 1)
+				return false;
+			unready = i;
+		}
+	}
+
+	return unready >= 0 && AreTeamsEven();
+}
+
+/*===============
 Sbar_GetMatchClock -- the ProQuake/CRMod match clock exactly as the classic
 status bar shows it in its frag slot. Shared with CSQC (serverkey "pq_clock*")
 so a custom HUD and the engine bar can never disagree.
@@ -3394,8 +3420,6 @@ void Sbar_DeathmatchOverlay (void)
 	scoreboard_t	*s;
 	scoreboard_layout_t layout;
 	int ct = (int)((SDL_GetTicks() - maptime) / 1000); // woods connected map time #maptime
-	qboolean notready = false; // woods #smartstatus
-	int unready_count = 0; // woods #smartstatus - count of unready team players
 
 	// JPG 1.05 - check to see if we should update IP status  // woods for #iplog
 	if (cl.gametype == GAME_DEATHMATCH && iplog_size && !cls.message.cursize && (cl.time - cl.last_status_time > 5))
@@ -3442,25 +3466,6 @@ void Sbar_DeathmatchOverlay (void)
 	scoreboard_max_scroll = layout.max_scroll;
 	scoreboard_scrollable = layout.scrollable;
 	scoreboard_last_draw_frame = host_framecount;
-
-	// Smart-status information describes the entire scoreboard, not merely the
-	// visible page.
-	if ((cl.modtype == 1 || cl.modtype == 4) && cl.teamgame)
-	{
-		for (i = 0; i < l; i++)
-		{
-			qboolean is_ready;
-
-			k = fragsort[i];
-			s = &cl.scores[k];
-			is_ready = CL_ScoreboardNameHasReadyStatus(s->name);
-			if (!cl.matchinp && !s->spectator && s->frags != -99 &&
-				s->pants.basic >= 1 && !is_ready)
-				unready_count++;
-			if (k == cl.realviewentity - 1 && !cl.matchinp && cl.notobserver)
-				notready = !is_ready;
-		}
-	}
 
 	// woods for qrack +scoresbg #scoreboard
 
@@ -3562,7 +3567,7 @@ void Sbar_DeathmatchOverlay (void)
 
 	Draw_String(x - 64, y2 - 10, "  ping  pl  frags   name"); // woods #smartstatus
 
-	if (flash() && notready && unready_count == 1 && AreTeamsEven()) // blink only if I'm the last to ready AND teams are even
+	if (flash() && Sbar_IsLastUnready()) // blink only if I'm the last to ready AND teams are even
 		Draw_StringMasked(score_x + 192, y2 - 10, "status");
 	else
 		Draw_String

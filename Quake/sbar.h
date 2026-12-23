@@ -40,6 +40,9 @@ void Sbar_Changed (void);
 qboolean Sbar_HandleScoreboardKey (int key, qboolean down);
 // handles navigation keys only while the native scoreboard is scrollable
 
+qboolean Sbar_IsLastUnready (void);
+// true while even teams wait to start a match and only the local player is not ready
+
 void Sbar_ScoreboardFrame (void);
 // resets per-frame native scoreboard input ownership and tracks intermission entry
 

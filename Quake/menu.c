@@ -30289,7 +30289,6 @@ static void M_Shortcuts_Init(void)
 	if (menu_search_enable.value)
 		M_Shortcuts_AddShortcut("Open Menu Search (in menus)", "Cmd+K / View");
 	M_Shortcuts_AddShortcut("Toggle fullscreen", KEY_ALT_MODIFIER_NAME "+Enter");
-	M_Shortcuts_AddShortcut("Minimize from fullscreen", "Cmd+Tab");
 	M_Shortcuts_AddShortcut("Show command history", "Cmd+Y");
 #else
 	if (menu_search_enable.value)

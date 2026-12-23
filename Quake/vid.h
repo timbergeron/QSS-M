@@ -92,6 +92,9 @@ void VID_Toggle (void);
 
 void VID_OnResize (int width, int height); // github.com/andrei-drexler/ironwail (Enable resizing)
 void VID_OnDisplayChange (void);
+#if defined(__APPLE__)
+void VID_UpdateFullscreenFocus (qboolean lost_focus); // woods #macfocus
+#endif
 void VID_Gamma_Reapply (void);
 void VID_Gamma_Frame (void);
 void VID_Gamma_FocusLost (void);

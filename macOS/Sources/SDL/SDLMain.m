@@ -367,6 +367,14 @@ void Sys_ClearPlayerAlert (void)
     }
 }
 
+void Sys_HideInactiveApp (void)
+{
+    @autoreleasepool {
+        if (![NSApp isActive])
+            [NSApp hide:nil];
+    }
+}
+
 /* The main class of the application, the application's delegate */
 @implementation SDLMain
 

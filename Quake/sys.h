@@ -129,6 +129,11 @@ void Sys_ClearPlayerAlert (void);
 // one before. Where they are refused or missing, bounce the Dock icon or flash
 // the window. Prepare asks macOS for permission, once. Clear withdraws the alert.
 
+#ifdef __APPLE__
+void Sys_HideInactiveApp (void);
+// Hide the app if another one is in front. Switching back to it shows it again.
+#endif
+
 void Sys_SetDockPlayers (int players, int maxplayers);
 // Show the server's player count in a ring that fills as the server does, or
 // clear it when players is 0. Progress replaces it on the macOS Dock icon, and

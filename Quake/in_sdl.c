@@ -6858,6 +6858,9 @@ static void IN_SendKeyEvents_Internal (qboolean full)
 	int key;
 	qboolean down;
 	qboolean display_changed = false;
+#ifdef __APPLE__
+	qboolean lost_focus = false;
+#endif
 
 	char afktype[4];
 	sprintf(afktype, "%s", "AFK");
@@ -6994,6 +6997,9 @@ static void IN_SendKeyEvents_Internal (qboolean full)
 #endif
 				//S_BlockSound();
 				windowhasfocus=false;
+#ifdef __APPLE__
+				lost_focus = true;
+#endif
 				Key_ClearStates ();
 				VID_Gamma_FocusLost();
 				if (CL_DemoScrubActive())
@@ -7400,6 +7406,9 @@ static void IN_SendKeyEvents_Internal (qboolean full)
 		}
 	}
 
+#ifdef __APPLE__
+	VID_UpdateFullscreenFocus (lost_focus); // woods #macfocus
+#endif
 	if (display_changed)
 		VID_OnDisplayChange ();
 

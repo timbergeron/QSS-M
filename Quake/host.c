@@ -3509,10 +3509,15 @@ static void Host_UpdateDockBadge(void)
 #define HOST_MESSAGEALERT_GAP	3.0		// seconds between alerts in a burst of messages
 #define HOST_MESSAGEALERT_TEXT	200		// longest message shown, within what Windows takes
 
+#define HOST_READYALERT_POLL	0.25	// seconds between looks at who is ready
+#define HOST_READYALERT_SETTLE	1.0		// seconds it has to stay true, as names and teams arrive separately
+#define HOST_READYALERT_GAP		15.0	// seconds between alerts, for players who keep changing their mind
+
 #define HOST_JOINALERT_IDLE		120.0	// seconds without input before someone looking at the game counts as away
 
 static qboolean dockplayers_alone;		// nobody else was on the server at the last settled count
 static qboolean dockplayers_alerted;	// the system notification on screen is about a join
+static qboolean readyalert_shown;		// or about everyone else being ready
 
 /* The latest join worth an alert, wherever it is shown, until the player is back. */
 static struct
@@ -3600,7 +3605,7 @@ static void Host_UpdateMessageAlert(void)
 		return;
 	messagealert_next = now + HOST_MESSAGEALERT_GAP;
 	messagealert_unsent = false;
-	dockplayers_alerted = false;	// this replaces it
+	dockplayers_alerted = readyalert_shown = false;	// this replaces it
 	Sys_ShowPlayerAlert (messagealert_title, messagealert_body);
 }
 
@@ -3662,7 +3667,7 @@ static void Host_UpdateJoinAlert(void)
 	if (!joinalert.unsent)
 		return;
 	joinalert.unsent = false;
-	if (VID_HasInputFocus () || messagealerts || !Host_JoinAlertIsCurrent (joinalert.id))
+	if (VID_HasInputFocus () || messagealerts || readyalert_shown || !Host_JoinAlertIsCurrent (joinalert.id))
 		return;
 	dockplayers_alerted = true;
 	Sys_ShowPlayerAlert (joinalert.title, joinalert.body);
@@ -3723,6 +3728,57 @@ static void Host_ClearJoinAlert(void)
 	joinalert.players = 0;
 	joinalert.unsent = false;
 	Host_ClearPlayerAlert ();
+}
+
+/*
+==================
+Host_UpdateReadyAlert - woods #smartstatus
+
+Everyone else became ready while the player was in another app, so the match
+waits for them alone. If that was already so when they left, they know. It
+replaces whatever other notification is showing, and goes away if it stops
+being true.
+==================
+*/
+static void Host_UpdateReadyAlert(qboolean focus)
+{
+	static qboolean was_here = true;
+	static qboolean known;		// they have seen it or been told
+	static double since, next_poll, next_alert;
+	double now = Sys_DoubleTime ();
+	qboolean last;
+
+	if (!focus && !was_here && now < next_poll)
+		return;
+	next_poll = now + HOST_READYALERT_POLL;
+
+	last = !focus && cls.state == ca_connected && !cls.demoplayback &&
+		cls.signon == SIGNONS && Sbar_IsLastUnready ();
+	if (was_here)
+		known = last;
+	was_here = focus;
+	if (!last)
+	{
+		known = false;
+		since = 0;
+		if (readyalert_shown)
+		{
+			readyalert_shown = false;
+			Sys_ClearPlayerAlert ();
+		}
+		return;
+	}
+	if (known)
+		return;
+	if (!since)
+		since = now;
+	if (now - since < HOST_READYALERT_SETTLE || now < next_alert)
+		return;
+	known = true;
+	next_alert = now + HOST_READYALERT_GAP;
+	dockplayers_alerted = false;	// this replaces it
+	readyalert_shown = true;
+	Sys_ShowPlayerAlert ("Everyone else is ready", "The match is waiting for you");
 }
 
 /*
@@ -3804,6 +3860,7 @@ void Host_UpdateDockPlayers(void)
 		Host_ClearPlayerAlert ();
 		Host_ClearMessageAlert ();
 	}
+	Host_UpdateReadyAlert (focus);
 	Host_UpdateMessageAlert ();
 	Host_UpdateJoinAlert ();
 
