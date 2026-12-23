@@ -161,6 +161,14 @@ typedef struct
 	vec3_t			pos;
 } soundevent_t;
 
+typedef struct // woods #obstimers -- an //it message and the timer it replaced
+{
+	int					entnum;
+	vec3_t				origin;
+	qboolean			existed;
+	struct itemtimer_s	previous; // its timername is owned by pending_itemtimers, and follows the event in frame_events
+} itemtimerevent_t;
+
 typedef enum
 {
 	DFE_LIGHTSTYLE,
@@ -169,6 +177,7 @@ typedef enum
 	DFE_STAT,
 	DFE_STATSTR,
 	DFE_ENTITY,
+	DFE_ITEMTIMER,
 } framevent_t;
 
 typedef struct
@@ -199,6 +208,7 @@ static struct
 	demoframe_t* frames;
 	byte* frame_events;
 	soundevent_t* pending_sounds;
+	itemtimerevent_t* pending_itemtimers;
 	qboolean		backstop;
 
 	struct
@@ -972,6 +982,46 @@ void CL_AddDemoRewindSound(int entnum, int channel, sfx_t* sfx, vec3_t pos, int 
 
 /*
 ===============
+CL_AddDemoRewindItemTimer -- woods #obstimers
+
+Called before an //it message changes a timer, so that rewinding past the
+message can put the old one back. previous is NULL if it makes a new timer.
+===============
+*/
+void CL_AddDemoRewindItemTimer(int entnum, const vec3_t origin, const struct itemtimer_s *previous)
+{
+	itemtimerevent_t event;
+
+	if (!cls.demoplayback || cls.demospeed <= 0.f)
+		return;
+
+	memset(&event, 0, sizeof(event));
+	event.entnum = entnum;
+	VectorCopy(origin, event.origin);
+	if (previous)
+	{
+		event.existed = true;
+		event.previous = *previous;
+		event.previous.timername = strdup(previous->timername ? previous->timername : "");
+		if (!event.previous.timername)
+			Sys_Error("CL_AddDemoRewindItemTimer: out of memory");
+		event.previous.decal = NULL;
+		event.previous.next = NULL;
+	}
+	VEC_PUSH(demo_rewind.pending_itemtimers, event);
+}
+
+static void CL_ClearDemoRewindItemTimers(void)
+{
+	size_t i;
+
+	for (i = 0; i < VEC_SIZE(demo_rewind.pending_itemtimers); i++)
+		free(demo_rewind.pending_itemtimers[i].previous.timername);
+	VEC_CLEAR(demo_rewind.pending_itemtimers);
+}
+
+/*
+===============
 CL_DemoSeekForwardActive
 
 True when forward parsing should advance to reach the seek target. Compares
@@ -1564,6 +1614,7 @@ static qboolean CL_NextDemoFrame(void)
 	demoframe_t* lastframe;
 
 	VEC_CLEAR(demo_rewind.pending_sounds);
+	CL_ClearDemoRewindItemTimers();
 
 	// Forward playback
 	if (cls.demospeed > 0.f)
@@ -1768,6 +1819,21 @@ void CL_FinishDemoFrame(void)
 			lastframe->datasize += 1 + sizeof(*snd);
 		}
 		VEC_CLEAR(demo_rewind.pending_sounds);
+
+		// Save the item timers this frame replaced, last one first // woods #obstimers
+		len = VEC_SIZE(demo_rewind.pending_itemtimers);
+		while (len > 0)
+		{
+			const itemtimerevent_t *event = &demo_rewind.pending_itemtimers[--len];
+			const char *name = event->existed ? event->previous.timername : "";
+			size_t namesize = strlen(name) + 1;
+
+			VEC_PUSH(demo_rewind.frame_events, DFE_ITEMTIMER);
+			Vec_Append((void**)&demo_rewind.frame_events, 1, event, sizeof(*event));
+			Vec_Append((void**)&demo_rewind.frame_events, 1, name, namesize);
+			lastframe->datasize += 1 + sizeof(*event) + namesize;
+		}
+		CL_ClearDemoRewindItemTimers();
 	}
 	else // rewinding
 	{
@@ -1891,6 +1957,17 @@ void CL_FinishDemoFrame(void)
 						S_StopSound(snd.ent, snd.channel);
 
 					begin += sizeof(snd);
+				}
+				break;
+
+				case DFE_ITEMTIMER: // woods #obstimers
+				{
+					itemtimerevent_t event;
+
+					memcpy(&event, data, sizeof(event));
+					event.previous.timername = (char *)data + sizeof(event);
+					begin += sizeof(event) + strlen(event.previous.timername) + 1;
+					CL_RestoreItemTimer(event.entnum, event.origin, event.existed ? &event.previous : NULL);
 				}
 				break;
 
@@ -2409,6 +2486,7 @@ void CL_StopPlayback (void)
 	VEC_CLEAR(demo_rewind.frames); // woods (iw) #democontrols
 	VEC_CLEAR(demo_rewind.frame_events); // woods (iw) #democontrols
 	VEC_CLEAR(demo_rewind.pending_sounds); // woods (iw) #democontrols
+	CL_ClearDemoRewindItemTimers(); // woods #obstimers
 	demo_rewind.backstop = false; // woods (iw) #democontrols
 	CL_DemoRewindFreePrevStatStrings();
 	demo_rewind.prev.num_entities = 0;

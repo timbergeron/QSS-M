@@ -821,6 +821,8 @@ qboolean CL_DemoSeekFastPump(void); // host-frame demo seek pump (restart, rewin
 qboolean CL_DemoSeekConsumeFrameActivity(void); // true once when current host frame did seek-speed demo parsing
 qboolean CL_DemoSeekActive(void); // true while demo seek/restart warp is active; suppresses parser side effects
 void CL_AddDemoRewindSound(int entnum, int channel, sfx_t* sfx, vec3_t pos, int vol, float atten); // woods (iw) #democontrols
+void CL_AddDemoRewindItemTimer(int entnum, const vec3_t origin, const struct itemtimer_s *previous); // woods #obstimers -- previous is NULL for a new timer
+void CL_RestoreItemTimer(int entnum, const vec3_t origin, const struct itemtimer_s *previous); // woods #obstimers -- undo one //it when a demo rewinds
 qboolean CL_DemoScrubActive(void);
 qboolean CL_DemoScrub_Begin(float pct);
 void CL_DemoScrub_Update(float pct);

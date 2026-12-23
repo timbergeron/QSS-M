@@ -8972,6 +8972,50 @@ void CL_Entdump_f(void)
 	free(buffer);
 }
 
+// The timer an //it message with this entity number and origin refers to.
+static struct itemtimer_s *CL_FindItemTimer (int entnum, const vec3_t origin, int *count) // woods #obstimers
+{
+	struct itemtimer_s *timer;
+	int searched = 0;
+
+	for (timer = cl.itemtimers; timer; timer = timer->next)
+	{
+		searched++;
+		if (entnum ? timer->entnum == entnum : VectorCompare(timer->origin, origin))
+			break;
+	}
+	if (count)
+		*count = searched;
+	return timer;
+}
+
+/* Puts back what an //it message replaced, when a demo rewinds past it.
+ * previous is NULL if the message created the timer. */
+void CL_RestoreItemTimer (int entnum, const vec3_t origin, const struct itemtimer_s *previous) // woods #obstimers
+{
+	struct itemtimer_s *timer = CL_FindItemTimer(entnum, origin, NULL), *next, **link;
+
+	if (!timer)
+		return;
+	R_ClearItemTimerDecal(timer);
+	Z_Free(timer->timername);
+	if (!previous)
+	{
+		for (link = &cl.itemtimers; *link != timer; link = &(*link)->next)
+			;
+		*link = timer->next;
+		Z_Free(timer);
+		return;
+	}
+	next = timer->next;
+	*timer = *previous;
+	timer->next = next;
+	timer->decal = NULL;
+	timer->timername = Z_Strdup(previous->timername ? previous->timername : "");
+	timer->last_update = cl.time;
+	timer->was_paused = false; // the clock jumped, so none of the next step was paused time
+}
+
 static void CL_ServerExtension_ItemTimer_f (void) // woods #obstimers (FTE)
 {
 	// it[cur / ]duration x y z radius 0xRRGGBB "timername" owningent
@@ -8989,7 +9033,8 @@ static void CL_ServerExtension_ItemTimer_f (void) // woods #obstimers (FTE)
 	int deathmatch_mode = val ? atoi(val) : 0;
 
 	float timeout;
-	double start = cl.time;
+	// demo seeks run cl.time a second past the message being read
+	double start = (cls.demoplayback && CL_DemoSeekActive()) ? cl.mtime[0] : cl.time;
 	const char* e;
 	timeout = strtod(Cmd_Argv(1), (char**)&e);
 	if (*e == '/') 
@@ -9029,18 +9074,10 @@ static void CL_ServerExtension_ItemTimer_f (void) // woods #obstimers (FTE)
 
 	// Find existing timer or create new one
 	struct itemtimer_s* timer;
-	int timer_count = 0;
-	for (timer = cl.itemtimers; timer; timer = timer->next)
-	{
-		timer_count++;
-		if (entnum)
-		{
-			if (timer->entnum == entnum)
-				break;
-		}
-		else if (VectorCompare(timer->origin, org))
-			break;
-	}
+	int timer_count;
+	timer = CL_FindItemTimer(entnum, org, &timer_count);
+	if (timer || timer_count < 256)
+		CL_AddDemoRewindItemTimer(entnum, org, timer);
 	if (!timer)
 	{   //didn't find it.
 		if (timer_count >= 256)
