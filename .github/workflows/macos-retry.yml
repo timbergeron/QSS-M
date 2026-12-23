@@ -1,0 +1,37 @@
+name: macOS retry
+
+# GitHub cancels a job that no hosted Mac picks up within 15 minutes and marks
+# the run failed. Re-run those; a build that really failed is left alone.
+# workflow_run always uses this file from the default branch.
+on:
+  workflow_run:
+    workflows: [macOS]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    name: Retry without a runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # A superseded or manually cancelled run concludes "cancelled", not "failure".
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 5
+    permissions:
+      actions: write # re-run jobs
+    steps:
+      - name: Re-run if no runner was assigned
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          unassigned=$(gh api "$RUN/attempts/$ATTEMPT/jobs" \
+            --jq '[.jobs[] | select(.conclusion == "cancelled" and (.runner_id // 0) == 0 and (.steps | length) == 0)] | length')
+          if [ "$unassigned" -eq 0 ]; then
+            echo "Attempt $ATTEMPT had a runner; not retrying."
+            exit 0
+          fi
+          echo "Attempt $ATTEMPT never got a runner; re-running."
+          gh api -X POST "$RUN/rerun-failed-jobs"

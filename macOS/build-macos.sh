@@ -7,7 +7,10 @@ SCRIPT_DIR="$(
 . "$SCRIPT_DIR/../ci-version.sh"
 
 cd "$SCRIPT_DIR"
-./setup-vcpkg.sh
+# CI sets this once it has built or restored libs_universal and the headers.
+if [ "${QSSM_PREBUILT_LIBS:-0}" != 1 ]; then
+  ./setup-vcpkg.sh
+fi
 
 QSSM_XCODE_EXTRA_CFLAGS="$(qssm_xcode_other_cflags)"
 xcodebuild_args=(

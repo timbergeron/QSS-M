@@ -14,6 +14,7 @@ on:
       - '.github/workflows/dependency-watch.yml'
       - '.github/workflows/map-catalog.yml'
       - '.github/workflows/linux-valgrind.yml'
+      - '.github/workflows/macos-retry.yml'
   pull_request:
     paths-ignore: *paths-ignore
   # Manual runs, e.g. to rebuild a commit without pushing a new one.
@@ -32,9 +33,10 @@ jobs:
   build:
     # One job builds both slices into the universal app.
     name: Universal
-    # Pin the OS and host architecture. The macos-15 arm64 pool has failed
-    # to allocate runners; the Intel host still builds both release slices.
-    runs-on: macos-15-intel
+    # Pin the OS. GitHub sometimes has no Mac free and cancels the job after 15
+    # minutes; macos-retry.yml then re-runs it, and even attempts try the Intel
+    # pool. Either host builds both slices with the same Xcode.
+    runs-on: ${{ (github.run_attempt == 2 || github.run_attempt == 4) && 'macos-15-intel' || 'macos-15' }}
     # Generous on purpose: only catches hangs, never a slow cold-cache build.
     timeout-minutes: 90
     # A PR from a branch of this repository already builds on push; only
@@ -69,8 +71,20 @@ jobs:
           echo "Using ImageVersion=$image_version"
           echo "Using Xcode=$xcode_version"
 
+      # The finished universal libraries and their headers, all Xcode needs from
+      # vcpkg. Both runner architectures share them, so a hit skips the Homebrew
+      # and vcpkg steps. Exact matches only: a stale library must not be linked.
+      - name: Restore prebuilt libraries
+        id: libs-cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            macOS/libs_universal
+            macOS/vcpkg/installed/*/include
+          key: macos-libs-v1-${{ steps.vcpkg-cache.outputs.xcode_hash }}-${{ hashFiles('macOS/setup-vcpkg.sh', 'macOS/custom-triplets/*.cmake') }}
+
       - name: Cache vcpkg artifacts
-        id: vcpkg-cache-restore
+        if: steps.libs-cache.outputs.cache-hit != 'true'
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
@@ -82,6 +96,7 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-vcpkg-${{ env.VCPKG_CACHE_REV }}-
 
       - name: Install dependencies
+        if: steps.libs-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           # Intel runners keep Homebrew in /usr/local, Apple Silicon in /opt/homebrew.
@@ -111,6 +126,7 @@ jobs:
       # Keep Homebrew's headers/pkg-config files out of the pinned library build;
       # unlinking leaves the Cellar and opt paths used by build tools intact.
       - name: Isolate vcpkg dependencies from Homebrew
+        if: steps.libs-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           installed_formulas=$(brew list --formula --versions)
@@ -131,7 +147,26 @@ jobs:
             exit 1
           fi
 
+      - name: Build libraries
+        if: steps.libs-cache.outputs.cache-hit != 'true'
+        run: |
+          set -o pipefail
+          cd macOS
+          ./setup-vcpkg.sh 2>&1 | tee setup-vcpkg.log
+
+      # Saved before the app builds, so a compile error does not discard them.
+      - name: Save prebuilt libraries
+        if: steps.libs-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            macOS/libs_universal
+            macOS/vcpkg/installed/*/include
+          key: ${{ steps.libs-cache.outputs.cache-primary-key }}
+
       - name: Build
+        env:
+          QSSM_PREBUILT_LIBS: "1"
         run: |
           set -o pipefail
           cd macOS
@@ -155,9 +190,11 @@ jobs:
           rm -rf "$log_root"
           mkdir -p "$log_root"
 
-          if [ -f macOS/build-macos.log ]; then
-            cp macOS/build-macos.log "$log_root/"
-          fi
+          for log in setup-vcpkg.log build-macos.log; do
+            if [ -f "macOS/$log" ]; then
+              cp "macOS/$log" "$log_root/"
+            fi
+          done
           if [ -d macOS/build/Release ]; then
             find macOS/build/Release -maxdepth 2 -type f | sort > "$log_root/release-files.txt"
           fi

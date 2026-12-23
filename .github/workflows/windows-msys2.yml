@@ -14,6 +14,7 @@ on:
       - '.github/workflows/dependency-watch.yml'
       - '.github/workflows/map-catalog.yml'
       - '.github/workflows/linux-valgrind.yml'
+      - '.github/workflows/macos-retry.yml'
   pull_request:
     paths-ignore: *paths-ignore
   # Manual runs, e.g. to rebuild a commit without pushing a new one.

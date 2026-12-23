@@ -105,6 +105,10 @@ setup, performs a clean build of the `QSS-M` Release target, writes revision
 metadata, copies the controller database, creates the release ZIP, and validates
 the exact packaged artifact.
 
+CI runs `setup-vcpkg.sh` only when its cache has no libraries for the current
+Xcode, setup script, and triplets, then calls `build-macos.sh` with
+`QSSM_PREBUILT_LIBS=1` to skip setup.
+
 For development, run setup once and invoke Xcode directly:
 
 ```sh
