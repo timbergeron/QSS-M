@@ -58,6 +58,13 @@ void() cq_surfaces =
 	st_ok("surface/numpoints-positive", getsurfacenumpoints(world, 0) > 0);
 	st_poisonf();
 	st_eqf("surface/numpoints-invalid", getsurfacenumpoints(world, 99999), 0);
+	st_eqf("surface/negative-index", getsurfacenumpoints(world, -1), 0);
+	st_eqf("surface/nonfinite-index", getsurfacenumtriangles(world, stof("nan")), 0);
+	st_eqs("surface/negative-texture", getsurfacetexture(world, -1), "");
+	st_eqv("surface/negative-point", getsurfacepoint(world, 0, -1), '0 0 0');
+	st_eqv("surface/negative-triangle", getsurfacetriangle(world, 0, -1), '0 0 0');
+	st_eqv("surface/negative-attribute", getsurfacepointattribute(world, 0, 0, -1), '0 0 0');
+	st_eqv("surface/negative-normal", getsurfacenormal(world, -1), '0 0 0');
 
 	// find a surface whose normal has a non-zero y or z, so that a partial
 	// clear of the return would leave detectable residue in the next call

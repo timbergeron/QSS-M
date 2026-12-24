@@ -61,6 +61,11 @@ void() cq_render_entity_fields =
 	local vector mins = (vector)getentity(0, GE_MINS);
 	local vector maxs = (vector)getentity(0, GE_MAXS);
 	local vector origin = (vector)getentity(0, GE_ORIGIN);
+	local vector shirt = stov(getplayerkeyvalue(player_localnum, "topcolor_rgb"));
+	local vector pants = stov(getplayerkeyvalue(player_localnum, "bottomcolor_rgb"));
+	st_ok("ge/player-active", (float)getentity(player_localentnum, GE_ACTIVE));
+	st_ok("ge/player-shirt", vlen((vector)getentity(player_localentnum, GE_SHIRTCOLOR) - shirt) < 0.001);
+	st_ok("ge/player-pants", vlen((vector)getentity(player_localentnum, GE_PANTSCOLOR) - pants) < 0.001);
 	st_ok("ge/world-bounds", maxs_x > mins_x && maxs_y > mins_y && maxs_z > mins_z);
 	st_eqv("ge/world-absmin", (vector)getentity(0, GE_ABSMIN), origin + mins);
 	st_eqv("ge/world-absmax", (vector)getentity(0, GE_ABSMAX), origin + maxs);
@@ -82,6 +87,12 @@ void() cq_extended_viewprops =
 	st_eqf("viewprop/perspective-default", (float)getproperty(VF_PERSPECTIVE), 1);
 	st_eqf("viewprop/viewentity-default", (float)getproperty(VF_VIEWENTITY), player_localentnum);
 	st_eqf("viewprop/viewentity-set-zero", setproperty(VF_VIEWENTITY, 0), 1);
+	// Zero only reveals a body already in the scene (third-person camera).
+	st_eqf("viewprop/zero-before-addentities", (float)getproperty(VF_VIEWENTITY), player_localentnum);
+	addentities(MASK_ENGINE);
+	st_eqf("viewprop/zero-after-addentities-set", setproperty(VF_VIEWENTITY, 0), 1);
+	st_eqf("viewprop/zero-after-addentities", (float)getproperty(VF_VIEWENTITY), 0);
+	clearscene();
 	// With no exterior model in the scene, zero keeps the player's view (89dc8975c).
 	st_eqf("viewprop/viewentity-zero-empty-scene", (float)getproperty(VF_VIEWENTITY), player_localentnum);
 	st_eqf("viewprop/viewentity-set-override", setproperty(VF_VIEWENTITY, 42), 1);
@@ -104,9 +115,18 @@ void() cq_extended_viewprops =
 	st_eqv("viewprop/skyroom-roundtrip", (vector)getproperty(VF_SKYROOM_CAMERA), '16 32 64');
 
 	setproperty(VF_VIEWPORT, '0 0 0', '640 480 0');
+	st_eqf("viewprop/missing-viewport-size", setproperty(VF_VIEWPORT, '1 2 0'), 0);
+	st_eqv("viewprop/rejected-viewport-keeps-origin", (vector)getproperty(VF_MIN), '0 0 0');
+	st_eqf("viewprop/nonfinite-size", setproperty(VF_SIZE_X, stof("nan")), 0);
+	st_eqv("viewprop/rejected-size-unchanged", (vector)getproperty(VF_SIZE), '640 480 0');
+	setproperty(VF_VIEWPORT, '0 0 0', '640 480 0');
 	setproperty(VF_ORIGIN, '0 0 0');
 	setproperty(VF_ANGLES, '0 0 0');
 	setproperty(VF_FOV, '90 0 0');
+	st_eqf("frustum/inside", itof(checkfrustum('100 0 0', 1)), 1);
+	st_eqf("frustum/behind", itof(checkfrustum('-100 0 0', 1)), 0);
+	st_eqf("frustum/straddles-edge", itof(checkfrustum('100 101 0', 2)), 1);
+	st_eqf("frustum/outside-far", itof(checkfrustum('1200 0 0', 1)), 0);
 	st_eqf("viewprop/projection-offset-set", setproperty(VF_PROJECTIONOFFSET, '0.25 0 0'), 1);
 	st_eqv("viewprop/projection-offset-roundtrip", (vector)getproperty(VF_PROJECTIONOFFSET), '0.25 0 0');
 	p = project('100 0 0');
@@ -143,6 +163,24 @@ void() cq_extended_viewprops =
 	clearscene();
 	setproperty(VF_ORIGIN, camera);
 	setproperty(VF_ANGLES, angles);
+};
+
+void() cq_scene_lights =
+{
+	local float i, first, second, capacity = (float)dynamiclight_get(-1, -1);
+	// At high frame rates the pool must be reusable before a second elapses.
+	for (i = 0; i < capacity; i++)
+	{
+		clearscene();
+		dynamiclight_add('0 0 0', 10, '1 1 1');
+	}
+	clearscene();
+	first = dynamiclight_add('0 0 0', 11, '1 1 1');
+	second = dynamiclight_add('0 0 0', 22, '1 1 1');
+	st_ok("dlight/cleared-slots-reusable", first >= 0 && second >= 0 && first != second);
+	st_eqf("dlight/first-survives-second", (float)dynamiclight_get(first, LFIELD_RADIUS), 11);
+	clearscene();
+	st_eqf("dlight/temporary-cleared", (float)dynamiclight_get(first, LFIELD_RADIUS), 0);
 };
 
 void() cq_trace_metadata =
@@ -243,9 +281,16 @@ void(float apilevel, string enginename, float engineversion) CSQC_Init =
 	}
 	print("csqcharness: full CSQC loaded on ", enginename, "\n");
 };
+float full_input_checks, full_input_mismatches;
 void(float width, float height, float focus) CSQC_UpdateView =
 {
 	full_frames = full_frames + 1;
+	if (clientcommandframe > 0 && getinputstate(clientcommandframe))
+	{
+		full_input_checks = full_input_checks + 1;
+		if (input_sequence != clientcommandframe)
+			full_input_mismatches = full_input_mismatches + 1;
+	}
 	// Exercise both UI-only frames and the transition back from 3D rendering.
 	if (full_frames % 2 == 0)
 	{
@@ -280,6 +325,23 @@ void(float width, float height, float focus) CSQC_UpdateView =
 		st_ok("full/updateview-ran", TRUE);
 		st_ok("full/startframe-with-world-context", full_startframes > 0);
 		st_ok("full/renderscene-survives", full_scenes > 0);
+		st_ok("input/pending-available", full_input_checks > 0);
+		st_eqf("input/pending-sequence-mismatches", full_input_mismatches, 0);
+		st_eqf("input/negative-frame", getinputstate(-1), 0);
+		st_eqf("input/nonfinite-frame", getinputstate(stof("nan")), 0);
+		st_eqf("input/seat-zero", getinputstate(clientcommandframe, 0), 1);
+		st_eqf("input/no-second-seat", getinputstate(clientcommandframe, 1), 0);
+		st_eqf("input/prior-frame", getinputstate(clientcommandframe - 1), 1);
+		st_eqf("input/prior-sequence", input_sequence, clientcommandframe - 1);
+		st_eqf("clock/frame-start", gettime(), cltime);
+		st_eqf("clock/uptime", gettime(3), cltime);
+		st_ok("clock/frame-elapsed", gettime(2) >= 0);
+		st_eqf("textfield/wrapped", drawtextfield('0 0 0', '32 64 0', 0, "one two"), 2);
+		st_eqf("textfield/nowrap", drawtextfield('0 0 0', '32 64 0', 32, "one two"), 1);
+		st_eqf("textfield/newline", drawtextfield('0 0 0', '32 64 0', 32, "one\ntwo"), 2);
+		st_eqf("player/missing-default", getplayerkeyfloat(0, "hq_no_such_key", 37), 37);
+		st_eqf("player/missing-omitted", getplayerkeyfloat(0, "hq_no_such_key"), 0);
+		st_eqf("player/present-zero", getplayerkeyfloat(0, "frags", 37), 0);
 		st_client_ui_globals([width, height, 0]);
 		st_bufstr_find();
 		cq_parity_models();
@@ -288,6 +350,7 @@ void(float width, float height, float focus) CSQC_UpdateView =
 		cq_parity_viewprops();
 		cq_extended_viewprops();
 		cq_render_entity_fields();
+		cq_scene_lights();
 		cq_trace_metadata();
 		cq_legacy_pmove();
 		cq_check_entity_physics();

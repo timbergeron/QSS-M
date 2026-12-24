@@ -63,6 +63,8 @@ void() cq_parity_models =
 	st_eqf("frame/negative-handle-name", frameforname(idx, "hq_frame"), 0);
 	st_eqs("frame/negative-handle-to-name", frametoname(idx, 0), "hq_frame");
 	grouped = getmodelindex("progs/hq_group.mdl");
+	st_eqs("frame/group-first-pose-name", frametoname(grouped, 0), "hq_frame");
+	st_eqf("frame/group-name-lookup", frameforname(grouped, "hq_frame"), 0);
 	st_ok("frame/negative-handle-duration", fabs(frameduration(grouped, 0) - 0.2) < 0.0001);
 	st_eqf("frame/negative-handle-bad-frame", frameduration(grouped, -1), 0);
 	st_eqf("frame/lower-bound", frameforname(-65536, "hq_frame"), -1);

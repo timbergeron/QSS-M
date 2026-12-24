@@ -9063,8 +9063,9 @@ static void PF_cl_setsensitivity(void)
 
 	cl.csqc_sensitivity = sens;
 }
-void PF_cl_playerkey_internal(int player, const char *key, qboolean retfloat)
+static void PF_cl_playerkey_internal(float slot, const char *key, qboolean retfloat)
 {
+	int player = (slot >= -MAX_SCOREBOARD && slot < MAX_SCOREBOARD) ? (int)slot : MAX_SCOREBOARD;
 	char buf[1024];
 	const char *ret = buf;
 	if (player < 0 && player >= -scoreboardlines)
@@ -9152,21 +9153,18 @@ void PF_cl_playerkey_internal(int player, const char *key, qboolean retfloat)
 	}
 
 	if (retfloat)
-		G_FLOAT(OFS_RETURN) = ret?atof(ret):0;
+		G_FLOAT(OFS_RETURN) = (ret && *ret) ? strtod(ret, NULL) :
+			(qcvm->argc >= 3 ? G_FLOAT(OFS_PARM2) : 0);
 	else
 		G_INT(OFS_RETURN) = ret?PR_MakeTempString(ret):0;
 }
 static void PF_cl_playerkey_s(void)
 {
-	int playernum = G_FLOAT(OFS_PARM0);
-	const char *keyname = G_STRING(OFS_PARM1);
-	PF_cl_playerkey_internal(playernum, keyname, false);
+	PF_cl_playerkey_internal(G_FLOAT(OFS_PARM0), G_STRING(OFS_PARM1), false);
 }
 static void PF_cl_playerkey_f(void)
 {
-	int playernum = G_FLOAT(OFS_PARM0);
-	const char *keyname = G_STRING(OFS_PARM1);
-	PF_cl_playerkey_internal(playernum, keyname, true);
+	PF_cl_playerkey_internal(G_FLOAT(OFS_PARM0), G_STRING(OFS_PARM1), true);
 }
 static void PF_cl_isdemo(void)
 {
@@ -11022,8 +11020,10 @@ static void PF_cs_addentities(void)
 				ev = GetEdictFieldValue(ed, qcvm->extfields.predraw);
 				if (ev && ev->function)
 				{
+					int oldself = pr_global_struct->self;
 					pr_global_struct->self = EDICT_TO_PROG(ed);
 					PR_ExecuteProgram(ev->function);
+					pr_global_struct->self = oldself;
 					if (ed->free || G_FLOAT(OFS_RETURN))
 						continue;	//bummer...
 				}
@@ -11195,6 +11195,8 @@ static void PF_cs_dynamiclight_set(void)
 		return;
 
 	dl = &cl_dlights[(int)handle];
+	if (qcvm->nogameaccess && !dl->csqc_owned)
+		return;
 	field = (int)fieldvalue;
 
 	switch (field)
@@ -11422,7 +11424,10 @@ static void PF_cl_clearscene(void)
 	for (i=0 ; i<MAX_DLIGHTS ; i++, dl++)
 	{
 		if (dl->decay == -1)
+		{
 			dl->radius = 0;
+			dl->die = cl.time - 1; // CL_AllocDlight tests die, even for zero-radius slots.
+		}
 
 		if (dl->spawn > cl.mtime[0] && cls.demoplayback) // woods (iw) #democontrols
 		{
@@ -11523,10 +11528,10 @@ enum
 static void PF_cl_getproperty(void)
 {
 	float s;
-	int prop = G_FLOAT(OFS_PARM0);
-	G_FLOAT(OFS_RETURN+0) =
-	G_FLOAT(OFS_RETURN+1) =
-	G_FLOAT(OFS_RETURN+2) = 0;
+	int prop;
+	VectorClear(G_VECTOR(OFS_RETURN));
+	if (!PR_IndexFromFloat(G_FLOAT(OFS_PARM0), VF_DP_MAINVIEW + 1, &prop))
+		return;
 	switch(prop)
 	{	//NOTE: These indexes are shared between engines. whoever thought THAT would be a good idea...
 	case VF_MIN:		//min
@@ -11702,8 +11707,16 @@ static void PF_cl_setproperty(void)
 		return;
 	}
 
-	prop = G_FLOAT(OFS_PARM0);
 	value = G_FLOAT(OFS_PARM1);
+	if (!PR_IndexFromFloat(G_FLOAT(OFS_PARM0), VF_DP_MAINVIEW + 1, &prop))
+		goto rejected;
+	if (prop >= VF_MIN && prop <= VF_VIEWPORT)
+	{
+		if (!isfinite(value) ||
+			((prop == VF_MIN || prop == VF_SIZE || prop == VF_VIEWPORT) && !isfinite(G_FLOAT(OFS_PARM1+1))) ||
+			(prop == VF_VIEWPORT && (qcvm->argc < 3 || !isfinite(G_FLOAT(OFS_PARM2)) || !isfinite(G_FLOAT(OFS_PARM2+1)))))
+			goto rejected;
+	}
 	G_FLOAT(OFS_RETURN) = true;	//FTE returns whether the property was accepted
 	switch(prop)
 	{	//NOTE: These indexes are shared between engines. whoever thought THAT would be a good idea...
@@ -11916,6 +11929,10 @@ static qboolean PF_cl_computerefdef(refdef_t *refdef)
 
 	VectorCopy(viewprops.origin, refdef->vieworg);
 	VectorCopy(viewprops.angles, refdef->viewangles);
+	// Allow room for adding the viewport origin, extent and framebuffer offsets.
+	for (int i = 0; i < 2; ++i)
+		if (!(fabsf(viewprops.rect_pos[i] * s) < INT_MAX / 4 && fabsf(viewprops.rect_size[i] * s) < INT_MAX / 4))
+			return false;
 	refdef->vrect.x = viewprops.rect_pos[0]*s;
 	refdef->vrect.y = viewprops.rect_pos[1]*s;
 	refdef->vrect.width = viewprops.rect_size[0]*s;
@@ -12739,24 +12756,27 @@ static void PF_cs_rotatemoves(void)
 
 static void PF_cs_getinputstate(void)
 {
-	unsigned int seq = G_FLOAT(OFS_PARM0);
-	if (qcvm->nogameaccess)
-	{	//simplecsqc gets no input frames (matches fte, which disconnects the input_* globals)
-		G_FLOAT(OFS_RETURN) = 0;
+	int seq;
+	G_FLOAT(OFS_RETURN) = false;
+	if (qcvm->nogameaccess || !PR_IndexFromFloat(G_FLOAT(OFS_PARM0), INT_MAX, &seq) ||
+		seq > cl.movemessages || (qcvm->argc > 1 && G_FLOAT(OFS_PARM1) != 0))
 		return;
-	}
+
 	if (seq == cl.movemessages)
-	{	//the partial/pending frame!
-		G_FLOAT(OFS_RETURN) = 1;
-		PR_GetSetInputs(&cl.pendingcmd, true);
-	}
-	else if (cl.movecmds[seq&MOVECMDS_MASK].sequence == seq)
-	{	//valid sequence slot.
-		G_FLOAT(OFS_RETURN) = 1;
-		PR_GetSetInputs(&cl.movecmds[seq&MOVECMDS_MASK], true);
+	{
+		// CL_SendCmd can advance movemessages after the last CL_AccumulateCmd.
+		usercmd_t pending = cl.pendingcmd;
+		pending.sequence = seq;
+		PR_GetSetInputs(&pending, true);
 	}
 	else
-		G_FLOAT(OFS_RETURN) = 0; //invalid
+	{
+		usercmd_t *cmd = &cl.movecmds[seq & MOVECMDS_MASK];
+		if (cmd->sequence != (unsigned int)seq)
+			return;
+		PR_GetSetInputs(cmd, true);
+	}
+	G_FLOAT(OFS_RETURN) = true;
 }
 
 static void PF_touchtriggers (void)
@@ -12913,29 +12933,21 @@ static void PF_cl_getrenderentity(void)
 		G_FLOAT(OFS_RETURN+2) = state->colormod[2] / 32.0;
 		break;
 	case GE_PANTSCOLOR:
-		{
-			int palidx = state->colormap;
-			byte *pal;
-			if ((state->eflags & EFLAGS_COLOURMAPPED) || palidx >= cl.maxclients)
-				pal = (byte *)d_8to24table + 4*Sbar_ColorForMap(palidx&0x0f);
-			else
-				pal = CL_PLColours_ToRGB(&cl.scores[palidx].pants);
-			G_FLOAT(OFS_RETURN+0) = pal[0] / 255.0;
-			G_FLOAT(OFS_RETURN+1) = pal[1] / 255.0;
-			G_FLOAT(OFS_RETURN+2) = pal[2] / 255.0;
-		}
-		break;
 	case GE_SHIRTCOLOR:
 		{
-			int palidx = state->colormap;
+			int cm = state->colormap;
+			qboolean shirt = fldnum == GE_SHIRTCOLOR;
+			plcolour_t colour;
 			byte *pal;
-			if ((state->eflags & EFLAGS_COLOURMAPPED) || palidx >= cl.maxclients)
-				pal = (byte *)d_8to24table + 4*Sbar_ColorForMap(palidx&0xf0);
+
+			// Network colormaps are one-based player slots or two packed palette ranges.
+			if (!(state->eflags & EFLAGS_COLOURMAPPED) && cm >= 1 && cm <= cl.maxclients && cl.scores)
+				colour = shirt ? cl.scores[cm - 1].shirt : cl.scores[cm - 1].pants;
 			else
-				pal = CL_PLColours_ToRGB(&cl.scores[palidx].shirt);
-			G_FLOAT(OFS_RETURN+0) = pal[0] / 255.0;
-			G_FLOAT(OFS_RETURN+1) = pal[1] / 255.0;
-			G_FLOAT(OFS_RETURN+2) = pal[2] / 255.0;
+				colour = CL_PLColours_FromLegacy(shirt ? cm >> 4 : cm);
+			pal = CL_PLColours_ToRGB(&colour);
+			for (int i = 0; i < 3; ++i)
+				result[i] = pal[i] / 255.0f;
 		}
 		break;
 	case GE_SKIN:
@@ -13452,7 +13464,7 @@ static struct
 	{"getcursormode",	PF_NoSSQC,			PF_cl_getcursormode,0,		PF_cl_getcursormode,0, D("float(float effective)", "Reports the cursor mode this module previously attempted to use. If 'effective' is true, reports the cursor mode currently active (if was overriden by a different module which has precidence, for instance, or if there is only a touchscreen and no mouse).")},
 	{"gp_getlayout", PF_NoSSQC, PF_cs_gp_getlayout, 0, PF_NoMenu, D("float(float devid)", "Device 0 layout. 0 absent, 1 unknown, 2 Xbox, 3 PlayStation, 4 Nintendo.")},
 	{"getmousepos",		PF_NoSSQC,			PF_cs_getmousepos,	344,	PF_m_getmousepos,66, D("vector()", "Nasty convoluted DP extension. Typically returns deltas instead of positions. Use CSQC_InputEvent for such things in csqc mods.")},	// #344 This is a DP extension
-	{"getinputstate",	PF_NoSSQC,			PF_cs_getinputstate,345,	PF_NoMenu, D("float(float inputsequencenum)", "Looks up an input frame from the log, setting the input_* globals accordingly.\nThe sequence number range used for prediction should normally be servercommandframe < sequence <= clientcommandframe.\nThe sequence equal to clientcommandframe will change between input frames.")},// (EXT_CSQC)
+	{"getinputstate",	PF_NoSSQC,			PF_cs_getinputstate,345,	PF_NoMenu, D("float(float inputsequencenum, optional float seat)", "Looks up an input frame from the log, setting the input_* globals accordingly.\nThe sequence number range used for prediction should normally be servercommandframe < sequence <= clientcommandframe.\nThe sequence equal to clientcommandframe will change between input frames.")},// (EXT_CSQC)
 	{"setsensitivityscaler",PF_NoSSQC,		PF_cl_setsensitivity,346,	PF_NoMenu, D("void(float sens)", "Temporarily scales the player's mouse sensitivity based upon something like zoom, avoiding potential cvar saving and thus corruption.")},// (EXT_CSQC)
 	{"runstandardplayerphysics",PF_sv_pmove,PF_cs_pmove,		347,	PF_NoMenu, D("void(entity ent)", "Runs standard player movement using the input_* globals. CSQC may omit the entity to use the legacy pmove_* globals. An entity's gravitydir overrides global_gravitydir for this movement.")},
 	{"getplayerkeyvalue",NULL,				PF_cl_playerkey_s,	348,	PF_NoMenu, D("string(float playernum, string keyname)", "Look up a player's userinfo, to discover things like their name, topcolor, bottomcolor, skin, team, *ver.\nAlso includes scoreboard info like frags, ping, pl, userid, entertime, as well as voipspeaking and voiploudness.")},// (EXT_CSQC)

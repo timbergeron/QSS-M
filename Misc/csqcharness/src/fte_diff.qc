@@ -178,6 +178,13 @@ void() df_buffers =
 	buf_del(b);
 };
 
+entity df_drawn;
+float() df_predraw =
+{
+	df_drawn = self;
+	return TRUE;
+};
+
 void() df_hash =
 {
 	local hashtable h = hash_createtab(4);
@@ -205,6 +212,16 @@ void() df_world =
 {
 	local entity e = spawn();
 	local entity oldself = self;
+	dff("player/missing-default", getplayerkeyfloat(0, "hq_no_such_key", 37));
+	dff("player/missing-omitted", getplayerkeyfloat(0, "hq_no_such_key"));
+	dff("player/invalid-default", getplayerkeyfloat(9999, "viewentity", 42));
+	dff("player/present-zero", getplayerkeyfloat(0, "frags", 37));
+	e.drawmask = 16;
+	e.predraw = df_predraw;
+	addentities(16);
+	dff("scene/predraw-self", df_drawn == e);
+	dff("scene/predraw-restores-self", self == oldself);
+	self = oldself;
 	dff("world/pointcontents-outside", pointcontents('0 0 -60000'));
 	if (checkbuiltin(pointcontentsmask))
 		dff("world/pointcontentsmask-outside", utof(pointcontentsmask('0 0 -60000')));
