@@ -50,6 +50,9 @@ void Con_SafePrintf (const char *fmt, ...) FUNC_PRINTF(1,2);
 /* Capture Printf, SafePrintf and DPrintf on the calling thread. The text is temporary. */
 typedef void (*con_thread_print_fn)(void *context, const char *text, qboolean developer_only);
 void Con_SetThreadPrintCapture (con_thread_print_fn capture, void *context);
+/* Prints from other threads wait here for the main thread. */
+void Con_InitThreadPrints (void);
+void Con_FlushThreadPrints (void);
 void Con_DrawNotify (void);
 void Con_ClearNotify (void);
 void Con_ToggleConsole_f (void);

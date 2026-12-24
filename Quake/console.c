@@ -3112,6 +3112,118 @@ void Con_SetThreadPrintCapture (con_thread_print_fn capture, void *context)
 	con_thread_print_context = context;
 }
 
+/*
+Printing changes console state and can redraw the screen, so other threads
+queue their text for Con_FlushThreadPrints. The static spinlock needs no setup
+or teardown, which keeps a print from a thread that outlives shutdown safe.
+*/
+#define	MAX_THREAD_PRINTS	256
+
+typedef struct conthreadprint_s {
+	struct conthreadprint_s	*next;
+	int			level;		// minimum "developer" value
+	qboolean	warning;
+	char		text[1];	// variable sized
+} conthreadprint_t;
+
+static THREAD_LOCAL qboolean	con_is_main_thread;
+static qboolean					con_thread_prints_ready;
+static SDL_SpinLock				con_thread_prints_lock;
+static conthreadprint_t			*con_thread_prints, **con_thread_prints_tail = &con_thread_prints;
+static int						con_thread_prints_count;
+static int						con_thread_prints_dropped[3];	// by level
+
+/* Call on the main thread before starting any other. */
+void Con_InitThreadPrints (void)
+{
+	con_is_main_thread = true;
+	con_thread_prints_ready = true;
+}
+
+/* Threads with a print capture handle their own text. */
+static qboolean Con_ShouldQueuePrint (void)
+{
+	return !con_is_main_thread && con_thread_prints_ready && !con_thread_print_capture;
+}
+
+/* Returns false if the caller should print as usual. */
+static qboolean Con_QueueThreadPrint (int level, qboolean warning, const char *text)
+{
+	conthreadprint_t	*print;
+	size_t				len;
+
+	if (!Con_ShouldQueuePrint ())
+		return false;
+
+	len = strlen (text);
+	print = (conthreadprint_t *) malloc (sizeof(*print) + len);
+	if (print)
+	{
+		print->next = NULL;
+		print->level = level;
+		print->warning = warning;
+		memcpy (print->text, text, len + 1);
+	}
+
+	SDL_LockSpinlock (&con_thread_prints_lock);
+	if (print && con_thread_prints_count < MAX_THREAD_PRINTS)
+	{
+		*con_thread_prints_tail = print;
+		con_thread_prints_tail = &print->next;
+		con_thread_prints_count++;
+		print = NULL;
+	}
+	else
+		con_thread_prints_dropped[level]++;
+	SDL_UnlockSpinlock (&con_thread_prints_lock);
+
+	free (print);
+	return true;
+}
+
+/*
+================
+Con_FlushThreadPrints
+
+Prints what other threads queued. Does nothing off the main thread.
+================
+*/
+void Con_FlushThreadPrints (void)
+{
+	conthreadprint_t	*print, *next;
+	int					i, dropped[countof(con_thread_prints_dropped)], total = 0;
+
+	if (!con_is_main_thread)
+		return;
+
+	SDL_LockSpinlock (&con_thread_prints_lock);
+	print = con_thread_prints;
+	con_thread_prints = NULL;
+	con_thread_prints_tail = &con_thread_prints;
+	con_thread_prints_count = 0;
+	memcpy (dropped, con_thread_prints_dropped, sizeof(dropped));
+	memset (con_thread_prints_dropped, 0, sizeof(con_thread_prints_dropped));
+	SDL_UnlockSpinlock (&con_thread_prints_lock);
+
+	for ( ; print; print = next)
+	{
+		next = print->next;
+		if (!print->level || developer.value >= print->level)
+		{
+			if (print->warning)
+				Con_SafePrintf ("\x02Warning: ");
+			Con_SafePrintf ("%s", print->text);
+		}
+		free (print);
+	}
+
+	for (i = 0; i < (int)countof(dropped); i++)
+		if (!i || developer.value >= i)
+			total += dropped[i];
+	if (total)
+		Con_SafePrintf ("%d background messages dropped\n", total);
+}
+
 void Con_Printf (const char *fmt, ...)
 {
 	va_list		argptr;
@@ -3128,6 +3240,8 @@ void Con_Printf (const char *fmt, ...)
 		con_thread_print_capture(con_thread_print_context, msg, false);
 		return;
 	}
+	if (Con_QueueThreadPrint (0, false, msg))
+		return;
 
 	va_start(argptr, fmt); // woods dequake
 	q_vsnprintf(demsg, sizeof(demsg), fmt, argptr);
@@ -3188,13 +3302,16 @@ void Con_DWarning (const char *fmt, ...)
 	va_list		argptr;
 	char		msg[MAXPRINTMSG];
 
-	if (developer.value >= 2)
+	if (Con_ShouldQueuePrint () || developer.value >= 2)
 	{	// don't confuse non-developers with techie stuff...
 		// (this is limit exceeded warnings)
 
 		va_start (argptr, fmt);
 		q_vsnprintf (msg, sizeof(msg), fmt, argptr);
 		va_end (argptr);
+
+		if (Con_QueueThreadPrint (2, true, msg))
+			return;
 
 		Con_SafePrintf ("\x02Warning: ");
 		Con_Printf ("%s", msg);
@@ -3215,6 +3332,9 @@ void Con_Warning (const char *fmt, ...)
 	q_vsnprintf (msg, sizeof(msg), fmt, argptr);
 	va_end (argptr);
 
+	if (Con_QueueThreadPrint (0, true, msg))
+		return;
+
 	Con_SafePrintf ("\x02Warning: ");
 	Con_Printf ("%s", msg);
 }
@@ -3231,7 +3351,7 @@ void Con_DPrintf (const char *fmt, ...)
 	va_list		argptr;
 	char		msg[MAXPRINTMSG];
 
-	if (!con_thread_print_capture && !developer.value)
+	if (!con_thread_print_capture && !Con_ShouldQueuePrint () && !developer.value)
 		return;			// don't confuse non-developers with techie stuff...
 
 	va_start (argptr, fmt);
@@ -3240,7 +3360,7 @@ void Con_DPrintf (const char *fmt, ...)
 
 	if (con_thread_print_capture)
 		con_thread_print_capture(con_thread_print_context, msg, true);
-	else
+	else if (!Con_QueueThreadPrint (1, false, msg))
 		Con_SafePrintf ("%s", msg); //johnfitz -- was Con_Printf
 }
 
@@ -3256,12 +3376,13 @@ void Con_DPrintf2 (const char *fmt, ...)
 	va_list		argptr;
 	char		msg[MAXPRINTMSG];
 
-	if (developer.value >= 2)
+	if (Con_ShouldQueuePrint () || developer.value >= 2)
 	{
 		va_start (argptr, fmt);
 		q_vsnprintf (msg, sizeof(msg), fmt, argptr);
 		va_end (argptr);
-		Con_Printf ("%s", msg);
+		if (!Con_QueueThreadPrint (2, false, msg))
+			Con_Printf ("%s", msg);
 	}
 }
 
@@ -3281,7 +3402,7 @@ void Con_LinkPrintf (const char *addr, const char *fmt, ...)
 	q_vsnprintf (msg, sizeof(msg), fmt, argptr);
 	va_end (argptr);
 
-	if (!addr || !addr[0] || !con_initialized || cls.state == ca_dedicated || con_capture.active)
+	if (Con_ShouldQueuePrint () || !addr || !addr[0] || !con_initialized || cls.state == ca_dedicated || con_capture.active)
 	{
 		Con_SafePrintf ("%s", msg);
 		return;
@@ -3321,6 +3442,8 @@ void Con_SafePrintf (const char *fmt, ...)
 		con_thread_print_capture(con_thread_print_context, msg, false);
 		return;
 	}
+	if (Con_QueueThreadPrint (0, false, msg))
+		return;
 
 	temp = scr_disabled_for_loading;
 	scr_disabled_for_loading = true;

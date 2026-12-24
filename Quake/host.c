@@ -4604,6 +4604,7 @@ void _Host_Frame (double time)
 
 		Con_UpdateCenterPrint ();	// woods #centerlog -- flush deferred centerprint (main thread)
 	}
+	Con_FlushThreadPrints ();
 	Host_RunDeferredCalls ();	// run main-thread deferred calls (replaces unsafe SDL_AddTimer work)
 
 	NET_Poll();
@@ -4880,6 +4881,8 @@ void Host_Init (void)
 {
 	extern void LOC_PQ_Init (void);    // rook / woods #pqteam (added PQ to name)
 
+	Con_InitThreadPrints ();	// dedicated servers too, which skip Con_Init
+
 	srand((unsigned)time(NULL)); // woods -- initialization to for randomization
 
 	if (standard_quake)
@@ -5088,6 +5091,8 @@ void Host_Shutdown(void)
 
 	NET_HostnameCache_Shutdown();
 	NET_Shutdown ();
+
+	Con_FlushThreadPrints ();	// the workers have been joined, and the log is still open
 
 	if (cls.state != ca_dedicated)
 	{
