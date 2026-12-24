@@ -4816,6 +4816,7 @@ void _Host_Frame (double time)
 		Host_UpdateDockPlayers(); // woods #playerbadge
 		Mapshot_Frame();		// completes lookups before presence reads the result
 		Discord_Frame();		// dispatch alerts and update presence after mapshot results
+		M_Setup_Frame();		// restore camera and colors if Setup was left without its Back key
 		M_SettingsUndo_Frame();	// after this frame's key events, so the snapshot predates any menu change
 	}
 

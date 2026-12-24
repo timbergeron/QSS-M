@@ -175,6 +175,7 @@ qboolean M_KeyBinding(void);
 #endif
 void M_ToggleMenu (int mode);
 void M_SettingsUndo_Frame (void);
+void M_Setup_Frame (void);
 void MQC_Shutdown(void);
 
 void M_Menu_Main_f (void);

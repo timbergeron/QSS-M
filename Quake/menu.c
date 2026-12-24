@@ -5822,6 +5822,7 @@ Load/Save Menu
 */
 
 int		load_cursor;		// 0 < load_cursor < MAX_SAVEGAMES
+static int	save_last_slot = -1;	// sN file the save menu last wrote; its row moves when the list re-sorts
 
 #define	MAX_SAVEGAMES		20	/* johnfitz -- increased from 12 */
 #define	SAVEGAME_KILLS_FIELD		9	/* fixed column width for "k:437/437" */
@@ -5884,7 +5885,10 @@ static int save_compare(const void* a, const void* b) // Comparison function for
 		return 1;
 	if (sa->timestamp > sb->timestamp)
 		return -1;
-	return 0;
+	// qsort isn't stable: keep unused slots and same-second saves in a fixed order
+	if (sa->original_index != sb->original_index)
+		return sa->original_index < sb->original_index ? -1 : 1;
+	return strcmp(sa->loadname, sb->loadname);
 }
 
 static void M_ClearSaveEntry (save_entry_t *entry, int original_index)
@@ -6323,6 +6327,8 @@ static qboolean M_Save_IsAvailable (void)
 
 void M_Menu_Save_f (void)
 {
+	int i;
+
 	if (!M_Save_IsAvailable())
 		return;
 	m_entersound = true;
@@ -6332,6 +6338,18 @@ void M_Menu_Save_f (void)
 	IN_UpdateGrabs();
 	Host_WaitForSaveThread ();
 	M_ScanSaves (false);
+
+	// The scan sorts newest first, so a remembered row would now point at some
+	// other save. Follow the slot instead, or start at the top.
+	load_cursor = 0;
+	for (i = 0; i < SAVEGAME_MENU_SLOTS; i++)
+	{
+		if (save_last_slot >= 0 && save_entries[i].original_index == save_last_slot)
+		{
+			load_cursor = i;
+			break;
+		}
+	}
 }
 
 
@@ -6722,8 +6740,19 @@ void M_Load_Key (int k)
 }
 
 
+// Saving overwrites the slot, so the mouse only acts on the row it is really over.
+static int M_Save_RowAt (int cx, int cy)
+{
+	cy -= M_SAVE_TOP + 32;
+	if (!M_List_MouseInColumns(cx - (m_left + 16), M_LIST_COLS) || cy < 0 || cy >= SAVEGAME_MENU_SLOTS * 8)
+		return -1;
+	return cy / 8;
+}
+
 void M_Save_Key (int k)
 {
+	int row;
+
 	switch (k)
 	{
 	case K_ESCAPE:
@@ -6733,14 +6762,20 @@ void M_Save_Key (int k)
 		M_Menu_SinglePlayer_f ();
 		break;
 
+	case K_MOUSE1: // woods #mousemenu
+		row = M_Save_RowAt(m_mousex, m_mousey);
+		if (row < 0)
+			break;
+		load_cursor = row;
+		/* fall through */
 	case K_ENTER:
 	case K_KP_ENTER:
 	case K_ABUTTON:
-	case K_MOUSE1: // woods #mousemenu
 		m_state = m_none;
 		key_dest = key_game;
 		IN_UpdateGrabs();
-		Cbuf_AddText (va("save s%i\n", save_entries[load_cursor].original_index));
+		save_last_slot = save_entries[load_cursor].original_index;
+		Cbuf_AddText (va("save s%i\n", save_last_slot));
 		return;
 
 	case K_UPARROW:
@@ -6786,7 +6821,10 @@ void M_Load_Mousemove(int cx, int cy) // woods #mousemenu
 
 void M_Save_Mousemove(int cx, int cy) // woods #mousemenu
 {
-	M_UpdateCursor(cy, M_SAVE_TOP + 32, 8, SAVEGAME_MENU_SLOTS, &load_cursor);
+	int row = M_Save_RowAt(cx, cy);
+
+	if (row >= 0)
+		load_cursor = row;
 }
 
 /*
@@ -6944,7 +6982,8 @@ static void M_Maps_DrawDownloadMenuPrompt(int x, int y, const char *highlight, i
 	else
 		M_Print(x, y, DOWNLOAD_MAPS_LABEL);
 
-	M_PrintWhite(M_Maps_DescriptionX(x), y, "...");
+	// the name column can be narrower than the label when every map name is short
+	M_PrintWhite(q_max(M_Maps_DescriptionX(x), x + (int)sizeof(DOWNLOAD_MAPS_LABEL) * 8), y, "...");
 }
 
 static void M_Maps_UpdateViewsize(void)
@@ -9101,8 +9140,13 @@ void M_Menu_Setup_f (void)
 		q_strlcpy(setup_myname, cl_name.string, sizeof(setup_myname));
 	// an automatic hostname is drawn as a hint, leaving the field empty
 	q_strlcpy(setup_hostname, NET_HostnameIsAuto() ? "" : hostname.string, sizeof(setup_hostname));
-	setup_top = setup_oldtop = CL_PLColours_Parse(cl_topcolor.string);
-	setup_bottom = setup_oldbottom = CL_PLColours_Parse(cl_bottomcolor.string);
+	setup_top = CL_PLColours_Parse(cl_topcolor.string);
+	setup_bottom = CL_PLColours_Parse(cl_bottomcolor.string);
+	if (!colordelta) // back from a submenu mid-preview, the cvars hold the preview: keep the originals
+	{
+		setup_oldtop = setup_top;
+		setup_oldbottom = setup_bottom;
+	}
 	M_TextField_Init(&setup_hostname_field, setup_hostname, 15, false);
 	M_TextField_Init(&setup_myname_field, setup_myname, 15, false);
 	setup_myname_tabpartial[0] = '\0'; // woods #namehistory
@@ -9327,7 +9371,7 @@ char lastColorSelected[10]; // woods
  * and accepting have to put it back. */
 static void M_Setup_RestoreChaseCam (void)
 {
-	if (chasewasnotactive && !cls.demoplayback && host_initialized && !flyme) // woods #3rdperson
+	if (chasewasnotactive) // woods #3rdperson
 	{
 		chasewasnotactive = false;
 		Cbuf_AddText("chase_active 0\n");
@@ -9338,9 +9382,8 @@ static void M_Setup_RestoreChaseCam (void)
 ==================
 M_Setup_Cancel
 
-Leaving without accepting: drop the live colour preview and the camera. Called
-by the Back handler and by M_LeaveMenuState, so navigating away through menu
-search cannot strand chase_active or a previewed colour.
+Leaving without accepting: drop the live colour preview and the camera. Does
+nothing when neither is active.
 ==================
 */
 static void M_Setup_Cancel (void)
@@ -9351,6 +9394,38 @@ static void M_Setup_Cancel (void)
 		colordelta = false;
 		Cbuf_AddText(va("color %s %s\n", CL_PLColours_ToString(setup_oldtop), CL_PLColours_ToString(setup_oldbottom)));
 	}
+}
+
+/*
+==================
+M_Setup_Frame
+
+Runs once per frame. A bound key, the console or a server command can replace
+Setup without going through its Back handler, so undo the preview as soon as
+neither Setup nor a screen that returns to it is up.
+==================
+*/
+void M_Setup_Frame (void)
+{
+	if (!chasewasnotactive && !colordelta)
+		return;
+
+	if (key_dest == key_menu)
+	{
+		switch (m_state)
+		{
+		case m_setup:
+		case m_namehistory:
+		case m_namemaker:
+		case m_colorpicker:
+		case m_quit:
+			return;
+		default:
+			break;
+		}
+	}
+
+	M_Setup_Cancel ();
 }
 
 void M_Setup_Key (int k)
@@ -9555,8 +9630,12 @@ forward:
 			NET_SetAutoHostname(setup_myname);
 		else if (Q_strcmp(hostname.string, setup_hostname) != 0)
 			Cvar_Set("hostname", setup_hostname);
+		// unchanged colours leave colordelta set, so M_Setup_Frame undoes any earlier preview
 		if (!CL_PLColours_Equals(setup_top, setup_oldtop) || !CL_PLColours_Equals(setup_bottom, setup_oldbottom))
+		{
 			Cbuf_AddText( va ("color %s %s\n", CL_PLColours_ToString(setup_top), CL_PLColours_ToString(setup_bottom)) );
+			colordelta = false;
+		}
 		m_entersound = true;
 
 		M_Setup_RestoreChaseCam ();
@@ -14275,7 +14354,7 @@ void M_Mouse_Draw(void)
 			text = "      Pitch Mode";
 			// Check current pitch settings to determine mode
 			if (cl_maxpitch.value >= 89)
-				value = "qs (straight up/down)";
+				value = "qs (full range)";
 			else
 				value = "traditional ";
 			break;
@@ -18602,14 +18681,14 @@ void M_Skywind_Draw(void)
 			text = "         Direction";
 			r = yaw / 360.0f;
 			if (!show_text_hint)
-				M_DrawSlider(MENU_SLIDER_X, y, r, yaw, "%.0f\xf8"); // degree sign glyph
+				M_DrawSlider(MENU_SLIDER_X, y, r, yaw, "%.0f"); // degrees: conchars has no degree sign
 			break;
 
 		case SKYWIND_PITCH:
 			text = "             Pitch";
 			r = (pitch + 90.0f) / 180.0f;
 			if (!show_text_hint)
-				M_DrawSlider(MENU_SLIDER_X, y, r, pitch, "%.0f\xf8");
+				M_DrawSlider(MENU_SLIDER_X, y, r, pitch, "%.0f");
 			break;
 
 		case SKYWIND_PERIOD:
@@ -33780,6 +33859,12 @@ static void M_Quit_Confirm (void)
 	key_dest = m_quit_prevkeydest;
 	m_state = m_quit_prevstate;
 	IN_UpdateGrabs();
+	if (colordelta) // quitting from Setup: don't let the config keep a previewed colour
+	{
+		colordelta = false;
+		Cvar_SetQuick (&cl_topcolor, CL_PLColours_ToString(setup_oldtop));
+		Cvar_SetQuick (&cl_bottomcolor, CL_PLColours_ToString(setup_oldbottom));
+	}
 	Host_Quit_Confirmed_f ();
 }
 
@@ -33841,7 +33926,7 @@ qboolean M_Quit_TextEntry (void)
 void M_Quit_Draw (void) //johnfitz -- modified for new quit message -- woods modified for match quit warning #matchquit
 {
 	char	msg1[] = "you are currently a match participant";
-	char	msg2[] = "quiting will disrupt the match"; /* msg2/msg3 are [38] at most */
+	char	msg2[] = "quitting will disrupt the match"; /* msg2/msg3 are [38] at most */
 	char	msg3[] = "press y to quit";
 	int		boxlen;
 
@@ -33872,9 +33957,9 @@ LAN Config Menu
 */
 
 int		lanConfig_cursor = -1;
-int     lanConfig_cursor_table_newgame[] = { 76, 86, 104 };
+int     lanConfig_cursor_table_newgame[] = { 76, 92, 108 };
 int     lanConfig_cursor_table_newgame_ice[] = { 76, 92, 108, 124 };
-int		lanConfig_cursor_table[] = { 76, 94, 102, 108, 116, 124 }; // woods #mousemenu #bookmarksmenu
+int		lanConfig_cursor_table[] = { 76, 92, 100, 108, 116, 148 }; // woods #mousemenu #bookmarksmenu
 int*	lanConfig_cursor_ptr = NULL; // Pointer to the current cursor table
 
 int     NUM_LANCONFIG_CMDS;
@@ -33883,6 +33968,7 @@ int 	lanConfig_port;
 char	lanConfig_portname[6];
 char	lanConfig_roomname[13];
 #define LANCONFIG_JOIN_BOX_X 80		// basex + 8
+#define LANCONFIG_JOIN_LABEL_Y 124
 #define LANCONFIG_JOIN_TEXT_X (LANCONFIG_JOIN_BOX_X + 8)
 #define LANCONFIG_JOIN_BOX_WIDTH M_TextField_AdaptiveChars(LANCONFIG_JOIN_BOX_X, 22)
 char	lanConfig_joinname[64];
@@ -34217,7 +34303,7 @@ void M_LanConfig_Draw (void)
 	if (!cached_numaddresses)
 	{
 		M_Print(address_x, y, "NONE KNOWN");
-		y += 8;
+		y += 16; // same height as the two address lines: the cursor tables rely on it
 	}
 	else
 	{
@@ -35761,6 +35847,9 @@ void M_LanConfig_Mousemove(int cx, int cy)
 	numCommands = NUM_LANCONFIG_CMDS;
 	old_cursor = lanConfig_cursor;
 	M_UpdateCursorWithTable(cy, lanConfig_cursor_ptr, numCommands, &lanConfig_cursor);
+	// "Join game at:" and the whole box below it are one target
+	if (!StartingGame && cy >= LANCONFIG_JOIN_LABEL_Y && cy < LANCONFIG_JOIN_LABEL_Y + 40)
+		lanConfig_cursor = LANCONFIG_CURSOR_JOINGAME_JOIN;
 	if (lanConfig_cursor != old_cursor)
 	{
 		if (!(JoiningGame && lanConfig_cursor == LANCONFIG_CURSOR_JOINGAME_JOIN))
@@ -37849,9 +37938,8 @@ static qboolean ServerList_AddressMatches(const char* a, const char* b)
 	return NET_EndpointEqual(&parsed_a, &parsed_b);
 }
 
-static qboolean ServerList_IsIgnored(const char* name, const char* ip)
+static qboolean ServerList_IsIgnored(const char* list, const char* name, const char* ip)
 {
-	const char* list = net_master_ignore.string;
 	char token[256];
 	char baseName[256];
 	char hostOnly[NET_NAMELEN];
@@ -38208,7 +38296,7 @@ static qboolean ServerList_CreateHostCacheItem(size_t index, servertitem_t* item
 		serverName = "";
 	ServerList_CopyDisplayText(serverName, serverNameBuf, sizeof(serverNameBuf));
 
-	if (!serverNameBuf[0] || ServerList_IsIgnored(serverNameBuf, serverIP))
+	if (!serverNameBuf[0] || ServerList_IsIgnored(net_master_ignore.string, serverNameBuf, serverIP))
 		return false;
 
 	item->name = strdup(serverNameBuf);
@@ -38749,9 +38837,9 @@ static qboolean ServerList_UpdateTeslaItem(const char* jsonText, double connectT
 	return true;
 }
 
-static qboolean ServerList_InitTeslaItem(servertitem_t* item)
+static qboolean ServerList_InitTeslaItem(servertitem_t* item, const char* ignoreList)
 {
-	if (!item || ServerList_IsIgnored(TESLA_QUAKE_NAME, TESLA_QUAKE_ADDRESS))
+	if (!item || ServerList_IsIgnored(ignoreList, TESLA_QUAKE_NAME, TESLA_QUAKE_ADDRESS))
 		return false;
 	memset(item, 0, sizeof(*item));
 	item->name = strdup(TESLA_QUAKE_NAME);
@@ -38770,9 +38858,9 @@ static qboolean ServerList_InitTeslaItem(servertitem_t* item)
 	return true;
 }
 
-static qboolean ServerList_CreateTeslaItem(servertitem_t* item)
+static qboolean ServerList_CreateTeslaItem(servertitem_t* item, const char* ignoreList)
 {
-	if (!ServerList_InitTeslaItem(item))
+	if (!ServerList_InitTeslaItem(item, ignoreList))
 		return false;
 	ServerList_RefreshTeslaItem(item);
 	return true;
@@ -38819,7 +38907,7 @@ void setStatusFlagBasedOnTimestamp (const char* timestamp, const char* lastQuery
 		*status = false;
 }
 
-void populateServersFromJSON (const char* jsonText, servertitem_t** items, int* actualServerCount)
+static void populateServersFromJSON (const char* jsonText, servertitem_t** items, int* actualServerCount, const char* ignoreList)
 {
 	json_t* json = JSON_Parse(jsonText);
 	if (!json || !json->root || json->root->type != JSON_ARRAY) 
@@ -38937,7 +39025,7 @@ void populateServersFromJSON (const char* jsonText, servertitem_t** items, int* 
 		else
 			q_snprintf(addressWithPort, addressLength, "%s:%d", address, (int)*port);
 
-		if (ServerList_IsIgnored(displayName, addressWithPort))
+		if (ServerList_IsIgnored(ignoreList, displayName, addressWithPort))
 		{
 			free(addressWithPort);
 			continue;
@@ -38974,31 +39062,30 @@ void populateServersFromJSON (const char* jsonText, servertitem_t** items, int* 
 	JSON_Free(json);
 }
 
-static qboolean CurlServerList (servertitem_t** items, int* actualServerCount)
+static qboolean CurlServerList (servertitem_t** items, int* actualServerCount, const char* ignoreList)
 {
 	struct MemoryStruct chunk;
 
 	if (!ServerList_CurlFetch("https://servers.quakeone.com/api/servers/status",
 		5L, SERVERLIST_MAX_RESPONSE_BYTES, &chunk, NULL))
 		return false;
-	populateServersFromJSON(chunk.memory, items, actualServerCount);
+	populateServersFromJSON(chunk.memory, items, actualServerCount, ignoreList);
 	free(chunk.memory);
 	return true;
 }
 
-static int ServerList_ApiFetchThread(void* unused)
+static int ServerList_ApiFetchThread(void* data)
 {
+	char* ignoreList = (char*)data;
 	servertitem_t* items = NULL;
 	int count = 0;
 	qboolean ok;
 
-	(void)unused;
-
-	ok = CurlServerList(&items, &count);
+	ok = CurlServerList(&items, &count, ignoreList);
 	{
 		servertitem_t tesla;
 
-		if (ServerList_CreateTeslaItem(&tesla))
+		if (ServerList_CreateTeslaItem(&tesla, ignoreList))
 		{
 			if (!ServerList_AppendOrReplaceMovedItem(&items, &count, &tesla))
 				ServerList_FreeItem(&tesla);
@@ -39006,6 +39093,8 @@ static int ServerList_ApiFetchThread(void* unused)
 				ok = true;
 		}
 	}
+
+	free(ignoreList);
 
 	ServerList_ApiEnsureMutex();
 	if (!serverlistapi.mutex)
@@ -39037,6 +39126,7 @@ static int ServerList_ApiFetchThread(void* unused)
 static void ServerList_StartApiFetch(void)
 {
 	SDL_Thread* thread;
+	char* ignoreList;
 
 	ServerList_ApiReapThread(false);
 	ServerList_ApiEnsureMutex();
@@ -39053,12 +39143,22 @@ static void ServerList_StartApiFetch(void)
 	ServerList_FreeItems(serverlistapi.items, serverlistapi.count);
 	serverlistapi.items = NULL;
 	serverlistapi.count = 0;
+	// The worker owns this copy. A cvar change can replace or overwrite the original.
+	ignoreList = strdup(net_master_ignore.string ? net_master_ignore.string : "");
+	if (!ignoreList)
+	{
+		serverlistapi.state = SERVERLIST_API_ERROR;
+		SDL_UnlockMutex(serverlistapi.mutex);
+		Con_DPrintf("server list API: failed to copy ignore list\n");
+		return;
+	}
 	serverlistapi.state = SERVERLIST_API_LOADING;
 	SDL_UnlockMutex(serverlistapi.mutex);
 
-	thread = SDL_CreateThread(ServerList_ApiFetchThread, "ServerListApiThread", NULL);
+	thread = SDL_CreateThread(ServerList_ApiFetchThread, "ServerListApiThread", ignoreList);
 	if (!thread)
 	{
+		free(ignoreList);
 		ServerList_ApiEnsureMutex();
 		SDL_LockMutex(serverlistapi.mutex);
 		serverlistapi.state = SERVERLIST_API_ERROR;
@@ -39628,7 +39728,7 @@ void FetchAndSortServers (void)
 	{
 		servertitem_t tesla;
 
-		if (ServerList_InitTeslaItem(&tesla) &&
+		if (ServerList_InitTeslaItem(&tesla, net_master_ignore.string) &&
 			!ServerList_AppendOrReplaceMovedItem(&serversmenu.items, &actualServerCount, &tesla))
 			ServerList_FreeItem(&tesla);
 	}
@@ -52389,7 +52489,7 @@ void M_Keydown (int key, qboolean repeat)
 		return;
 
 	case m_quit:
-		M_Quit_Key (key);
+		M_Quit_Key (raw_key); // A confirms, but Enter must not
 		return;
 
 	case m_lanconfig:
