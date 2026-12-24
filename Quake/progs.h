@@ -195,7 +195,8 @@ typedef struct savedata_s
 	char			mapname[MAX_QPATH];
 	double			time;
 	float			spawn_parms[SAVEDATA_SPAWN_PARMS];
-	int				skill;
+	int				skill;			// what the level was spawned with
+	int				next_skill;		// the cvar, e.g. picked on the start map for the next level
 	int				serverflags;
 	float			coop;
 	float			deathmatch;
@@ -219,6 +220,8 @@ void SaveData_Init (savedata_t *save);
 void SaveData_Clear (savedata_t *save);
 void SaveData_Fill (savedata_t *save);
 void SaveData_WriteHeader (savedata_t *save);
+void PR_FormatSaveFloat (char *buf, size_t size, float value);
+void PR_FormatSaveDouble (char *buf, size_t size, double value);
 
 #define	NEXT_EDICT(e)		((edict_t *)( (byte *)e + qcvm->edict_size))
 

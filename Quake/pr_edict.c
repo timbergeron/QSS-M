@@ -559,6 +559,32 @@ static const char *PR_GetSaveString (savedata_t *save, int num)
 
 /*
 ============
+PR_FormatSaveFloat / PR_FormatSaveDouble
+
+Numbers as savegames write them: plain %f where that is short and reads back
+exactly, else enough digits that it does (9 for a float, 17 for a double).
+%f alone turns small values into 0 and drops low bits, which shifts thinks by
+a frame after a load. Based on QRustyQuake by Cyan.
+============
+*/
+#define	SAVE_NUMBER_MAXLEN	16	// longer than this and %g is shorter
+
+void PR_FormatSaveFloat (char *buf, size_t size, float value)
+{
+	q_snprintf (buf, size, "%f", value);
+	if (strlen (buf) > SAVE_NUMBER_MAXLEN || (float) atof (buf) != value)
+		q_snprintf (buf, size, "%.9g", value);
+}
+
+void PR_FormatSaveDouble (char *buf, size_t size, double value)
+{
+	q_snprintf (buf, size, "%f", value);
+	if (strlen (buf) > SAVE_NUMBER_MAXLEN || atof (buf) != value)
+		q_snprintf (buf, size, "%.17g", value);
+}
+
+/*
+============
 PR_UglySaveValueString
 
 Same as PR_UglyValueString, except it uses data from a saved snapshot
@@ -571,6 +597,7 @@ static const char *PR_UglySaveValueString (savedata_t *save, int type, eval_t *v
 	ddef_t		*def;
 	dfunction_t	*f;
 	int			entnum;
+	char		num[3][64];
 
 	type &= ~DEF_SAVEGLOBAL;
 
@@ -634,7 +661,7 @@ static const char *PR_UglySaveValueString (savedata_t *save, int type, eval_t *v
 		q_snprintf (line, sizeof(line), "void");
 		break;
 	case ev_float:
-		q_snprintf (line, sizeof(line), "%f", val->_float);
+		PR_FormatSaveFloat (line, sizeof(line), val->_float);
 		break;
 	case ev_ext_integer:
 		sprintf (line, "%i", val->_int);
@@ -649,10 +676,12 @@ static const char *PR_UglySaveValueString (savedata_t *save, int type, eval_t *v
 		sprintf (line, "%"PRIu64, val->_uint64);
 		break;
 	case ev_ext_double:
-		q_snprintf (line, sizeof(line), "%f", val->_double);
+		PR_FormatSaveDouble (line, sizeof(line), val->_double);
 		break;
 	case ev_vector:
-		q_snprintf (line, sizeof(line), "%f %f %f", val->vector[0], val->vector[1], val->vector[2]);
+		for (int i = 0; i < 3; i++)
+			PR_FormatSaveFloat (num[i], sizeof(num[i]), val->vector[i]);
+		q_snprintf (line, sizeof(line), "%s %s %s", num[0], num[1], num[2]);
 		break;
 	default:
 		q_snprintf (line, sizeof(line), "bad type %i", type);
@@ -1756,11 +1785,6 @@ void ED_WriteSaveGlobals (savedata_t *save)
 
 /*
 =============
-ED_ParseGlobals
-=============
-*/
-/*
-=============
 ED_NextTokenQuoted
 
 True if the next token is a quoted string, so that a value such as "}abc"
@@ -1776,6 +1800,37 @@ static qboolean ED_NextTokenQuoted (const char *data)
 	return *data == '\"';
 }
 
+/*
+=============
+ED_FindSaveGlobal
+
+Like ED_FindGlobal, but prefers the global that savegames store: a function's
+local can share its name and come first. Based on QRustyQuake by Cyan.
+=============
+*/
+static ddef_t *ED_FindSaveGlobal (const char *name)
+{
+	ddef_t	*def, *first = NULL;
+	int		i;
+
+	for (i = 0; i < qcvm->progs->numglobaldefs; i++)
+	{
+		def = &qcvm->globaldefs[i];
+		if (strcmp (PR_GetString (def->s_name), name))
+			continue;
+		if (def->type & DEF_SAVEGLOBAL)
+			return def;
+		if (!first)
+			first = def;
+	}
+	return first;
+}
+
+/*
+=============
+ED_ParseGlobals
+=============
+*/
 const char *ED_ParseGlobals (const char *data, qboolean quiet_unknowns, qboolean escapedstrings)
 {
 	qboolean	quoted;
@@ -1802,7 +1857,7 @@ const char *ED_ParseGlobals (const char *data, qboolean quiet_unknowns, qboolean
 		if (!quoted && com_token[0] == '}')
 			Host_Error ("ED_ParseEntity: closing brace without data");
 
-		key = ED_FindGlobal (keyname);
+		key = ED_FindSaveGlobal (keyname);
 		if (!key)
 		{
 			if (quiet_unknowns)
@@ -3242,6 +3297,7 @@ void SaveData_Fill (savedata_t *save)
 	for (i = 0; i < NUM_TOTAL_SPAWN_PARMS; i++)
 		save->spawn_parms[i] = svs.clients->spawn_parms[i];
 	save->skill = current_skill;
+	save->next_skill = (int) CLAMP (0.f, skill.value + 0.5f, 3.f);
 	save->time = qcvm->time;
 	save->serverflags = svs.serverflags;
 	save->coop = coop.value;
@@ -3321,20 +3377,27 @@ void SaveData_Fill (savedata_t *save)
 
 void SaveData_WriteHeader (savedata_t *save)
 {
-	int i;
+	int		i;
+	char	num[64];
 
 	fprintf (save->file, "%i\n", SAVEGAME_VERSION);
 	fprintf (save->file, "%s\n", save->comment);
 
 	for (i = 0; i < NUM_BASIC_SPAWN_PARMS; i++)
-		fprintf (save->file, "%f\n", save->spawn_parms[i]);
+	{
+		PR_FormatSaveFloat (num, sizeof (num), save->spawn_parms[i]);
+		fprintf (save->file, "%s\n", num);
+	}
 
 	fprintf (save->file, "%d\n", save->skill);
 	fprintf (save->file, "%s\n", save->mapname);
-	fprintf (save->file, "%f\n", save->time);
+	PR_FormatSaveDouble (num, sizeof (num), save->time);
+	fprintf (save->file, "%s\n", num);
 
+	// an empty line would be skipped on load and shift the styles after it, so
+	// unset styles are "m" here and cleared again by the extended block
 	for (i = 0; i < MAX_LIGHTSTYLES_VANILLA; i++)
-		fprintf (save->file, "%s\n", save->lightstyles[i] ? save->lightstyles[i] : "m");
+		fprintf (save->file, "%s\n", save->lightstyles[i] && *save->lightstyles[i] ? save->lightstyles[i] : "m");
 
 	ED_WriteSaveGlobals (save);
 }

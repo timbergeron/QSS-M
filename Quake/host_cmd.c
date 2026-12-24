@@ -9843,13 +9843,22 @@ qboolean Host_IsSaving (void)
 static void Host_WriteSavegameExtendedData (savedata_t *save)
 {
 	int	i;
+	char	num[64];
 
 	fputs("/*\n" SAVEGAME_EXTENDED_HEADER "\n", save->file);
 	// string values above were written with \", \\ and \n escapes
 	fprintf(save->file, "sv.escapedstrings 1\n");
 	fprintf(save->file, "sv.coop %g\n", save->coop);
 	fprintf(save->file, "sv.deathmatch %g\n", save->deathmatch);
-	for (i = MAX_LIGHTSTYLES_VANILLA; i < MAX_LIGHTSTYLES; i++)
+	// the header can only hold the level's skill, which picks the spawned entities
+	fprintf(save->file, "sv.nextskill %i\n", save->next_skill);
+	// the header has "m" for these, which draws slightly brighter than unset
+	for (i = 0; i < MAX_LIGHTSTYLES_VANILLA; i++)
+	{
+		if (!save->lightstyles[i] || !*save->lightstyles[i])
+			fprintf (save->file, "sv.lightstyles %i \"\"\n", i);
+	}
+	for (; i < MAX_LIGHTSTYLES; i++)
 	{
 		if (save->lightstyles[i])
 			fprintf (save->file, "sv.lightstyles %i \"%s\"\n", i, save->lightstyles[i]);
@@ -9874,7 +9883,10 @@ static void Host_WriteSavegameExtendedData (savedata_t *save)
 	for (i = NUM_BASIC_SPAWN_PARMS ; i < NUM_TOTAL_SPAWN_PARMS ; i++)
 	{
 		if (save->spawn_parms[i])
-			fprintf (save->file, "spawnparm %i \"%f\"\n", i+1, save->spawn_parms[i]);
+		{
+			PR_FormatSaveFloat (num, sizeof (num), save->spawn_parms[i]);
+			fprintf (save->file, "spawnparm %i \"%s\"\n", i+1, num);
+		}
 	}
 
 	fprintf(save->file, "*/\n");
@@ -9988,8 +10000,9 @@ static qboolean Host_ParseSavegameModeValue (const char *line, const char *key, 
 }
 
 // also reports whether the save marks its strings as escaped, which has to be
-// known before the globals and edicts ahead of the extended block are parsed
-static void Host_LoadgameModeCvars (const char *data, qboolean *escapedstrings)
+// known before the globals and edicts ahead of the extended block are parsed,
+// and the skill for the next level, which stays as passed in if there is none
+static void Host_LoadgameModeCvars (const char *data, qboolean *escapedstrings, float *nextskill)
 {
 	const char	*ext = NULL;
 	const char	*next = data;
@@ -10027,6 +10040,8 @@ static void Host_LoadgameModeCvars (const char *data, qboolean *escapedstrings)
 			have_saved_deathmatch = true;
 		else if (Host_ParseSavegameModeValue(ext, "sv.escapedstrings", &saved_escaped))
 			*escapedstrings = (saved_escaped != 0);
+		else
+			Host_ParseSavegameModeValue(ext, "sv.nextskill", nextskill);
 
 		ext = strchr(ext, '\n');
 		if (ext)
@@ -10169,7 +10184,8 @@ static void Host_Loadgame_f (void)
 	char	mapname[MAX_QPATH];
 	char	saved_gamedir[MAX_QPATH];
 	char	current_gamedir[MAX_OSPATH];
-	float	time, tfloat;
+	double	time = 0;
+	float	tfloat, nextskill;
 	const char	*data;
 	const char	*game;
 	int	i;
@@ -10280,7 +10296,7 @@ static void Host_Loadgame_f (void)
 
 	data = COM_ParseStringNewline (data);
 	q_strlcpy (mapname, com_token, sizeof(mapname));
-	data = COM_ParseFloatNewline (data, &time);
+	data = COM_ParseDoubleNewline (data, &time);
 	Mapshot_SetLoadingMap(mapname);
 
 // Note: calling CL_Disconnect instead of CL_Disconnect_f to avoid stopping the music
@@ -10289,7 +10305,8 @@ static void Host_Loadgame_f (void)
 		Host_ShutdownServer (false);
 
 	// These cvars affect entity spawning, so restore them before rebuilding the map.
-	Host_LoadgameModeCvars(data, &escapedstrings);
+	nextskill = current_skill;
+	Host_LoadgameModeCvars(data, &escapedstrings, &nextskill);
 	if (version == SAVEGAME_VERSION_KEX)
 		escapedstrings = false;
 
@@ -10305,6 +10322,7 @@ static void Host_Loadgame_f (void)
 		Con_Printf ("Couldn't load map\n");
 		return;
 	}
+	Cvar_SetValueQuick (&skill, CLAMP (0.f, nextskill, 3.f)); // the level spawned with its own skill
 	sv.paused = true;		// pause until all clients connect
 	sv.loadgame = true;
 
@@ -10322,8 +10340,15 @@ static void Host_Loadgame_f (void)
 	entnum = -1;		// -1 is the globals
 	while (*data)
 	{
-		while (*data == ' ' || *data == '\r' || *data == '\n')
-			data++;
+		// step over the "// N edicts" line too: COM_Parse would skip it along with
+		// the extended block behind it
+		while (*data == ' ' || *data == '\r' || *data == '\n' || (data[0] == '/' && data[1] == '/'))
+		{
+			if (*data == '/')
+				data += strcspn (data, "\n");
+			else
+				data++;
+		}
 		if (data[0] == '/' && data[1] == '*' && (data[2] == '\r' || data[2] == '\n'))
 		{	//looks like an extended saved game
 			char *end;

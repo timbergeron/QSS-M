@@ -600,6 +600,7 @@ const char *COM_ParseIntNewline(const char *buffer, int *value);
 // Attempts to parse a float followed by a newline.
 // Returns advanced buffer position.
 const char *COM_ParseFloatNewline(const char *buffer, float *value);
+const char *COM_ParseDoubleNewline(const char *buffer, double *value);
 
 // Parse a string of non-whitespace into com_token, then tries to consume a
 // newline. Returns advanced buffer position.

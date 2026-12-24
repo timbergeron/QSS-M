@@ -37,9 +37,9 @@ REGIONS = {
         "qw column": (735, 295, 779, 483)},
 }
 
-# Written to <gamedir>/chud_compare.cfg and exec'd: Quake keeps only the first
-# 50 command-line arguments (MAX_NUM_ARGVS), and anything past that, +map
-# included, is silently dropped.
+# Written to <gamedir>/chud_compare.cfg and exec'd: older QSS-M builds, like
+# vanilla Quake, keep only the first 50 command-line arguments, and anything
+# past that, +map included, is silently dropped.
 COMMON_CFG = """set chud_autotest 1
 scr_sbarscale 1
 scr_sbaralpha 1

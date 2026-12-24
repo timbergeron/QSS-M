@@ -48,7 +48,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "zlib.h" // woods #unpak
 
-static char	*largv[MAX_NUM_ARGVS + 1];
 static char	argvdummy[] = " ";
 
 int		safemode;
@@ -2246,11 +2245,12 @@ void COM_InitArgv (int argc, char **argv)
 {
 	int		j;
 	size_t		cmdline_size, len, n;
+	char		**largv;
 
 // reconstitute the command line for the cmdline externally visible cvar
 	cmdline_size = 1; // trailing NUL
 
-	for (j = 0; (j<MAX_NUM_ARGVS) && (j< argc); j++)
+	for (j = 0; j < argc; j++)
 	{
 		len = strlen (argv[j]);
 		if ((j > 0 && cmdline_size == SIZE_MAX) || len > SIZE_MAX - cmdline_size - (j > 0))
@@ -2260,7 +2260,7 @@ void COM_InitArgv (int argc, char **argv)
 
 	com_cmdline = (char *) Q_malloc (cmdline_size);
 	n = 0;
-	for (j = 0; (j<MAX_NUM_ARGVS) && (j< argc); j++)
+	for (j = 0; j < argc; j++)
 	{
 		if (j > 0)
 			com_cmdline[n++] = ' ';
@@ -2272,7 +2272,8 @@ void COM_InitArgv (int argc, char **argv)
 
 	Con_Printf("Command line: %s\n", com_cmdline);
 
-	for (com_argc = 0; (com_argc < MAX_NUM_ARGVS) && (com_argc < argc); com_argc++)
+	largv = (char **) Q_malloc (((size_t) q_max (argc, 0) + 1) * sizeof (*largv));
+	for (com_argc = 0; com_argc < argc; com_argc++)
 	{
 		largv[com_argc] = argv[com_argc];
 		if (!Q_strcmp ("-safe", argv[com_argc]))
@@ -4877,6 +4878,13 @@ const char *COM_ParseFloatNewline(const char *buffer, float *value)
 {
 	int consumed = 0;
 	sscanf (buffer, "%f\n%n", value, &consumed);
+	return buffer + consumed;
+}
+
+const char *COM_ParseDoubleNewline(const char *buffer, double *value)
+{
+	int consumed = 0;
+	sscanf (buffer, "%lf\n%n", value, &consumed);
 	return buffer + consumed;
 }
 
