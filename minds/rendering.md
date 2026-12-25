@@ -158,3 +158,12 @@ the finished main view. Things that bite when adding any such view:
   and first person leaves that player out of `cl_visedicts`: add them for the
   extra view and restore their angles afterwards.
 - Skip `R_WarpScaleView`: force `r_scale` to 1 and `water_warp` off for the view.
+- Servers only send what the observer's own position can see. CRMod lifts that
+  (`viewpvsflags`) for observers whose userinfo has `scr_powcam` on; without it
+  a far-away view is an empty room.
+- The capture cam (`scr_powcam 2`, `SCR_CapcamUpdate`) finds each stand from the flag entity
+  while the serverinfo says "at base", and the carrier from the key bits in
+  `//tinfo`. Recorded demos rebuild their signon, so `CL_Record_Spawn` has to
+  write any serverinfo state a view depends on, and rewinding has to undo it
+  (`DFE_FLAG`, `DFE_TEAMINFO`): servers only send these when they change. For
+  the same reason `tinfo.time` running out does not mean a carrier is gone.

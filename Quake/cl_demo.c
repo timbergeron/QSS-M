@@ -169,6 +169,18 @@ typedef struct // woods #obstimers -- an //it message and the timer it replaced
 	struct itemtimer_s	previous; // its timername is owned by pending_itemtimers, and follows the event in frame_events
 } itemtimerevent_t;
 
+typedef struct // woods #teaminfo -- what a //tinfo message replaced
+{
+	int			slot;
+	teaminfo_t	previous;
+} teaminfoevent_t;
+
+typedef struct // woods #flagstatus -- what an //svi message for a CTF flag replaced
+{
+	int			blue;
+	char		previous[32];
+} flagevent_t;
+
 typedef enum
 {
 	DFE_LIGHTSTYLE,
@@ -178,6 +190,8 @@ typedef enum
 	DFE_STATSTR,
 	DFE_ENTITY,
 	DFE_ITEMTIMER,
+	DFE_TEAMINFO,
+	DFE_FLAG,
 } framevent_t;
 
 typedef struct
@@ -209,6 +223,8 @@ static struct
 	byte* frame_events;
 	soundevent_t* pending_sounds;
 	itemtimerevent_t* pending_itemtimers;
+	teaminfoevent_t* pending_teaminfos;
+	flagevent_t*	pending_flags;
 	qboolean		backstop;
 
 	struct
@@ -1011,6 +1027,41 @@ void CL_AddDemoRewindItemTimer(int entnum, const vec3_t origin, const struct ite
 	VEC_PUSH(demo_rewind.pending_itemtimers, event);
 }
 
+/*
+===============
+CL_AddDemoRewindTeamInfo, CL_AddDemoRewindFlag -- woods #teaminfo #flagstatus
+
+Called before a //tinfo or a CTF flag's //svi message is applied. Servers send
+both only when something changes, so without this a demo that rewinds into the
+middle of a flag run would keep the state from after it.
+===============
+*/
+void CL_AddDemoRewindTeamInfo(int slot)
+{
+	teaminfoevent_t event;
+
+	if (!cls.demoplayback || cls.demospeed <= 0.f)
+		return;
+
+	memset(&event, 0, sizeof(event));
+	event.slot = slot;
+	event.previous = cl.scores[slot].tinfo;
+	VEC_PUSH(demo_rewind.pending_teaminfos, event);
+}
+
+void CL_AddDemoRewindFlag(const char *key)
+{
+	flagevent_t event;
+
+	if (!cls.demoplayback || cls.demospeed <= 0.f || (strcmp(key, "red flag") && strcmp(key, "blue flag")))
+		return;
+
+	memset(&event, 0, sizeof(event));
+	event.blue = key[0] == 'b';
+	Info_GetKey(cl.serverinfo, key, event.previous, sizeof(event.previous));
+	VEC_PUSH(demo_rewind.pending_flags, event);
+}
+
 static void CL_ClearDemoRewindItemTimers(void)
 {
 	size_t i;
@@ -1615,6 +1666,8 @@ static qboolean CL_NextDemoFrame(void)
 
 	VEC_CLEAR(demo_rewind.pending_sounds);
 	CL_ClearDemoRewindItemTimers();
+	VEC_CLEAR(demo_rewind.pending_teaminfos);
+	VEC_CLEAR(demo_rewind.pending_flags);
 
 	// Forward playback
 	if (cls.demospeed > 0.f)
@@ -1834,6 +1887,25 @@ void CL_FinishDemoFrame(void)
 			lastframe->datasize += 1 + sizeof(*event) + namesize;
 		}
 		CL_ClearDemoRewindItemTimers();
+
+		// Likewise the player infos and flag states // woods #teaminfo #flagstatus
+		len = VEC_SIZE(demo_rewind.pending_teaminfos);
+		while (len > 0)
+		{
+			VEC_PUSH(demo_rewind.frame_events, DFE_TEAMINFO);
+			Vec_Append((void**)&demo_rewind.frame_events, 1, &demo_rewind.pending_teaminfos[--len], sizeof(teaminfoevent_t));
+			lastframe->datasize += 1 + sizeof(teaminfoevent_t);
+		}
+		VEC_CLEAR(demo_rewind.pending_teaminfos);
+
+		len = VEC_SIZE(demo_rewind.pending_flags);
+		while (len > 0)
+		{
+			VEC_PUSH(demo_rewind.frame_events, DFE_FLAG);
+			Vec_Append((void**)&demo_rewind.frame_events, 1, &demo_rewind.pending_flags[--len], sizeof(flagevent_t));
+			lastframe->datasize += 1 + sizeof(flagevent_t);
+		}
+		VEC_CLEAR(demo_rewind.pending_flags);
 	}
 	else // rewinding
 	{
@@ -1968,6 +2040,27 @@ void CL_FinishDemoFrame(void)
 					event.previous.timername = (char *)data + sizeof(event);
 					begin += sizeof(event) + strlen(event.previous.timername) + 1;
 					CL_RestoreItemTimer(event.entnum, event.origin, event.existed ? &event.previous : NULL);
+				}
+				break;
+
+				case DFE_TEAMINFO: // woods #teaminfo
+				{
+					teaminfoevent_t event;
+
+					memcpy(&event, data, sizeof(event));
+					begin += sizeof(event);
+					if (cl.scores && event.slot >= 0 && event.slot < cl.maxclients)
+						cl.scores[event.slot].tinfo = event.previous;
+				}
+				break;
+
+				case DFE_FLAG: // woods #flagstatus
+				{
+					flagevent_t event;
+
+					memcpy(&event, data, sizeof(event));
+					begin += sizeof(event);
+					CL_RestoreFlagState(event.blue ? "blue flag" : "red flag", event.previous);
 				}
 				break;
 
@@ -4389,6 +4482,18 @@ void CL_Record_Spawn(void)
 	{
 		MSG_WriteByte (&net_message, svc_stufftext);
 		MSG_WriteString (&net_message, "//v_water 1\n");
+	}
+
+	// CTF flags, which are otherwise only recorded when they change // woods #flagstatus #powcam
+	for (i = 0; i < 2; i++)
+	{
+		const char *key = i ? "blue flag" : "red flag";
+		char state[32];
+
+		if (!Info_GetKey (cl.serverinfo, key, state, sizeof(state))[0] || strpbrk (state, "\"\n"))
+			continue;
+		MSG_WriteByte (&net_message, svc_stufftext);
+		MSG_WriteString (&net_message, va ("//svi \"%s\" \"%s\"\n", key, state));
 	}
 
 	//stats

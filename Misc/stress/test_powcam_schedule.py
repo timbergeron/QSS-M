@@ -3,7 +3,8 @@
 Splices the real code from "#define POWCAM_TRANSITION" through SCR_PowcamUpdate
 and drives it with CRMod-style //it timers: intro before a respawn, staying up
 until the pickup, the outro, pent winning a tie, match pauses, the observer
-gate, hand-placed cameras and the automatic camera in a box room.
+gate, hand-placed cameras and the automatic camera in a box room. The capture
+cam is driven with CRMod-style flag states, flag entities and //tinfo carriers.
 """
 from pathlib import Path
 import os
@@ -17,6 +18,11 @@ screen = (ROOT / 'Quake/gl_screen.c').read_text(encoding='latin-1')
 start = screen.index('#define POWCAM_TRANSITION')
 end = screen.index('/*\n==============\nSCR_RenderPowcam')
 block = screen[start:end]
+
+nstart = screen.index('static const char *SCR_DuelDisplayName')
+name_helper = screen[nstart:screen.index('\n}\n', nstart) + 3]
+cstart = screen.index('static void SCR_CapcamCaption')
+caption = screen[cstart:screen.index('\n}\n', cstart) + 3]
 
 client = (ROOT / 'Quake/client.h').read_text(encoding='latin-1')
 tstart = client.index('\tstruct itemtimer_s // woods #obstimers (FTE)')
@@ -42,6 +48,8 @@ typedef int qboolean;
 #define CONTENTS_EMPTY -1
 #define CONTENTS_SOLID -2
 #define CONTENTS_SKY -6
+#define IT_KEY1 131072
+#define IT_KEY2 262144
 #define IT_INVULNERABILITY 1048576
 #define IT_QUAD 4194304
 #define EF_BLUE 64
@@ -67,7 +75,7 @@ typedef struct { int x, y, width, height; } vrect_t;
 typedef struct { int contents; } mleaf_t;
 typedef struct { int dummy; } qmodel_t;
 typedef struct { const char *name; } model_name_t;
-typedef struct { struct { const char *name; } *model; double msgtime; vec3_t origin; int effects; } entity_t;
+typedef struct { model_name_t *model; double msgtime; vec3_t origin; int effects, skinnum; } entity_t;
 typedef struct { vec3_t origin; float time; int items; } teaminfo_t;
 typedef struct { char name[32]; char userinfo[64]; teaminfo_t tinfo; } scoreboard_t;
 ''' + timer_struct + r'''
@@ -76,14 +84,17 @@ static struct {
 	qmodel_t *worldmodel;
 	char mapname[64], serverinfo[32];
 	struct itemtimer_s *itemtimers;
-	scoreboard_t scores[4];
-	entity_t entities[8];
-	int maxclients, num_entities, intermission, matchinp, notobserver, paused, realviewentity;
+	scoreboard_t *scores;
+	entity_t *entities;
+	int viewentity, demo_eyecam_target, maxclients, num_entities, intermission, matchinp, notobserver, paused, realviewentity;
 	double match_pause_time;
 } cl;
 static struct { int signon, demoplayback; float demospeed; } cls;
 static qboolean qeintermission, crxintermission;
 static cvar_t scr_powcam = {1}, scr_powcam_intro = {5}, scr_powcam_outro = {3.5f}, scr_powcam_size = {0.25f};
+static scoreboard_t scores[4];
+static entity_t entities[8];
+static char red_flag[16], blue_flag[16], observing[32];
 static qmodel_t world_a, world_b;
 /* serverinfo is just the playmode here; userinfo is "key=value" for one key */
 static const char *Info_GetKey (const char *info, const char *key, char *out, size_t size)
@@ -91,6 +102,10 @@ static const char *Info_GetKey (const char *info, const char *key, char *out, si
 	const char *eq = strchr (info, '=');
 	if (!strcmp (key, "playmode"))
 		snprintf (out, size, "%s", info);
+	else if (!strcmp (key, "red flag") || !strcmp (key, "blue flag"))
+		snprintf (out, size, "%s", key[0] == 'r' ? red_flag : blue_flag);
+	else if (!strcmp (key, "observing"))
+		snprintf (out, size, "%s", observing);
 	else if (eq && !strncmp (info, key, eq - info) && strlen (key) == (size_t)(eq - info))
 		snprintf (out, size, "%s", eq + 1);
 	else
@@ -106,6 +121,8 @@ static int blocked_camera;
 static int solid (const float *p)
 {
 	float x = p[0], y = p[1];
+	if (x > 1000)
+		x -= 2000;	/* a second room for the blue stand */
 	if (cl.worldmodel == &world_b)
 	{
 		x -= 952;
@@ -141,7 +158,22 @@ static void TraceLine (vec3_t start, vec3_t end, float pushoff, vec3_t impact)
 	}
 	VectorCopy (end, impact);
 }
-''' + block + r'''
+static void TrimTrailingSpaces (char *s)
+{
+	size_t n = strlen (s);
+	while (n > 0 && s[n - 1] == ' ')
+		s[--n] = 0;
+}
+static cvar_t cl_contentfilter = {0};
+static int WordFilter_Check (const char *text, char *dest, size_t size)
+{
+	if (strncmp (text, "badword", 7))
+		return 0;
+	snprintf (dest, size, "*******%s", text + 7);
+	return 1;
+}
+#define q_snprintf snprintf
+''' + name_helper + block + caption + r'''
 static struct itemtimer_s quad, pent;
 static void it (struct itemtimer_s *t, const char *name, int ent, float x, float y, float z, double now, float duration)
 {
@@ -153,9 +185,63 @@ static void it (struct itemtimer_s *t, const char *name, int ent, float x, float
 	t->end = now + duration;
 }
 static int shown (double now) { cl.time = now; return SCR_PowcamUpdate () != NULL; }
+/* capture cam: red stand at the origin, blue stand 2000 units away */
+static model_name_t flag_model = {"progs/flag.mdl"}, gold_key = {"progs/w_g_key.mdl"};
+static void carrier_at (int slot, int items, float x)
+{
+	cl.scores[slot].tinfo.time = 1e9f;
+	cl.scores[slot].tinfo.items = items;
+	cl.scores[slot].tinfo.origin[0] = x;
+	cl.scores[slot].tinfo.origin[1] = cl.scores[slot].tinfo.origin[2] = 0;
+}
+static int jump (double now) { cl.time = now; return SCR_CapcamUpdate (false); }
+static int cap (double now)	/* frame by frame: one big step would be a seek */
+{
+	while (now - capcam.last_update > 0.05 && now - capcam.last_update < 6)
+		jump (capcam.last_update + 0.05);
+	return jump (now);
+}
+/* run at 100 fps from a to b while the carrier moves from xa to xb; the time the cam opened, or 0 */
+static double run (int slot, int items, double a, double b, float xa, float xb)
+{
+	double t, opened = 0;
+	for (t = a; t < b; t += 0.01)
+	{
+		carrier_at (slot, items, xa + (xb - xa) * (float)((t - a) / (b - a)));
+		if (cap (t) && !opened)
+			opened = t;
+	}
+	return opened;
+}
+static void ctf_setup (double now)
+{
+	int i;
+	SCR_PowcamNewMap ();
+	scr_powcam.value = 2;
+	cl.itemtimers = NULL;
+	cls.demoplayback = 0;
+	cl.viewentity = cl.realviewentity = 1;
+	cl.worldmodel = &world_a;
+	strcpy (cl.mapname, "boxroom");
+	strcpy (cl.serverinfo, "pickup");
+	strcpy (cl.scores[0].userinfo, "observer=fly");
+	strcpy (red_flag, "at base"); strcpy (blue_flag, "at base");
+	observing[0] = 0;
+	for (i = 1; i < 4; i++)
+		carrier_at (i, 0, 5000);
+	memset (entities, 0, sizeof(entities));
+	cl.num_entities = 8;
+	entities[6].model = entities[7].model = &flag_model;
+	entities[6].skinnum = 0; entities[7].skinnum = 1;
+	entities[7].origin[0] = 2000;
+	for (; now > 0 && i < 100; i++)
+		cap (now - 1 + i * 0.01);
+}
 #define CHECK(c) do { if (!(c)) { printf ("FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
 int main (void)
 {
+	cl.scores = scores;
+	cl.entities = entities;
 	cls.signon = SIGNONS;
 	cl.worldmodel = &world_a;
 	cl.maxclients = 4;
@@ -440,7 +526,195 @@ int main (void)
 	CHECK (shown (5031) && powcam.end == 5034.5);
 	scr_powcam_intro.value = 5;
 
-	printf ("PASS: powcam schedule, outro, holder, pent tie, pause, gate, cameras\n");
+	/* ---- capture cam ---- */
+	scr_powcam_outro.value = 3.5f;
+	strcpy (scores[1].name, "griffin         Ready");	/* CRMod before a match */
+	strcpy (scores[2].name, "rook");
+	{
+		double at;
+
+		/* Stands are learnt from the flags at base. Griffin (red) steals the blue
+		 * flag and runs home at 400 u/s: shown about 3 s out, not at the steal. */
+		ctf_setup (100);
+		CHECK (capcam.side[0].known && capcam.side[1].known && capcam.side[1].stand[0] == 2000);
+		CHECK (!cap (100));
+		strcpy (blue_flag, "carried");
+		at = run (1, IT_KEY1, 100, 105, 2000, 0);
+		CHECK (at > 101.5 && at < 102.6);
+		CHECK (capcam.active && capcam.home == 0 && capcam.state == CAPCAM_COMING && !strcmp (capcam.name, "griffin"));
+		CHECK (capcam.camera.ok && !solid (capcam.camera.origin));
+		strcpy (blue_flag, "at base");	/* serverinfo first, //tinfo still has the key */
+		CHECK (cap (105.01) && capcam.state == CAPCAM_CAPTURED);
+		carrier_at (1, 0, 0);
+		CHECK (cap (108.4) && !cap (108.6));
+		CHECK (!cap (109));
+
+		/* items first, serverinfo a moment later: still a capture */
+		ctf_setup (200);
+		strcpy (blue_flag, "carried");
+		CHECK (run (1, IT_KEY1, 200, 205, 2000, 0) > 0);
+		carrier_at (1, 0, 0);
+		CHECK (cap (205.1) && capcam.state == CAPCAM_COMING);
+		strcpy (blue_flag, "at base");
+		CHECK (cap (205.2) && capcam.state == CAPCAM_CAPTURED);
+
+		/* killed on the way in; a team mate picks it up again during the outro */
+		ctf_setup (300);
+		strcpy (blue_flag, "carried");
+		CHECK (run (1, IT_KEY1, 300, 304, 2000, 400) > 0);
+		strcpy (blue_flag, "dropped");
+		carrier_at (1, 0, 400);
+		CHECK (cap (304.1) && capcam.state == CAPCAM_LOST);
+		strcpy (blue_flag, "carried");
+		carrier_at (2, IT_KEY1, 400);
+		CHECK (cap (305) && capcam.state == CAPCAM_COMING && !strcmp (capcam.name, "rook"));
+		CHECK (capcam.start_transition < 304.2);	/* already on screen: no second slide */
+
+		/* a carrier standing still sends no //tinfo for up to 20 s: not lost */
+		ctf_setup (250);
+		strcpy (blue_flag, "carried");
+		CHECK (run (1, IT_KEY1, 250, 252, 1400, 300) > 0);
+		cl.scores[1].tinfo.time = 252 + 5;
+		CHECK (cap (257.9) && capcam.state == CAPCAM_COMING);
+		CHECK (cap (263.8) && capcam.state == CAPCAM_COMING);
+		CHECK (cap (269.7) && capcam.state == CAPCAM_COMING);
+		CHECK (cap (275.6) && cap (277.7) && capcam.state == CAPCAM_LOST);
+
+		/* captions follow the name filter */
+		{
+			char text[64];
+			cl_contentfilter.value = 2;
+			strcpy (cl.scores[1].name, "badword         Ready");
+			ctf_setup (290);
+			strcpy (blue_flag, "carried");
+			CHECK (run (1, IT_KEY1, 290, 292, 1400, 300) > 0);
+			SCR_CapcamCaption (text, sizeof(text), 40);
+			CHECK (!strcmp (text, "******* capturing"));
+			cl_contentfilter.value = 0;
+			strcpy (cl.scores[1].name, "griffin");
+		}
+
+		/* a flag that goes home without its carrier at the stand is no capture */
+		ctf_setup (400);
+		strcpy (blue_flag, "carried");
+		CHECK (run (1, IT_KEY1, 400, 404, 2000, 400) > 0);
+		strcpy (blue_flag, "at base");
+		CHECK (cap (404.1) && capcam.state == CAPCAM_LOST);
+
+		/* both flags out: nothing to capture on, until ours comes back */
+		ctf_setup (500);
+		strcpy (red_flag, "carried"); strcpy (blue_flag, "carried");
+		carrier_at (2, IT_KEY2, 1500);
+		entities[6].origin[0] = 1500;
+		CHECK (!run (1, IT_KEY1, 500, 505, 2000, 100));
+		entities[6].origin[0] = 0;
+		carrier_at (2, 0, 1500);
+		strcpy (red_flag, "at base");
+		CHECK (cap (505.1) && capcam.home == 0);
+		/* and a steal while someone is coming in ends the run */
+		strcpy (red_flag, "carried");
+		CHECK (cap (505.2) && capcam.state == CAPCAM_BLOCKED);
+
+		/* the other team, on public CTF's keys */
+		ctf_setup (600);
+		entities[6].model = &gold_key;
+		strcpy (red_flag, "carried");
+		CHECK (run (2, IT_KEY2, 600, 605, 0, 2000) > 0 && capcam.home == 1);
+
+		/* turning away near the edge doesn't flicker; leaving for good slides out */
+		ctf_setup (700);
+		strcpy (blue_flag, "carried");
+		CHECK (run (1, IT_KEY1, 700, 703, 2000, 800) > 0);
+		CHECK (run (1, IT_KEY1, 703, 704, 800, 1100) == 703);
+		CHECK (capcam.state == CAPCAM_COMING);
+		run (1, IT_KEY1, 704, 708, 1100, 1900);
+		CHECK (!capcam.active);
+
+		/* a carrier standing still in midfield, or running away, is not coming */
+		ctf_setup (800);
+		strcpy (blue_flag, "carried");
+		CHECK (!run (1, IT_KEY1, 800, 803, 1000, 1000));
+		CHECK (!run (1, IT_KEY1, 803, 805, 1000, 1900));
+		/* not even right next to the stand they stole from */
+		ctf_setup (900);
+		strcpy (blue_flag, "carried");
+		CHECK (!run (1, IT_KEY1, 900, 902, 2000, 1500));
+
+		/* following the carrier already: no cam; flying free with a stale target: cam */
+		ctf_setup (1000);
+		strcpy (scores[0].userinfo, "observer=eyecam");
+		strcpy (observing, "griffin");
+		strcpy (blue_flag, "carried");
+		CHECK (!run (1, IT_KEY1, 1000, 1004, 2000, 100));
+		strcpy (scores[0].userinfo, "observer=fly");
+		CHECK (cap (1004.1));
+		strcpy (scores[0].userinfo, "observer=chase");	/* switching to them slides it out */
+		CHECK (cap (1004.2) && capcam.state == CAPCAM_LEFT && !cap (1005.1));
+		cl.viewentity = 2;
+		strcpy (scores[0].userinfo, "observer=fly");
+		CHECK (!cap (1005.2));
+
+		/* a server that doesn't send the flag, players, and the cvar: no cam */
+		ctf_setup (1100);
+		strcpy (blue_flag, "carried");
+		cl.mtime[0] = 1;
+		CHECK (!run (1, IT_KEY1, 1100, 1105, 2000, 0));
+		cl.mtime[0] = 0;
+		strcpy (scores[0].userinfo, "observer=off");
+		CHECK (!cap (1105.1));
+		strcpy (scores[0].userinfo, "observer=fly");
+		scr_powcam.value = 1;	/* powerups only */
+		CHECK (!cap (1105.2));
+		scr_powcam.value = NAN;
+		CHECK (!cap (1105.25));
+		scr_powcam.value = 2;
+		strcpy (red_flag, "");
+		CHECK (!cap (1105.3));
+
+		/* demo: a jump ahead over a capture shows nothing, nor does playing backwards */
+		ctf_setup (1200);
+		cls.demoplayback = 1;
+		cls.demospeed = 1;
+		strcpy (blue_flag, "carried");
+		CHECK (run (1, IT_KEY1, 1200, 1204, 2000, 100) > 0);
+		strcpy (blue_flag, "at base");
+		CHECK (!jump (1230));
+		strcpy (blue_flag, "carried");
+		run (1, IT_KEY1, 1230, 1234, 2000, 100);
+		CHECK (capcam.active);
+		cls.demospeed = -1;
+		CHECK (!cap (1233.9));
+		cls.demospeed = 1;
+		cls.demoplayback = 0;
+
+		/* a pause holds the outro */
+		ctf_setup (1300);
+		strcpy (blue_flag, "carried");
+		CHECK (run (1, IT_KEY1, 1300, 1305, 2000, 0) > 0);
+		strcpy (blue_flag, "at base");
+		CHECK (cap (1305) && capcam.end == 1308.5);
+		cl.paused = 1;
+		CHECK (cap (1305.5));
+		CHECK (cap (1325.5) && fabs (capcam.end - 1329) < 0.06);	/* the frame it starts in may count */
+		cl.paused = 0;
+
+		/* over a powerup cam that is already up, it cuts both ways */
+		ctf_setup (1400);
+		strcpy (blue_flag, "carried");
+		carrier_at (1, IT_KEY1, 300);
+		cl.time = 1400;
+		CHECK (SCR_CapcamUpdate (true) && capcam.start_transition == 1400);
+		carrier_at (1, IT_KEY1, 0);
+		SCR_CapcamUpdate (true);
+		strcpy (blue_flag, "at base");
+		CHECK (SCR_CapcamUpdate (true) && capcam.state == CAPCAM_CAPTURED);
+		cap (1402.6);
+		CHECK (SCR_CapcamUpdate (true));
+		cl.time = 1402.8;
+		CHECK (!SCR_CapcamUpdate (true));
+	}
+
+	printf ("PASS: powcam schedule, outro, holder, pent tie, pause, gate, cameras, captures\n");
 	return 0;
 }
 '''

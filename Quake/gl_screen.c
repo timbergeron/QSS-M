@@ -1129,6 +1129,15 @@ static void GrenadeCounter_Completion_f(cvar_t* cvar, const char* partial)
 	Con_AddToTabList("3", partial, "pulsing orange/red grenade glow", NULL);
 }
 
+static void Powcam_Completion_f (cvar_t *cvar, const char *partial) // woods #powcam
+{
+	(void)cvar;
+
+	Con_AddToTabList ("0", partial, "off", NULL);
+	Con_AddToTabList ("1", partial, "quad and pent spawns", NULL);
+	Con_AddToTabList ("2", partial, "quad, pent and ctf captures", NULL);
+}
+
 /*
 ===============
 AutoID_Completion_f
@@ -1291,6 +1300,7 @@ void SCR_Init (void)
 	Cvar_RegisterVariable (&scr_obscenterprint); // woods
 	Cvar_RegisterVariable (&scr_obsitems); // woods
 	Cvar_RegisterVariable (&scr_powcam); // woods #powcam
+	Cvar_SetCompletion (&scr_powcam, &Powcam_Completion_f); // woods #powcam
 	Cvar_RegisterVariable (&scr_powcam_size); // woods #powcam
 	Cvar_RegisterVariable (&scr_powcam_intro); // woods #powcam
 	Cvar_RegisterVariable (&scr_powcam_outro); // woods #powcam
@@ -7055,11 +7065,13 @@ pickups come from the observer item timers that CRMod sends (//it, see
 #obstimers), so it works live and in recorded observer demos. Maps without a
 hand-placed camera get one picked from the room around the item.
 
+In CTF the same view also covers captures (not from the hub, see CAPTURE CAM).
+
 Players in the cam take the same team and enemy colours as the main view.
 ==============================================================================
 */
 
-cvar_t scr_powcam = {"scr_powcam", "0", CVAR_ARCHIVE};				// woods #powcam -- 0 off, 1 on
+cvar_t scr_powcam = {"scr_powcam", "0", CVAR_ARCHIVE | CVAR_USERINFO};	// woods #powcam -- 0 off, 1 quad and pent, 2 also flag captures; userinfo tells crmod to send entities outside our view
 cvar_t scr_powcam_size = {"scr_powcam_size", "0.25", CVAR_ARCHIVE};	// woods #powcam -- cam width as a fraction of the view width
 cvar_t scr_powcam_intro = {"scr_powcam_intro", "5", CVAR_ARCHIVE};	// woods #powcam -- seconds shown before the respawn
 cvar_t scr_powcam_outro = {"scr_powcam_outro", "3.5", CVAR_ARCHIVE};	// woods #powcam -- seconds shown after the pickup
@@ -7077,7 +7089,8 @@ typedef enum
 {
 	POWCAM_NOTYPE,
 	POWCAM_QUAD,
-	POWCAM_PENT
+	POWCAM_PENT,
+	POWCAM_FLAG		// a CTF flag stand
 } powcam_type_t;
 
 typedef struct
@@ -7145,6 +7158,7 @@ static struct
 	qboolean was_paused;
 
 	int drawn_frame;			// host_framecount of the last drawn 3D view
+	qboolean drawn_capture;		// that view was the capture cam
 	vrect_t scene;				// where that view went, in window pixels
 	float margin;
 	int view_top, view_bottom;	// vertical bounds of the main view, which clip the cam
@@ -7171,6 +7185,8 @@ static powcam_type_t SCR_PowcamTimerType (const struct itemtimer_s *timer)
 	return POWCAM_NOTYPE;
 }
 
+static void SCR_CapcamReset (void);
+
 static void SCR_PowcamReset (void)
 {
 	powcam.timer = NULL;
@@ -7193,6 +7209,7 @@ void SCR_PowcamNewMap (void)
 	powcam.last_update = 0;
 	powcam.was_paused = false;
 	powcam.drawn_frame = 0;
+	SCR_CapcamReset ();
 }
 
 
@@ -7226,7 +7243,7 @@ static qboolean SCR_PowcamAllowed (void)
 {
 	char mode[32];
 
-	if (!(scr_powcam.value > 0) || !cl.worldmodel || cls.signon != SIGNONS || !cl.itemtimers)
+	if (!(scr_powcam.value > 0) || !cl.worldmodel || cls.signon != SIGNONS)
 		return false;
 	if (!cls.demoplayback && (cl.notobserver || !SCR_PowcamSlotObserving (cl.realviewentity)))
 		return false;
@@ -7447,7 +7464,7 @@ static void SCR_PowcamFindHolder (struct itemtimer_s *timer)
 		}
 	}
 	if (found >= 0)
-		q_strlcpy (powcam.holder, cl.scores[found].name, sizeof(powcam.holder));
+		SCR_DuelDisplayName (&cl.scores[found], powcam.holder, sizeof(powcam.holder));
 }
 
 // Returns the live timer when the cam should be on screen this frame.
@@ -7481,7 +7498,7 @@ static struct itemtimer_s *SCR_PowcamUpdate (void)
 	powcam.last_update = cl.time;
 	powcam.was_paused = cl.paused || cl.match_pause_time > 0;
 
-	if (!SCR_PowcamAllowed ())
+	if (!cl.itemtimers || !SCR_PowcamAllowed ())
 	{
 		SCR_PowcamReset ();
 		return NULL;
@@ -7516,6 +7533,362 @@ static struct itemtimer_s *SCR_PowcamUpdate (void)
 }
 
 /*
+==============================================================================
+
+CAPTURE CAM -- woods #powcam
+
+The powerup cam's view of a flag stand while an enemy flag is about to be
+captured there. A steal gives no warning, but a capture does: CRMod publishes
+each flag's state in the serverinfo ("red flag", "blue flag") and sends
+observers every player's items (//tinfo), where a carrier holds a key bit.
+The stand is wherever the flag itself sits while it is at base, so map entity
+overrides need no special care, and a server that doesn't send the flag
+(scr_powcam unknown to it) gets no cam instead of a view of an empty stand.
+
+==============================================================================
+*/
+
+#define CAPCAM_NEAR		600.0f	// a carrier this close to the stand is always worth showing
+#define CAPCAM_FAR		1600.0f	// ... and up to here when heading for it fast enough
+#define CAPCAM_ETA		3.0f	// seconds to the stand at the current closing speed
+#define CAPCAM_MINSPEED	200.0f	// closing speed that counts as heading for it
+#define CAPCAM_HALFWAY	0.6f	// never beyond this share of the way between the stands
+#define CAPCAM_TOUCH	200.0f	// a flag that goes home with its carrier this close was captured
+#define CAPCAM_LINGER	2.0		// seconds a carrier may turn away before the cam gives up
+#define CAPCAM_SETTLE	0.3		// seconds after "at base" before trusting the flag's position
+#define CAPCAM_RESEND	20		// //tinfo only comes on a change, and in full this often
+#define CAPCAM_SEEK		1.0		// a forward step this big is a demo seek or a long hitch
+
+typedef enum
+{
+	CAPCAM_COMING,
+	CAPCAM_CAPTURED,
+	CAPCAM_LOST,		// the carrier died or dropped it
+	CAPCAM_BLOCKED,		// the home flag was taken, so there is nothing to capture on
+	CAPCAM_LEFT			// turned away, or we follow the carrier now
+} capcam_state_t;
+
+typedef struct
+{
+	qboolean known;
+	int entnum;
+	vec3_t stand;
+	double home_since;	// 0 while the flag is away
+	int carrier;		// scoreboard slot + 1 of whoever brings the other flag here
+	float dist, closing;	// from the stand, and how fast that shrinks
+	double sampled;
+	float sampled_dist;
+} capcam_side_t;
+
+static struct
+{
+	capcam_side_t side[2];	// by home flag: 0 red, 1 blue
+	double next_scan;
+
+	qboolean active;
+	int home, slot;
+	capcam_state_t state;
+	char name[MAX_SCOREBOARDNAME];
+	powcam_camera_t camera;
+	double start_transition, end_transition, end;
+	double last_near, last_seen;
+
+	double last_update;
+	qboolean was_paused;
+} capcam;
+
+static void SCR_CapcamReset (void)
+{
+	memset (&capcam, 0, sizeof(capcam));
+}
+
+// Which team's flag this model is, or -1. Public CTF shows keys: silver is blue.
+static int SCR_CapcamFlagTeam (const entity_t *ent)
+{
+	const char *name;
+
+	if (!ent->model)
+		return -1;
+	name = ent->model->name;
+	if (!strcmp (name, "progs/flag.mdl"))
+		return ent->skinnum == 0 ? 0 : ent->skinnum == 1 ? 1 : -1;
+	if (!strcmp (name, "progs/w_g_key.mdl") || !strcmp (name, "progs/m_g_key.mdl") || !strcmp (name, "progs/b_g_key.mdl"))
+		return 0;
+	if (!strcmp (name, "progs/w_s_key.mdl") || !strcmp (name, "progs/m_s_key.mdl") || !strcmp (name, "progs/b_s_key.mdl"))
+		return 1;
+	return -1;
+}
+
+static const char *SCR_CapcamFlagState (int team, char *buf, size_t size)
+{
+	return Info_GetKey (cl.serverinfo, team ? "blue flag" : "red flag", buf, size);
+}
+
+static void SCR_CapcamScanStands (void)
+{
+	int i, team;
+
+	if (cl.time < capcam.next_scan && capcam.next_scan - cl.time <= 0.5)
+		return;
+	capcam.next_scan = cl.time + 0.5;
+
+	for (i = cl.maxclients + 1; i < cl.num_entities; i++)
+	{
+		const entity_t *ent = &cl.entities[i];
+		capcam_side_t *side;
+
+		if (!ent->model || ent->msgtime != cl.mtime[0] || (team = SCR_CapcamFlagTeam (ent)) < 0)
+			continue;
+		side = &capcam.side[team];
+		if (!side->home_since || cl.time - side->home_since < CAPCAM_SETTLE)
+			continue;
+		side->known = true;
+		side->entnum = i;
+		VectorCopy (ent->origin, side->stand);
+	}
+}
+
+// The home flag really is on its stand, by the entity and not only the serverinfo.
+static qboolean SCR_CapcamFlagHome (int team)
+{
+	const capcam_side_t *side = &capcam.side[team];
+	const entity_t *ent;
+	vec3_t delta;
+
+	if (!side->known || !side->home_since || side->entnum >= cl.num_entities)
+		return false;
+	ent = &cl.entities[side->entnum];
+	if (ent->msgtime != cl.mtime[0] || SCR_CapcamFlagTeam (ent) != team)
+		return false;
+	VectorSubtract (ent->origin, side->stand, delta);
+	return DotProduct (delta, delta) < 64 * 64;
+}
+
+static qboolean SCR_CapcamCarries (int slot, int home)
+{
+	const scoreboard_t *s = &cl.scores[slot];
+	// tinfo.time runs out while a carrier stands still, but nothing was lost
+	return s->name[0] && s->tinfo.time > cl.time - CAPCAM_RESEND && (s->tinfo.items & (home ? IT_KEY2 : IT_KEY1));
+}
+
+// Finds who brings the other flag to this stand and how fast.
+static void SCR_CapcamTrackCarrier (int home)
+{
+	capcam_side_t *side = &capcam.side[home];
+	const float *where;
+	vec3_t delta;
+	double dt;
+	int slot = side->carrier - 1;
+
+	if (slot < 0 || slot >= cl.maxclients || !SCR_CapcamCarries (slot, home))
+	{
+		for (slot = 0; slot < cl.maxclients; slot++)
+			if (SCR_CapcamCarries (slot, home))
+				break;
+		if (slot == cl.maxclients)
+		{
+			side->carrier = 0;
+			return;
+		}
+		side->carrier = slot + 1;
+		side->sampled = 0;
+		side->closing = 0;
+	}
+	if (!side->known)
+		return;
+
+	where = cl.scores[slot].tinfo.origin;
+	if (slot + 1 < cl.num_entities && cl.entities[slot + 1].model && cl.entities[slot + 1].msgtime == cl.mtime[0])
+		where = cl.entities[slot + 1].origin;	// //tinfo only comes a few times a second
+	VectorSubtract (where, side->stand, delta);
+	side->dist = VectorLength (delta);
+
+	dt = cl.time - side->sampled;
+	if (!side->sampled || dt < 0 || dt > 1)
+	{
+		side->sampled = cl.time;
+		side->sampled_dist = side->dist;
+	}
+	else if (dt >= 0.2)
+	{
+		float speed = (side->sampled_dist - side->dist) / (float)dt;
+		speed = CLAMP(-1000.0f, speed, 1000.0f);	// a teleporter is not a speed
+		side->closing += (speed - side->closing) * 0.5f;
+		side->sampled = cl.time;
+		side->sampled_dist = side->dist;
+	}
+}
+
+static qboolean SCR_CapcamNear (int home)
+{
+	const capcam_side_t *side = &capcam.side[home], *other = &capcam.side[!home];
+	vec3_t delta;
+
+	if (!side->carrier || !side->known)
+		return false;
+	if (other->known)
+	{
+		VectorSubtract (side->stand, other->stand, delta);
+		if (side->dist > CAPCAM_HALFWAY * VectorLength (delta))
+			return false;
+	}
+	if (side->dist <= CAPCAM_NEAR)
+		return true;
+	return side->dist <= CAPCAM_FAR && side->closing >= CAPCAM_MINSPEED &&
+		side->dist <= side->closing * CAPCAM_ETA;
+}
+
+// The main view already follows this player.
+static qboolean SCR_CapcamFollowed (int slot)
+{
+	char mode[16], target[MAX_SCOREBOARDNAME], name[MAX_SCOREBOARDNAME];
+	const char *userinfo;
+
+	if (cl.viewentity == slot + 1)
+		return true;
+	if (cls.demoplayback && cl.demo_eyecam_target == slot + 1)
+		return true;
+	if (cl.realviewentity < 1 || cl.realviewentity > cl.maxclients)
+		return false;
+	// "observing" keeps the last target while flying free
+	userinfo = CL_GetSafeUserinfoForClientSlot (cl.realviewentity - 1);
+	Info_GetKey (userinfo, "observer", mode, sizeof(mode));
+	if (strcmp (mode, "eyecam") && strcmp (mode, "chase"))
+		return false;
+	Info_GetKey (userinfo, "observing", target, sizeof(target));
+	// the server pads names to 15 characters and appends a status ("Ready")
+	q_strlcpy (name, cl.scores[slot].name, 16);
+	TrimTrailingSpaces (name);
+	target[15] = 0;
+	TrimTrailingSpaces (target);
+	return target[0] && !strcmp (target, name);
+}
+
+static void SCR_CapcamFinish (capcam_state_t state)
+{
+	float outro = state == CAPCAM_LEFT ? (float)POWCAM_TRANSITION : SCR_PowcamCvar (&scr_powcam_outro, 0, 600, 3.5f);
+	capcam.state = state;
+	capcam.end = cl.time + outro;
+	capcam.end_transition = capcam.end - POWCAM_TRANSITION;
+}
+
+// powerup_up: the powerup cam is fully on screen underneath, so switch
+// between the two views without sliding. Returns whether to draw this one.
+static qboolean SCR_CapcamUpdate (qboolean powerup_up)
+{
+	char buf[16];
+	double delta = cl.time - capcam.last_update;
+	int team, home;
+
+	if (cls.demoplayback && (delta <= -POWCAM_REWIND || cls.demospeed < 0))
+		SCR_CapcamReset ();
+	else if (delta > 0 && capcam.was_paused)
+	{
+		if (capcam.active)
+		{
+			capcam.start_transition += delta;
+			capcam.last_near += delta;
+			capcam.last_seen += delta;
+			if (capcam.end < POWCAM_NONE)
+			{
+				capcam.end += delta;
+				capcam.end_transition += delta;
+			}
+		}
+	}
+	else if (delta > CAPCAM_SEEK)
+		SCR_CapcamReset ();	// whatever happened in between was not seen
+	capcam.last_update = cl.time;
+	capcam.was_paused = cl.paused || cl.match_pause_time > 0;
+
+	// Played backwards, a run would look like a carrier leaving.
+	if (!(scr_powcam.value >= 2) || (cls.demoplayback && cls.demospeed < 0) || !cl.entities || !cl.scores ||
+		!SCR_PowcamAllowed () || !SCR_CapcamFlagState (0, buf, sizeof(buf))[0] || !SCR_CapcamFlagState (1, buf, sizeof(buf))[0])
+	{
+		SCR_CapcamReset ();
+		return false;
+	}
+
+	for (team = 0; team < 2; team++)
+	{
+		capcam_side_t *side = &capcam.side[team];
+		if (strcmp (SCR_CapcamFlagState (team, buf, sizeof(buf)), "at base"))
+			side->home_since = 0;
+		else if (!side->home_since)
+			side->home_since = q_max (cl.time, 0.001);
+	}
+	SCR_CapcamScanStands ();
+	for (home = 0; home < 2; home++)
+		SCR_CapcamTrackCarrier (home);
+
+	if (capcam.active && capcam.end >= POWCAM_NONE)
+	{
+		const char *state = SCR_CapcamFlagState (!capcam.home, buf, sizeof(buf));
+		const capcam_side_t *side = &capcam.side[capcam.home];
+
+		if (SCR_CapcamCarries (capcam.slot, capcam.home))
+			capcam.last_seen = cl.time;
+		if (SCR_CapcamNear (capcam.home))
+			capcam.last_near = cl.time;
+
+		// The serverinfo and the carrier's items arrive separately, so whichever
+		// changes first decides; items alone must stay gone for a moment.
+		if (!strcmp (state, "at base"))
+			SCR_CapcamFinish (side->dist <= CAPCAM_TOUCH ? CAPCAM_CAPTURED : CAPCAM_LOST);
+		else if (strcmp (state, "carried") || cl.time - capcam.last_seen > 0.5)
+			SCR_CapcamFinish (CAPCAM_LOST);
+		else if (!side->home_since)
+			SCR_CapcamFinish (CAPCAM_BLOCKED);
+		else if (cl.time - capcam.last_near > CAPCAM_LINGER || SCR_CapcamFollowed (capcam.slot))
+			SCR_CapcamFinish (CAPCAM_LEFT);
+	}
+
+	// A new run replaces an old outro, except the one of a capture.
+	if (!capcam.active || (capcam.end < POWCAM_NONE && capcam.state != CAPCAM_CAPTURED))
+	{
+		int best = -1;
+		powcam_camera_t camera, best_camera;
+
+		for (home = 0; home < 2; home++)
+		{
+			const capcam_side_t *side = &capcam.side[home];
+			vec3_t floor;
+
+			if (!SCR_CapcamNear (home) || !SCR_CapcamFlagHome (home) ||
+				strcmp (SCR_CapcamFlagState (!home, buf, sizeof(buf)), "carried") ||
+				SCR_CapcamFollowed (side->carrier - 1) ||
+				(best >= 0 && side->dist >= capcam.side[best].dist))
+				continue;
+			VectorCopy (side->stand, floor);
+			if (strcmp (cl.entities[side->entnum].model->name, "progs/flag.mdl"))
+				floor[2] -= 24;	// keys hang above their floor, the flag stands on it
+			if (!SCR_PowcamFindCamera (floor, POWCAM_FLAG, &camera))
+				continue;
+			best = home;
+			best_camera = camera;
+		}
+		if (best >= 0)
+		{
+			qboolean cut = powerup_up || capcam.active;
+
+			capcam.active = true;
+			capcam.home = best;
+			capcam.slot = capcam.side[best].carrier - 1;
+			capcam.state = CAPCAM_COMING;
+			SCR_DuelDisplayName (&cl.scores[capcam.slot], capcam.name, sizeof(capcam.name));
+			capcam.camera = best_camera;
+			capcam.start_transition = cut ? cl.time : cl.time + POWCAM_TRANSITION;
+			capcam.end = capcam.end_transition = POWCAM_NONE;
+			capcam.last_near = capcam.last_seen = cl.time;
+		}
+	}
+
+	if (capcam.active && (cl.time >= capcam.end || (cl.time >= capcam.end_transition && powerup_up)))
+		capcam.active = false;
+	return capcam.active;
+}
+
+/*
 ==============
 SCR_RenderPowcam -- woods #powcam
 
@@ -7526,17 +7899,27 @@ V_RenderView; SCR_DrawPowcam adds the frame and caption in the 2D pass.
 void SCR_RenderPowcam (void)
 {
 	extern qboolean scr_drawdialog;
-	struct itemtimer_s *timer;
+	const powcam_camera_t *camera;
+	double start_transition, end_transition, end;
 	entity_t *extra[2], *player;
 	vec3_t saved_angles[2];
 	int numextra = 0, i;
 	float size, width, height, margin, delta = 0, font, slide;
 	vrect_t rect;
-	qboolean drawn;
+	qboolean drawn, powerup, capture;
 
-	if (con_forcedup || scr_drawloading || scr_drawdialog || glwidth <= 0 || glheight <= 0 ||
-		!(timer = SCR_PowcamUpdate ()))
+	if (con_forcedup || scr_drawloading || scr_drawdialog || glwidth <= 0 || glheight <= 0)
 		return;
+
+	// Both keep their schedule; an imminent capture covers the powerup.
+	powerup = SCR_PowcamUpdate () != NULL;
+	capture = SCR_CapcamUpdate (powerup && cl.time >= powcam.start_transition && cl.time < powcam.end_transition);
+	if (!powerup && !capture)
+		return;
+	camera = capture ? &capcam.camera : &powcam.camera;
+	start_transition = capture ? capcam.start_transition : powcam.start_transition;
+	end_transition = capture ? capcam.end_transition : powcam.end_transition;
+	end = capture ? capcam.end : powcam.end;
 
 	size = SCR_PowcamCvar (&scr_powcam_size, 0.1f, 0.5f, 0.25f);
 	width = r_refdef.vrect.width * size;
@@ -7544,10 +7927,10 @@ void SCR_RenderPowcam (void)
 	margin = width / 10.0f;
 	font = 8.0f * CLAMP(1.0f, scr_sbarscale.value, (float)glwidth / 320.0f);
 
-	if (cl.time < powcam.start_transition)
-		delta = SCR_PowcamEaseInExpo ((float)((powcam.start_transition - cl.time) / POWCAM_TRANSITION));
-	else if (cl.time >= powcam.end_transition)
-		delta = 1.0f - SCR_PowcamEaseInExpo ((float)((powcam.end - cl.time) / POWCAM_TRANSITION));
+	if (cl.time < start_transition)
+		delta = SCR_PowcamEaseInExpo ((float)((start_transition - cl.time) / POWCAM_TRANSITION));
+	else if (cl.time >= end_transition)
+		delta = 1.0f - SCR_PowcamEaseInExpo ((float)((end - cl.time) / POWCAM_TRANSITION));
 	slide = (height + margin + font) * CLAMP(0.0f, delta, 1.0f);	// up off the top of the view
 
 	rect.x = (int)(r_refdef.vrect.x + r_refdef.vrect.width - margin - width);
@@ -7577,7 +7960,7 @@ void SCR_RenderPowcam (void)
 		}
 	}
 
-	drawn = R_RenderPowcamView (powcam.camera.origin, powcam.camera.angles, POWCAM_FOV, &rect, extra, numextra);
+	drawn = R_RenderPowcamView (camera->origin, camera->angles, POWCAM_FOV, &rect, extra, numextra);
 
 	for (i = 0; i < numextra; i++)	// the renderer flattens the view player's pitch per draw
 		VectorCopy (saved_angles[i], extra[i]->angles);
@@ -7585,6 +7968,7 @@ void SCR_RenderPowcam (void)
 		return;
 
 	powcam.drawn_frame = host_framecount;
+	powcam.drawn_capture = capture;
 	powcam.scene = rect;
 	powcam.margin = margin;
 	powcam.view_top = r_refdef.vrect.y;
@@ -7616,6 +8000,22 @@ static void SCR_PowcamFillRing (float x, float y, float w, float h, const vrect_
 	SCR_PowcamFill (hx + hw, hy, x + w - hx - hw, hh, rgba, s, top, bottom);
 }
 
+// Long names give way, so that what happened always fits.
+static void SCR_CapcamCaption (char *text, size_t size, int maxchars)
+{
+	const char *what = capcam.state == CAPCAM_CAPTURED ? " captured!" :
+		capcam.state == CAPCAM_LOST ? " lost the flag" : " capturing";
+	int room;
+
+	if (capcam.state == CAPCAM_BLOCKED)
+	{
+		q_snprintf (text, size, "%s flag taken", capcam.home ? "Blue" : "Red");
+		return;
+	}
+	room = maxchars - (int)strlen (what);
+	q_snprintf (text, size, "%.*s%s", CLAMP(0, room, MAX_SCOREBOARDNAME), capcam.name, what);
+}
+
 /*
 ==============
 SCR_DrawPowcam -- woods #powcam
@@ -7631,12 +8031,16 @@ void SCR_DrawPowcam (void)
 	struct itemtimer_s *timer;
 	const vrect_t *r = &powcam.scene;
 	const char *item;
+	qboolean blue;
 	char text[64];
 	float s, font, m, top, bottom, caption_y;
 	int maxchars;
 	plcolour_t grey;
 
-	if (powcam.drawn_frame != host_framecount || !(timer = SCR_PowcamLiveTimer ()))
+	if (powcam.drawn_frame != host_framecount)
+		return;
+	timer = powcam.drawn_capture ? NULL : SCR_PowcamLiveTimer ();
+	if (!timer && !powcam.drawn_capture)
 		return;
 
 	s = CLAMP(1.0f, scr_sbarscale.value, (float)glwidth / 320.0f);
@@ -7645,13 +8049,16 @@ void SCR_DrawPowcam (void)
 	top = (float)powcam.view_top;
 	bottom = (float)powcam.view_bottom;
 	item = powcam.type == POWCAM_QUAD ? "Quad" : "Pent";
+	blue = powcam.drawn_capture ? capcam.home == 1 : powcam.type == POWCAM_QUAD;	// the capturing team's colour
 
 	GL_SetCanvas (CANVAS_NETGRAPH);
 	SCR_PowcamFillRing (r->x - m / 4, r->y - m / 4, r->width + m / 2, r->height + m / 2 + font, r,
-		powcam.type == POWCAM_QUAD ? quad_bg : pent_bg, s, top, bottom);
+		blue ? quad_bg : pent_bg, s, top, bottom);
 	SCR_PowcamFillRing (r->x - m / 16, r->y - m / 16, r->width + m / 8, r->height + m / 8, r, border, s, top, bottom);
 
-	if (powcam.end >= POWCAM_NONE && cl.time < timer->end)
+	if (powcam.drawn_capture)
+		SCR_CapcamCaption (text, sizeof(text), (int)(r->width / font));
+	else if (powcam.end >= POWCAM_NONE && cl.time < timer->end)
 		q_snprintf (text, sizeof(text), "%s in %i sec", item, (int)q_min (ceil (timer->end - cl.time), 999.0));
 	else if (powcam.end < POWCAM_NONE && powcam.holder[0])
 		q_snprintf (text, sizeof(text), "%s's %s", powcam.holder, item);
@@ -7676,9 +8083,12 @@ static void SCR_Powcam_f (void)
 	struct itemtimer_s *timer;
 	qboolean enabled = scr_powcam.value > 0;
 
-	Con_Printf ("powcam: %s", enabled ? "on" : "off (scr_powcam 1 turns it on)");
+	Con_Printf ("powcam: %s", !enabled ? "off (scr_powcam 1 turns it on, 2 also shows ctf captures)" :
+		scr_powcam.value >= 2 ? "on, with ctf captures" : "on");
 	if (enabled && !SCR_PowcamAllowed ())
-		Con_Printf (", waiting (observers and demos only, during a match, with item timers from the server)");
+		Con_Printf (", waiting (observers and demos only, during a match)");
+	else if (enabled && !cl.itemtimers)
+		Con_Printf (", no item timers from the server yet");
 	Con_Printf ("\n");
 
 	if ((timer = SCR_PowcamLiveTimer ()))
@@ -7698,6 +8108,25 @@ static void SCR_Powcam_f (void)
 		if (type)
 			Con_Printf ("  timer %s #%i: %s %.1f sec\n", type == POWCAM_QUAD ? "quad" : "pent", timer->entnum,
 				timer->end > cl.time ? "respawn in" : "up for", fabs (timer->end - cl.time));
+	}
+	if (scr_powcam.value >= 2)
+	{
+		int home;
+		for (home = 0; home < 2; home++)
+		{
+			const capcam_side_t *side = &capcam.side[home];
+			if (!side->known)
+				continue;
+			Con_Printf ("  %s stand at %.0f %.0f %.0f%s", home ? "blue" : "red",
+				side->stand[0], side->stand[1], side->stand[2], side->home_since ? "" : ", flag away");
+			if (side->carrier)
+			{
+				char name[MAX_SCOREBOARDNAME];
+				SCR_DuelDisplayName (&cl.scores[side->carrier - 1], name, sizeof(name));
+				Con_Printf (", %s %.0f units away closing at %.0f", name, side->dist, side->closing);
+			}
+			Con_Printf ("%s\n", capcam.active && capcam.home == home ? ", on screen" : "");
+		}
 	}
 }
 

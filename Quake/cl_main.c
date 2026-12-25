@@ -9168,6 +9168,7 @@ static void CL_ServerExtension_TeamInfo_f(void) // woods #teaminfo
 	if (pidx >= 0 && pidx < cl.maxclients)
 	{
 		scoreboard_t* player = &cl.scores[pidx];
+		CL_AddDemoRewindTeamInfo(pidx);
 		player->tinfo.time = cl.time + 5;
 		player->tinfo.health = health;
 		player->tinfo.armor = armor;
@@ -9190,10 +9191,18 @@ static void CL_ServerExtension_ServerinfoUpdate_f(void)
 {
 	const char *newserverkey = Cmd_Argv(1);
 	const char *newservervalue = Cmd_Argv(2);
+	CL_AddDemoRewindFlag(newserverkey); // woods #flagstatus
 	Info_SetKey(cl.serverinfo, sizeof(cl.serverinfo), newserverkey, newservervalue);
 
 	CL_UpdatePlaymodeFromServerinfo ();
 	PMCL_ServerinfoUpdated();
+	PR_CSQC_ServerInfoChanged();
+}
+
+// Puts back what an //svi message for a CTF flag replaced, when a demo rewinds past it.
+void CL_RestoreFlagState(const char *key, const char *value) // woods #flagstatus
+{
+	Info_SetKey(cl.serverinfo, sizeof(cl.serverinfo), key, value);
 	PR_CSQC_ServerInfoChanged();
 }
 
