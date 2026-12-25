@@ -60,3 +60,26 @@ The licenses are unchanged.
   `--disable-shared`, so its `gmp.h` already sets `__GMP_LIBGMP_DLL` to 0 on
   x86 and x64. The GnuTLS source archive is unchanged, so only the monitor's
   package baseline changes.
+
+## December 25 follow-up
+
+This follow-up addresses dependency notification [#114](https://github.com/timbergeron/QSS-M/issues/114).
+
+- **libmikmod:** Windows static builds use 3.3.18 (`dsm` loader and
+  `mmcmp`/`pp20` depacker bounds fixes). The source archive SHA-256
+  `5d875a9e15a5579bf35fbbda163f7dc5ac445d50afd67e6bb726e2c72d15439a` matches
+  the [MSYS2 3.3.18-1 recipe](https://github.com/msys2/MINGW-packages/commit/48d6cd341186a3143a729d9ddf5f7f27737a09e9);
+  its public header changes only `LIBMIKMOD_REVISION` and its license files
+  are unchanged. The legacy 3.3.16 MSVCRT DLLs and matching headers stay
+  paired; MSYS2 no longer ships MSVCRT libmikmod packages.
+- **libgcc:** Refreshed the legacy x86 `Windows/codecs/x86/libgcc_s_dw2-1.dll`
+  from `mingw-w64-i686-libgcc-16.2.0-8-any.pkg.tar.zst` (SHA-256
+  `a2075558d995300f327f83e1d8db70018e6212f2f9964a00521c3a72d442e9c5`, verified
+  against the MSYS2 `mingw32` index). The
+  [MSYS2 16.2.0-8 rebuild](https://github.com/msys2/MINGW-packages/commit/a90586cb321017c47d3da85cb400b94f33829254)
+  disables extra compilers and plugins on `mingw64`. The refreshed x86 DLL
+  keeps the same PE architecture and 128 exports, imports only `KERNEL32.dll`,
+  `msvcrt.dll`, and the bundled `libwinpthread-1.dll` (all 7 symbols resolve,
+  no UCRT imports), and satisfies every bundled x86 consumer (`libFLAC.dll`,
+  `libmpg123-0.dll`, `libopus-0.dll`, `libopusfile-0.dll`, `zlib1.dll`). The
+  license terms are unchanged.
