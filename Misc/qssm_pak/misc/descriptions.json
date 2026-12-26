@@ -1314,8 +1314,8 @@
   },
   {
    "name": "cl_smoothcam_cubic",
-   "short": "Smooths live observer camera turns with cubic interpolation when enough samples are available",
-   "long": "Enables Hermite-style cubic angle interpolation for live smooth-camera observer views, defaulting to 0. It uses cubic interpolation only when a healthy aligned sample history is available and falls back to linear interpolation otherwise"
+   "short": "Smooths the turning of live eyecam and other observer views",
+   "long": "Controls how the view turns between server updates while you observe another player live. 0 turns in straight steps and is the default. 1 rounds the steps with a curve, when there are enough evenly spaced updates. 2 filters the angles, which is the smoothest on servers that send coarse angles or uneven packets, but the view trails the player by about 40 ms more. 2 only affects eyecam on servers that report it, such as CRMod, and otherwise works like 0"
   },
   {
    "name": "cl_status",

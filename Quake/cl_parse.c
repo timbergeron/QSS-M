@@ -3365,6 +3365,24 @@ static qboolean CL_Autovote_ShouldExcludeVote(const char* string)
 		return matched;  // exclude mode: exclude if in the list
 }
 
+// woods -- watching through another player's eyes? The keys can arrive after the
+// server's "eyecam mode" print, so this runs for userinfo updates as well as prints
+void CL_UpdateEyecam (void)
+{
+	const char	*userinfo = CL_GetSafeRealViewEntityUserinfo ();
+	char		observer[10], star_observer[10], observing[32];
+
+	cl.eyecam = false;
+	if (cl.gametype != GAME_DEATHMATCH || cls.state != ca_connected)
+		return;
+
+	Info_GetKey (userinfo, "observer", observer, sizeof (observer));
+	Info_GetKey (userinfo, "*observer", star_observer, sizeof (star_observer));
+	Info_GetKey (userinfo, "observing", observing, sizeof (observing));
+	cl.eyecam = observing[0] && q_strcasecmp (observing, "off") &&
+		(!q_strcasecmp (observer, "eyecam") || !q_strcasecmp (star_observer, "eyecam"));
+}
+
 /* 
 =======================
 CL_ParseProQuakeString -- // begin rook / woods #pqteam
@@ -3424,9 +3442,7 @@ qboolean CL_ParseProQuakeString(const char* string) // #pqteam
 		cl.notobserver = 0;
 	}
 
-	cl.eyecam = (q_strcasecmp(observing, "off") != 0) &&
-		(q_strcasecmp(observing, "") != 0) &&
-		((!q_strcasecmp(observer, "eyecam")) || (!q_strcasecmp(star_observer, "eyecam")));
+	CL_UpdateEyecam ();
 
 	if (((cl.seconds > 0 && cl.seconds != 255) || (cl.minutes > 0 && cl.minutes != 255)) && cl.match_pause_time == 0 && q_strcasecmp(mode, "ffa")) // is there a match in progress?
 		cl.matchinp = 1;
@@ -5664,7 +5680,11 @@ void CL_ParseServerMessage (void)
 			{
 				vec3_t newangles;
 				for (i=0 ; i<3 ; i++)
+				{
 					newangles[i] = MSG_ReadAngle (cl.protocolflags);
+					if (!isfinite (newangles[i]))	// float angles are sent raw
+						newangles[i] = cl.viewangles[i];
+				}
 				if (PR_CSQC_Parse_SetAngles(newangles, false))
 					break;	//csqc took it
 				VectorCopy (newangles, cl.viewangles);
@@ -5685,6 +5705,7 @@ void CL_ParseServerMessage (void)
 
 				for (i = 0; i < 3; i++)
 					cl.mviewangles[0][i] = cl.viewangles[i];
+				CL_SmoothcamCheckJump ();
 			}
 
 			break;
@@ -5692,7 +5713,11 @@ void CL_ParseServerMessage (void)
 			{
 				vec3_t delta;
 				for (i=0 ; i<3 ; i++)
+				{
 					delta[i] = MSG_ReadAngle16 (cl.protocolflags);
+					if (!isfinite (delta[i]))
+						delta[i] = 0;
+				}
 				if (!PR_CSQC_Parse_SetAngles(delta, true))
 					VectorAdd (cl.viewangles, delta, cl.viewangles);
 			}

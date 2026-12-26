@@ -317,6 +317,16 @@ typedef struct
 		vec3_t	angles;
 	}			setangle_hist[3];
 	int			setangle_hist_count;		// woods #smoothcam
+	struct {								// woods #smoothcam -- cl_smoothcam_cubic 2 filter state
+		qboolean	active;					// lerpangles holds a filtered angle this frame
+		int			viewentity;				// player being watched
+		unsigned int snaps;					// view_snaps when last run
+		qboolean	jumped;					// an angle since the last run was a jump, not a turn
+		double		hold_mtime;				// don't lerp within this snapshot, its angles are a jump
+		qboolean	settling;				// new player, but maybe still the old one's angles
+		double		settle_mtime;			// last_setangle_mtime when settling began
+		vec3_t		pos[2];					// the two lowpass stages
+	}			smoothcam;
 	vec3_t		viewangles;
 
 	vec3_t		mvelocity[2];	// update by server, used for lean+bob
@@ -747,6 +757,7 @@ void CL_NoteCmdSent (int seq, double wall_now);
 void CL_NoteCmdAck (int seq, double wall_now);
 double CL_ComputeSendPhaseCorrection (double send_wall, double net_interval);
 void CL_RefreshLiveLerpAngles (void);
+void CL_SmoothcamCheckJump (void); // woods #smoothcam
 void CL_SysinfoFrame (void);
 qboolean CL_InCutscene (void);
 void CL_AdjustAngles (void);
@@ -801,6 +812,7 @@ void CL_PrintWrongGameDirWarning(void);
 const char *CL_GetSafeUserinfoForClientSlot(int playernum);
 const char *CL_GetSafeViewEntityUserinfo(void);
 const char *CL_GetSafeRealViewEntityUserinfo(void);
+void CL_UpdateEyecam (void); // woods
 qboolean CL_UserinfoSpectating(const char *userinfo);
 qboolean CL_ScoreIsPlaying(const scoreboard_t *score);
 int CL_CountPlayers(int *others);

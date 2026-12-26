@@ -57,7 +57,7 @@ cvar_t	cl_bottomcolor = {"bottomcolor", "", CVAR_ARCHIVE | CVAR_USERINFO};
 
 cvar_t	cl_shownet = {"cl_shownet","0",CVAR_NONE};	// can be 0, 1, or 2
 cvar_t	cl_nolerp = {"cl_nolerp","0",CVAR_NONE};
-cvar_t	cl_smoothcam_cubic = {"cl_smoothcam_cubic","0",CVAR_ARCHIVE}; // woods #smoothcam -- experimental cubic angle interpolation for observer/eyecam; default off until soak-tested
+cvar_t	cl_smoothcam_cubic = {"cl_smoothcam_cubic","0",CVAR_ARCHIVE}; // woods #smoothcam -- observer/eyecam angles: 0 = linear, 1 = cubic, 2 = filtered eyecam (smoothest, ~40 ms behind)
 cvar_t	cl_nopred = {"cl_nopred", "0", CVAR_ARCHIVE};	//name comes from quakeworld.
 
 cvar_t	cfg_unbindall = {"cfg_unbindall", "1", CVAR_ARCHIVE};
@@ -1334,6 +1334,7 @@ void CL_SignonReply (void)
 		cl.match_pause_time = 0; // woods
 
 		cl.realviewentity = cl.viewentity; // woods -- eyecam reports wrong viewentity, lets record real one
+		CL_UpdateEyecam ();
 		CL_AnnouncePQLagOnSpawn (); // woods #pqlag -- announce carried-over lag once spawned
 
 		strncpy(cl.observer, "n", sizeof(cl.observer));
@@ -2713,7 +2714,7 @@ static void CL_InterpolateViewAngles (float frac)
 	}
 	if (cls.demoplayback)
 		return;
-	if (cl_smoothcam_cubic.value)
+	if (cl_smoothcam_cubic.value > 0 && cl_smoothcam_cubic.value < 2)
 		CL_SmoothcamCubic (cl.lerpangles, frac);
 
 	// Alkaline keeps the weapon visible and sends setangle while straightening
@@ -2729,6 +2730,8 @@ static void CL_InterpolateViewAngles (float frac)
 
 void CL_RefreshLiveLerpAngles (void)
 {
+	if (cl.smoothcam.active)
+		return;	// the watched player's angles, already filtered for this frame
 	if (!cls.demoplayback && (cl.last_angle_time <= host_time ||
 		cl.last_setangle_mtime != cl.mtime[0] || (in_attack.state & 3)))
 	{
@@ -2740,6 +2743,96 @@ void CL_RefreshLiveLerpAngles (void)
 // so the native and CSQC crouch states each take in every change exactly once.
 static double		view_platform_z;	// rendered height gained from supporting platforms
 static unsigned int	view_snaps;			// times the view player was placed without moving there
+
+/*
+===============
+CL_SmoothcamFilter -- woods #smoothcam
+
+cl_smoothcam_cubic 2: lowpass the eyecam angles in real time.  Curves through the
+samples can't remove what makes a remote eyecam shake: angles rounded to 1.4 degrees
+(protocols 15 and 666) and cl.time stalling and jumping when packets arrive in bursts.
+Two cascaded lowpasses (a critically damped spring) hide both without overshooting,
+at the cost of trailing the player by about 2 * SMOOTHCAM_TAU.
+
+Runs after the entities, so that teleports of the watched player are known.
+===============
+*/
+#define SMOOTHCAM_TAU	0.02	// seconds per stage
+#define SMOOTHCAM_JUMP	90.f	// degrees in one step: a teleport or respawn, not a turn
+#define SMOOTHCAM_RELEASE	0.1	// seconds of snapshots without angles before letting go
+
+// Called for every svc_setangle.  One frame can read several, so the total turn since the
+// last frame would hide some jumps and mistake quick turns for others.
+void CL_SmoothcamCheckJump (void)
+{
+	int i;
+
+	for (i = 0; i < 3; i++)
+		if (fabsf (AngleDifference (cl.mviewangles[0][i], cl.mviewangles[1][i])) > SMOOTHCAM_JUMP)
+			cl.smoothcam.jumped = true;
+}
+
+static void CL_SmoothcamFilter (void)
+{
+	qboolean	was_active = cl.smoothcam.active;
+	qboolean	reset = cl.smoothcam.jumped || cl.smoothcam.snaps != view_snaps;
+	double		w;
+	float		decay;
+	int			i;
+
+	cl.smoothcam.jumped = false;
+	cl.smoothcam.snaps = view_snaps;
+
+	// the "observer" key can arrive after the server stops steering the view, so also
+	// let go once snapshots come without angles
+	cl.smoothcam.active = !cls.demoplayback && cl_smoothcam_cubic.value >= 2 && !cl_nolerp.value &&
+		cl.eyecam && cl.last_angle_time > host_time && !(in_attack.state & 3) &&
+		cl.mtime[0] - cl.last_setangle_mtime < SMOOTHCAM_RELEASE;
+	if (!cl.smoothcam.active)
+		return;
+
+	// the view entity and its angles can come in separate packets: cut to both
+	if (cl.smoothcam.viewentity != cl.viewentity)
+	{
+		cl.smoothcam.viewentity = cl.viewentity;
+		cl.smoothcam.settling = true;
+		cl.smoothcam.settle_mtime = cl.last_setangle_mtime;
+	}
+	if (cl.smoothcam.settling)
+	{
+		reset = true;
+		cl.smoothcam.settling = cl.last_setangle_mtime == cl.smoothcam.settle_mtime;
+	}
+
+	for (i = 0; i < 3; i++)
+		if (!isfinite (cl.lerpangles[i]) || !isfinite (cl.smoothcam.pos[1][i]))	// would never decay
+			reset = true;
+
+	if (reset)
+		cl.smoothcam.hold_mtime = cl.mtime[0];
+	if (cl.smoothcam.hold_mtime == cl.mtime[0] || cl.last_setangle_mtime != cl.mtime[0])
+		VectorCopy (cl.mviewangles[0], cl.lerpangles);	// nothing to lerp from
+	if (reset || !was_active)
+	{
+		VectorCopy (cl.lerpangles, cl.smoothcam.pos[0]);
+		VectorCopy (cl.lerpangles, cl.smoothcam.pos[1]);
+	}
+
+	// exact for a target that holds still during the frame
+	w = host_frametime / SMOOTHCAM_TAU;
+	decay = exp (-w);
+	for (i = 0; i < 3; i++)
+	{
+		float *pos0 = &cl.smoothcam.pos[0][i], *pos1 = &cl.smoothcam.pos[1][i];
+		float off0 = AngleDifference (*pos0, cl.lerpangles[i]);
+		float off1 = off0 + AngleDifference (*pos1, *pos0);
+
+		// kept within +/-180, or a spinning player would wear away the precision
+		*pos0 = AngleDifference (cl.lerpangles[i] + off0 * decay, 0);
+		*pos1 = AngleDifference (cl.lerpangles[i] + (off1 + w * off0) * decay, 0);
+		cl.lerpangles[i] = *pos1;
+	}
+}
 
 void CL_RelinkEntities (void)
 {
@@ -3147,6 +3240,7 @@ void CL_RelinkEntities (void)
 	}
 
 	CL_AddSinglePlayerCTFFallbackStaticLights ();
+	CL_SmoothcamFilter ();
 
 	// viewmodel. last, for transparency reasons.
 	ent = &cl.viewent;
@@ -9270,6 +9364,9 @@ static void CL_UserinfoChanged(scoreboard_t *sb)
 	sb->spectator = atoi(Info_GetKey(sb->userinfo, "*spectator", tmp, sizeof(tmp)));	//0=regular player, 1=spectator, 2=spec-with-scores aka waiting their turn to (re)spawn.
 	//Info_GetKey(sb->userinfo, "team", sb->team, sizeof(sb->team));
 	//Info_GetKey(sb->userinfo, "skin", sb->skin, sizeof(sb->skin));
+
+	if (sb - cl.scores == cl.realviewentity - 1)
+		CL_UpdateEyecam ();
 }
 static void CL_ServerExtension_FullUserinfo_f(void)
 {

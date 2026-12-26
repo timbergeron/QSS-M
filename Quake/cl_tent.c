@@ -974,6 +974,8 @@ void CL_UpdateTEnts (void)
 				vec3_t	forward, v, org, ang;
 				float	f, delta;
 				trace_t	trace;
+				// filtered eyecam angles trail viewangles, so keep the beam on the drawn view // woods #smoothcam
+				const float *aim = cl.smoothcam.active ? cl.lerpangles : cl.viewangles;
 
 				f = q_max(0, q_min(1, cl_truelightning.value));
 
@@ -986,10 +988,10 @@ void CL_UpdateTEnts (void)
 				ang[0] = -ang[0];
 				if (ang[0] < -180)
 					ang[0] += 360;
-				ang[0] += (cl.viewangles[0] - ang[0]) * f;
+				ang[0] += (aim[0] - ang[0]) * f;
 
 				// lerp yaw
-				delta = cl.viewangles[1] - ang[1];
+				delta = aim[1] - ang[1];
 				if (delta > 180)
 					delta -= 360;
 				if (delta < -180)
