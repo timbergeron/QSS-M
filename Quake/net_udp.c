@@ -26,6 +26,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "net_defs.h"
 
+extern cvar_t net_getdomainname;
+
 static sys_socket_t net_acceptsocket4 = INVALID_SOCKET;	// socket for fielding new connections
 static sys_socket_t net_controlsocket4;
 static sys_socket_t net_broadcastsocket4 = INVALID_SOCKET;
@@ -528,14 +530,17 @@ int UDP_GetNameFromAddr (struct qsockaddr *addr, char *name)
 {
 	if (addr->qsa_family == AF_INET)
 	{
-		struct hostent *hostentry;
-
-		hostentry = gethostbyaddr ((char *)&((struct sockaddr_in *)addr)->sin_addr,
-							sizeof(struct in_addr), AF_INET);
-		if (hostentry)
+		if (net_getdomainname.value)
 		{
-			q_strlcpy (name, (char *)hostentry->h_name, NET_NAMELEN);
-			return 0;
+			struct hostent *hostentry;
+
+			hostentry = gethostbyaddr ((char *)&((struct sockaddr_in *)addr)->sin_addr,
+								sizeof(struct in_addr), AF_INET);
+			if (hostentry)
+			{
+				q_strlcpy (name, (char *)hostentry->h_name, NET_NAMELEN);
+				return 0;
+			}
 		}
 	}
 	else if (addr->qsa_family == AF_INET6)
@@ -543,7 +548,7 @@ int UDP_GetNameFromAddr (struct qsockaddr *addr, char *name)
 		//meh, don't bother, its unreliable anyway.
 	}
 
-	strcpy (name, UDP_AddrToString (addr, false));
+	q_strlcpy (name, UDP_AddrToString (addr, false), NET_NAMELEN);
 	return 0;
 }
 

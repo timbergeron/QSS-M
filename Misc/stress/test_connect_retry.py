@@ -15,6 +15,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 dgrm_src = (ROOT / "Quake/net_dgrm.c").read_text(encoding="utf-8", errors="replace")
+udp_src = (ROOT / "Quake/net_udp.c").read_text(encoding="utf-8", errors="replace")
 wins_src = (ROOT / "Quake/net_wins.c").read_text(encoding="utf-8", errors="replace")
 
 # Verify Winsock fixes are present in Quake/net_wins.c
@@ -369,6 +370,7 @@ static double sim_server_connecttime = 0.0;
 static int sim_ccreq_count = 0;
 static double sim_ccreq_times[64];
 static int sim_getchallenge_count = 0;
+static int sim_getname_count = 0;
 static qboolean sim_saw_qw_newline = false;
 static char sim_last_dp_connect[512];
 static sim_pkt_t sim_queue[32];
@@ -385,6 +387,7 @@ static void sim_reset(sim_mode_t mode, double rtt, double blackout_until) {
     sim_server_connecttime = 0.0;
     sim_ccreq_count = 0;
     sim_getchallenge_count = 0;
+    sim_getname_count = 0;
     sim_saw_qw_newline = false;
     sim_last_dp_connect[0] = '\0';
     sim_queue_len = 0;
@@ -437,7 +440,12 @@ static sys_socket_t mock_open(int port) { (void)port; return 42; }
 static int mock_close(sys_socket_t sock) { (void)sock; return 0; }
 static int mock_connect(sys_socket_t sock, struct qsockaddr *addr) { (void)sock; (void)addr; return 0; }
 static const char *mock_addr2str(struct qsockaddr *addr, qboolean masked) { (void)addr; (void)masked; return "127.0.0.1:26000"; }
-static int mock_getname(struct qsockaddr *addr, char *name) { (void)addr; q_strlcpy(name, "127.0.0.1:26000", NET_NAMELEN); return 0; }
+static int mock_getname(struct qsockaddr *addr, char *name) {
+    (void)addr;
+    sim_getname_count++;
+    q_strlcpy(name, "127.0.0.1:26000", NET_NAMELEN);
+    return 0;
+}
 static int mock_getaddr(const char *name, struct qsockaddr *addr) {
     (void)name;
     memset(addr, 0, sizeof(*addr));
@@ -704,11 +712,15 @@ int main(void) {
         NET_FreeQSocket(sock);
     }
 
-    /* 10. Late CCREP_SERVER_INFO arriving during handshake is ignored on BOTH async and sync paths. */
+    /* 10. Late CCREP_SERVER_INFO arriving during handshake is ignored on BOTH async and sync paths,
+     * and GetNameFromAddr is only invoked once per accepted connection. */
     sim_reset(SIM_STRAY_SERVER_INFO, 0.04, 0.0);
     res = run_async_connect(0.01, 10.0, &sock, &reason);
     assert(res == NET_CONNECT_COMPLETE && sock != NULL);
     assert(sim_ccreq_count == 1);
+    assert(sim_getname_count == 1);
+    assert(strcmp(sock->trueaddress, "127.0.0.1:26000") == 0);
+    assert(strcmp(sock->maskedaddress, sock->trueaddress) == 0);
     NET_FreeQSocket(sock);
 
     {
@@ -720,6 +732,9 @@ int main(void) {
         sock = _Datagram_Connect(&addr);
         assert(sock != NULL);
         assert(sim_ccreq_count == 1);
+        assert(sim_getname_count == 1);
+        assert(strcmp(sock->trueaddress, "127.0.0.1:26000") == 0);
+        assert(strcmp(sock->maskedaddress, sock->trueaddress) == 0);
         NET_FreeQSocket(sock);
     }
 
@@ -728,6 +743,132 @@ int main(void) {
     printf("PASS: connect retry (direct 40ms, dropped CCREP_ACCEPT 440ms vs 5040ms, "
            "blackout 1.2s/2.65s/5.6s, unreachable 7.5s/12pkts, DP challenge, "
            "DP reject reason, DP-reject->NQ fallback, QW detect, stray CCREP_SERVER_INFO ignored, single ProQuake warning)\n");
+    return 0;
+}
+'''
+
+UDP_GETNAME_BLOCK = extract_block(
+    udp_src,
+    "int UDP_GetNameFromAddr (struct qsockaddr *addr, char *name)",
+    "//=============================================================================\n\nint UDP4_GetAddrFromName",
+)
+
+UDP_GETNAME_HARNESS = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef int qboolean;
+#define true 1
+#define false 0
+#define NET_NAMELEN 128
+#define AF_INET 2
+#define AF_INET6 10
+
+struct qsockaddr {
+    short qsa_family;
+    unsigned char qsa_data[62];
+};
+
+struct in_addr {
+    uint32_t s_addr;
+};
+
+struct sockaddr_in {
+    short sin_family;
+    uint16_t sin_port;
+    struct in_addr sin_addr;
+    unsigned char sin_zero[8];
+};
+
+struct hostent {
+    char *h_name;
+};
+
+typedef struct {
+    const char *name;
+    const char *string;
+    float value;
+} cvar_t;
+
+static cvar_t net_getdomainname = { "net_getdomainname", "0", 0.0f };
+static int gethostbyaddr_calls = 0;
+static struct hostent fake_hostent = { "quake.example.test" };
+static struct hostent *fake_hostent_result = &fake_hostent;
+
+static size_t q_strlcpy(char *dst, const char *src, size_t size) {
+    size_t len = strlen(src);
+    if (size) {
+        size_t copy = len >= size ? size - 1 : len;
+        memcpy(dst, src, copy);
+        dst[copy] = '\0';
+    }
+    return len;
+}
+
+static struct hostent *mock_gethostbyaddr(const char *addr, int len, int type) {
+    (void)addr;
+    assert(len == (int)sizeof(struct in_addr));
+    assert(type == AF_INET);
+    gethostbyaddr_calls++;
+    return fake_hostent_result;
+}
+#define gethostbyaddr mock_gethostbyaddr
+
+static const char *UDP_AddrToString(struct qsockaddr *addr, qboolean masked) {
+    (void)masked;
+    if (addr->qsa_family == AF_INET6)
+        return "[2001:db8::1]:26000";
+    return "203.0.113.5:26000";
+}
+''' + UDP_GETNAME_BLOCK + r'''
+#undef gethostbyaddr
+
+int main(void) {
+    struct qsockaddr addr4;
+    struct qsockaddr addr6;
+    char out[NET_NAMELEN];
+
+    memset(&addr4, 0, sizeof(addr4));
+    addr4.qsa_family = AF_INET;
+    memset(&addr6, 0, sizeof(addr6));
+    addr6.qsa_family = AF_INET6;
+
+    /* Default net_getdomainname = 0 skips blocking reverse DNS completely. */
+    net_getdomainname.value = 0.0f;
+    gethostbyaddr_calls = 0;
+    memset(out, 0, sizeof(out));
+    assert(UDP_GetNameFromAddr(&addr4, out) == 0);
+    assert(gethostbyaddr_calls == 0);
+    assert(strcmp(out, "203.0.113.5:26000") == 0);
+
+    /* net_getdomainname = 1 resolves IPv4 via gethostbyaddr when available. */
+    net_getdomainname.value = 1.0f;
+    fake_hostent_result = &fake_hostent;
+    gethostbyaddr_calls = 0;
+    memset(out, 0, sizeof(out));
+    assert(UDP_GetNameFromAddr(&addr4, out) == 0);
+    assert(gethostbyaddr_calls == 1);
+    assert(strcmp(out, "quake.example.test") == 0);
+
+    /* net_getdomainname = 1 falls back to numeric address if PTR lookup fails. */
+    fake_hostent_result = NULL;
+    gethostbyaddr_calls = 0;
+    memset(out, 0, sizeof(out));
+    assert(UDP_GetNameFromAddr(&addr4, out) == 0);
+    assert(gethostbyaddr_calls == 1);
+    assert(strcmp(out, "203.0.113.5:26000") == 0);
+
+    /* IPv6 never invokes IPv4 gethostbyaddr even with net_getdomainname = 1. */
+    fake_hostent_result = &fake_hostent;
+    gethostbyaddr_calls = 0;
+    memset(out, 0, sizeof(out));
+    assert(UDP_GetNameFromAddr(&addr6, out) == 0);
+    assert(gethostbyaddr_calls == 0);
+    assert(strcmp(out, "[2001:db8::1]:26000") == 0);
+
+    printf("PASS: UDP_GetNameFromAddr honors net_getdomainname (0=skip, 1=lookup+fallback, IPv6=skip)\n");
     return 0;
 }
 '''
@@ -878,6 +1019,12 @@ with tempfile.TemporaryDirectory(prefix="qssm-connect-retry-") as tmp:
     cc = os.environ.get("CC", "gcc")
     subprocess.run([cc, "-std=c99", "-O2", "-Wall", "-Wextra", str(src_path), "-o", str(exe_path)], check=True)
     subprocess.run([str(exe_path)], check=True)
+
+    udp_src_path = Path(tmp) / "test_udp_getname.c"
+    udp_exe_path = Path(tmp) / ("test_udp_getname.exe" if os.name == "nt" else "test_udp_getname")
+    udp_src_path.write_text(UDP_GETNAME_HARNESS, encoding="utf-8")
+    subprocess.run([cc, "-std=c99", "-O2", "-Wall", "-Wextra", str(udp_src_path), "-o", str(udp_exe_path)], check=True)
+    subprocess.run([str(udp_exe_path)], check=True)
 
     if os.name == "nt":
         ws_src = Path(tmp) / "test_winsock_write.c"

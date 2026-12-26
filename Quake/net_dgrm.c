@@ -6754,7 +6754,7 @@ dpserveraccepted:
 		dfunc.SetSocketPort (&sock->addr, port);
 
 	dfunc.GetNameFromAddr (serveraddr, sock->trueaddress);
-	dfunc.GetNameFromAddr (serveraddr, sock->maskedaddress);
+	q_strlcpy (sock->maskedaddress, sock->trueaddress, sizeof(sock->maskedaddress));
 
 	Con_Printf ("Connection accepted\n");
 	sock->lastMessageTime = SetNetTime();
@@ -7470,7 +7470,8 @@ datagram_async_accept:
 					dfunc.SetSocketPort(&datagram_connect_ctx.sock->addr, port);
 
 				dfunc.GetNameFromAddr(&datagram_connect_ctx.serveraddr, datagram_connect_ctx.sock->trueaddress);
-				dfunc.GetNameFromAddr(&datagram_connect_ctx.serveraddr, datagram_connect_ctx.sock->maskedaddress);
+				q_strlcpy(datagram_connect_ctx.sock->maskedaddress, datagram_connect_ctx.sock->trueaddress,
+					sizeof(datagram_connect_ctx.sock->maskedaddress));
 				datagram_connect_ctx.sock->lastMessageTime = SetNetTime();
 
 				if (dfunc.Connect(datagram_connect_ctx.newsock, &datagram_connect_ctx.sock->addr) == -1)
