@@ -8770,18 +8770,66 @@ static void Host_Ping_f (void)
 
 	n = Cmd_Argv(1);
 
-	// JPG - check for ping +N // woods #pqlag
-	if (Cmd_Argc() == 2)
+	// JPG - check for ping +N / ping =N and external host ping (local trusted console only) // woods #pqlag
+	if (cmd_source != src_client && !Cmd_IsUntrusted() && Cmd_Argc() == 2)
 	{
-		if (*n == '+')
+		if (*n == '+' || *n == '=')
 		{
+			extern cvar_t pq_lag, cl_ping;
+			const char *val = n + 1;
+			const char *p;
+			int dots = 0, digits = 0;
+			int ms;
+			char canonical[16];
+			qboolean target_mode = (*n == '=');
+
 			if (cls.state != ca_connected)
 			{
-				Con_Printf("You must be connected to a server to use ping +N\n");
+				Con_Printf("You must be connected to a server to use ping %cN\n", *n);
 				return;
 			}
-			
-			Cvar_Set("pq_lag", n + 1);
+
+			for (p = val; *p; p++)
+			{
+				if (*p >= '0' && *p <= '9')
+					digits++;
+				else if (*p == '.' && dots == 0)
+					dots++;
+				else
+				{
+					digits = 0;
+					break;
+				}
+			}
+			if (digits == 0)
+			{
+				Con_Printf("Usage: ping +N or ping =N (0-400 ms)\n");
+				return;
+			}
+
+			{
+				double parsed = strtod(val, NULL);
+				if (!isfinite(parsed) || parsed <= 0.0)
+					ms = 0;
+				else if (parsed >= 400.0)
+					ms = 400;
+				else
+					ms = (int)parsed;
+			}
+			q_snprintf(canonical, sizeof(canonical), "%d", ms);
+
+			if (ms == 0)
+			{
+				if (target_mode && pq_lag.value > 0.0f && cl_ping.value <= 0.0f)
+					Cvar_Set("pq_lag", "0");
+				else if (!target_mode && cl_ping.value > 0.0f && pq_lag.value <= 0.0f)
+					Cvar_Set("cl_ping", "0");
+				else
+					Cvar_Set(target_mode ? "cl_ping" : "pq_lag", "0");
+				return;
+			}
+
+			Cvar_Set(target_mode ? "cl_ping" : "pq_lag", canonical);
 			return;
 		}
 

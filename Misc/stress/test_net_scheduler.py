@@ -252,6 +252,12 @@ static double Host_FrameInterval (void)
 }
 static void SDL_Delay (unsigned ms) { coarse_ms += (int)ms; now_clock += ms / 1000.0; }
 static void SDL_DelayPrecise (Uint64 ns) { precise_ns += ns; now_clock += ns / 1e9; }
+static double mock_lag_delay = 0.0;
+static double mock_next_lag_time = -1.0;
+static qboolean mock_has_queued_lag = false;
+static double CL_GetActiveLagDelay (void) { return pq_lag.value > 0.0f ? pq_lag.value / 1000.0 : mock_lag_delay; }
+static qboolean CL_HasQueuedLagMoves (void) { return mock_has_queued_lag; }
+static double CL_NextLagMoveTime (void) { return mock_next_lag_time; }
 static double Sys_DoubleTime (void) { return now_clock; }
 static int Sys_WaitForInputOrEvent (double timeout_seconds, void *wait_handle) { (void)timeout_seconds; (void)wait_handle; return -1; }
 static qboolean Sys_HasPendingActionInput (void) { return false; }
@@ -325,6 +331,9 @@ static void reset_state (void)
 	host_timescale.value = 0.0f;
 	host_framerate.value = 0.0f;
 	pq_lag.value = 0.0f;
+	mock_lag_delay = 0.0;
+	mock_next_lag_time = -1.0;
+	mock_has_queued_lag = false;
 	cl_lowlatency.value = 0.0f;
 	cls.state = ca_connected;
 	cls.signon = SIGNONS;
@@ -1513,6 +1522,56 @@ static void test_dedicated_ticrate (void)
 	isDedicated = false;
 }
 
+static void test_synthetic_lag_throttle_and_phase (void)
+{
+	/* Capped FPS: wake on the exact next queued move deadline, not a 1 ms poll. */
+	reset_state ();
+	host_maxfps.value = 60.0f;
+	now_clock = 1.000;
+	mock_next_lag_time = 1.0045;
+	Host_Throttle (0.0002);
+	assert (coarse_ms == 0);
+	assert (precise_ns >= 4499999 && precise_ns <= 4500001);
+
+	/* Already-due queued move skips sleeping completely. */
+	reset_state ();
+	host_maxfps.value = 60.0f;
+	now_clock = 1.005;
+	mock_next_lag_time = 1.004;
+	Host_Throttle (0.0002);
+	assert (coarse_ms == 0 && precise_ns == 0);
+
+	/* Uncapped client with a move due in < 1 ms sleeps only to the deadline. */
+	reset_state ();
+	host_maxfps.value = -72.0f;
+	now_clock = 1.000;
+	mock_next_lag_time = 1.0004;
+	Host_Throttle (0.0001);
+	assert (coarse_ms == 0);
+	assert (precise_ns >= 399999 && precise_ns <= 400001);
+
+	/* cl_lowlatency 2 disables steering only when artificial delay or queued moves exist. */
+	reset_state ();
+	cl_lowlatency.value = 2.0f;
+	cl_phase.stable_snaps = 16;
+	cl_phase.srv_interval = 1.0 / 72.0;
+	cl_phase.last_snap_wall = 1.0;
+	cl_phase.pext_est_rtt = 0.020;
+	cl_phase.pext_est_wall = 1.0;
+	mock_lag_delay = 0.020;
+	CL_ComputeSendPhaseCorrection (1.005, 1.0 / 72.0);
+	assert (cl_phase.status == PHASE_OFF_LAG);
+
+	mock_lag_delay = 0.0;
+	mock_has_queued_lag = true;
+	CL_ComputeSendPhaseCorrection (1.005, 1.0 / 72.0);
+	assert (cl_phase.status == PHASE_OFF_LAG);
+
+	mock_has_queued_lag = false;
+	CL_ComputeSendPhaseCorrection (1.005, 1.0 / 72.0);
+	assert (cl_phase.status != PHASE_OFF_LAG);
+}
+
 int main (void)
 {
 	test_dedicated_ticrate ();
@@ -1520,6 +1579,7 @@ int main (void)
 	test_wakeup_wait_effects_and_controller_parity ();
 	test_late_snapshot_monotonic_cmd_timestamps ();
 	test_uncapped_negative_maxfps_throttle ();
+	test_synthetic_lag_throttle_and_phase ();
 	test_button_edge_preservation ();
 	test_idrive_same_frame_opposite_keys ();
 	test_netfps_probe_model ();

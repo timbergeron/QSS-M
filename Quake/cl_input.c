@@ -376,7 +376,8 @@ cvar_t	cl_anglespeedkey = {"cl_anglespeedkey","1.5",CVAR_NONE};
 
 cvar_t	cl_alwaysrun = {"cl_alwaysrun","0",CVAR_ARCHIVE}; // QuakeSpasm -- new always run
 
-cvar_t	pq_lag = { "pq_lag", "0" };			// JPG - synthetic lag // woods #pqlag
+cvar_t	pq_lag = { "pq_lag", "0", CVAR_PROTECTED };		// JPG - synthetic lag (additive ms) // woods #pqlag
+cvar_t	cl_ping = { "cl_ping", "0", CVAR_PROTECTED };	// target total ping (ms, 0 = off) // woods #pqlag
 cvar_t	cl_smartspawn = {"cl_smartspawn", "0", CVAR_ARCHIVE}; // woods #spawntrainer
 
 static qboolean CL_FastNoclipActive(void) // woods #fastnoclip
@@ -639,52 +640,538 @@ void CL_FinishMove(usercmd_t *cmd, qboolean isfinal)
 
 // woods #pqlag
 
-// Room for the longest pq_lag (400 ms) at the fastest move rate (150 Hz) = 60 queued moves.
+// Room for the longest pq_lag / cl_ping (400 ms) at the fastest move rate (150 Hz) = 60 queued moves.
 // 32 overwrote still-queued moves past ~213 ms at 150 Hz, which wrecked the server-measured ping.
 #define LAG_SLOTS	128	// must be a power of two
 #define LAG_MASK	(LAG_SLOTS - 1)
+#define CL_PING_CMD_SLOTS	256	// >1.7 s at 150 Hz; power of two
+#define CL_PING_CMD_MASK	(CL_PING_CMD_SLOTS - 1)
+#define CL_PING_MAX_DELAY	0.400
+#define CL_PING_DEADBAND	0.0015	// 1.5 ms deadband avoids jitter chatter
+#define CL_PING_PEXT_STEP	0.002	// max 2 ms nudge per PEXT2 ack (~144 ms/s at 72 Hz)
+#define CL_PING_EMA_ALPHA	0.125	// ~8-sample EMA for natural RTT
+#define CL_PING_SPIKE_CAP	0.040	// limit single outlier spike pull on natural RTT
+#define CL_PING_SB_BIAS_MAX	0.025	// max ±25 ms slow scoreboard bias trim on PEXT2
 
-sizebuf_t lag_buff[LAG_SLOTS]; // JPG - support for synthetic lag
-byte lag_data[LAG_SLOTS][1024];  // JPG - support for synthetic lag // woods -- 1024 to match CL_SendMove and the maxsize set in CL_SendMove2
-unsigned int lag_head, lag_tail; // JPG - support for synthetic lag
-double lag_sendtime[LAG_SLOTS]; // JPG - support for synthetic lag
+typedef enum
+{
+	LAG_ANNOUNCE_NONE = 0,
+	LAG_ANNOUNCE_ADD,
+	LAG_ANNOUNCE_TARGET
+} lag_announce_mode_t;
+
+static sizebuf_t lag_buff[LAG_SLOTS]; // JPG - support for synthetic lag
+static byte lag_data[LAG_SLOTS][1024];  // JPG - support for synthetic lag // woods -- 1024 to match CL_SendMove
+static unsigned int lag_head, lag_tail; // JPG - support for synthetic lag
+static double lag_sendtime[LAG_SLOTS]; // JPG - support for synthetic lag (Sys_DoubleTime)
 static int lag_seq[LAG_SLOTS]; // woods #netgraph -- movement sequence in each delayed slot, -1 none
+static double lag_last_enqueue; // woods #pqlag -- Sys_DoubleTime of last enqueued move (smooth lag decreases)
+
+static lag_announce_mode_t pq_lag_announced_mode = LAG_ANNOUNCE_NONE;
+static int pq_lag_announced_ms = -1; // last lag value announced on current connection, -1 none
+static qboolean pq_lag_switching = false; // suppresses intermediate off-announce when switching modes
+
+// Outgoing target-ping controller state (cl_ping / ping =N)
+static int cl_ping_cmd_seq[CL_PING_CMD_SLOTS];
+static double cl_ping_cmd_wire[CL_PING_CMD_SLOTS];
+static int cl_ping_last_acked_seq;
+static double cl_ping_natural_rtt;
+static qboolean cl_ping_natural_valid;
+static double cl_ping_last_pext_ack;
+static double cl_ping_delay;
+static double cl_ping_sb_bias;
+static double cl_ping_srv_interval;
+static double cl_ping_last_svtime;
+static int cl_ping_server_ping_ms = -1;
+static double cl_ping_server_ping_wall;
+static double cl_ping_settle_until; // ignore stale scoreboard polls right after a target/mode change
+
+static int CL_LocalPlayerSlot (void)
+{
+	int entnum = cl.realviewentity ? cl.realviewentity : cl.viewentity;
+	if (entnum < 1 || entnum > cl.maxclients)
+		return -1;
+	return entnum - 1;
+}
+
+static void CL_TargetPing_ClearSeqs (void)
+{
+	memset (cl_ping_cmd_seq, 0, sizeof (cl_ping_cmd_seq));
+	memset (cl_ping_cmd_wire, 0, sizeof (cl_ping_cmd_wire));
+	cl_ping_last_acked_seq = 0;
+	cl_ping_last_svtime = 0.0;
+}
+
+static void CL_TargetPing_Reset (void)
+{
+	CL_TargetPing_ClearSeqs ();
+	cl_ping_natural_rtt = 0.0;
+	cl_ping_natural_valid = false;
+	cl_ping_last_pext_ack = 0.0;
+	cl_ping_delay = 0.0;
+	cl_ping_sb_bias = 0.0;
+	cl_ping_srv_interval = 0.0;
+	cl_ping_server_ping_ms = -1;
+	cl_ping_server_ping_wall = 0.0;
+	cl_ping_settle_until = 0.0;
+}
+
+static void CL_TargetPing_SeedDelay (double prev_delay)
+{
+	double target;
+
+	if (cl_ping.value <= 0.0f)
+	{
+		cl_ping_delay = 0.0;
+		cl_ping_sb_bias = 0.0;
+		cl_ping_settle_until = 0.0;
+		return;
+	}
+
+	target = cl_ping.value / 1000.0;
+	if (sv.active)
+	{
+		cl_ping_delay = CLAMP (0.0, target, CL_PING_MAX_DELAY);
+		return;
+	}
+
+	if (!cl_ping_natural_valid && cls.state == ca_connected && !cls.demoplayback)
+	{
+		double ack_rtt = cls.netcon ? NET_QSocketGetMinAckRTT (cls.netcon, Sys_DoubleTime (), 30.0) : 0.0;
+		int slot = CL_LocalPlayerSlot ();
+		if (ack_rtt > 0.0 && ack_rtt < 2.0)
+		{
+			cl_ping_natural_rtt = ack_rtt;
+			cl_ping_natural_valid = true;
+		}
+		else if (cl.scores && slot >= 0)
+		{
+			int sping = cl.scores[slot].ping;
+			if (sping > 0 && sping < 2000)
+			{
+				cl_ping_natural_rtt = q_max (0.0, (sping / 1000.0) - prev_delay);
+				cl_ping_natural_valid = true;
+			}
+		}
+	}
+
+	if (cl_ping_natural_valid)
+		cl_ping_delay = CLAMP (0.0, target - cl_ping_natural_rtt + cl_ping_sb_bias, CL_PING_MAX_DELAY);
+	else
+		cl_ping_delay = 0.0;
+
+	cl_ping_settle_until = Sys_DoubleTime () + 1.0;
+}
+
+static void CL_TargetPing_NoteCmdSent (int seq, double wall_now)
+{
+	int slot;
+
+	if (cls.demoplayback || sv.active || seq <= 0)
+		return;
+	slot = seq & CL_PING_CMD_MASK;
+	cl_ping_cmd_seq[slot] = seq;
+	cl_ping_cmd_wire[slot] = wall_now;
+}
+
+void CL_TargetPing_NoteServerTime (double svtime)
+{
+	if (cls.demoplayback || sv.active)
+		return;
+	if (cl_ping_last_svtime > 0.0 && svtime > cl_ping_last_svtime)
+	{
+		double dt = svtime - cl_ping_last_svtime;
+		if (dt >= 0.004 && dt <= 0.125)
+		{
+			if (cl_ping_srv_interval <= 0.0)
+				cl_ping_srv_interval = dt;
+			else if (dt < cl_ping_srv_interval * 1.5)
+				cl_ping_srv_interval += 0.1 * (dt - cl_ping_srv_interval);
+		}
+	}
+	cl_ping_last_svtime = svtime;
+}
+
+void CL_TargetPing_NoteCmdAck (int seq, double wall_now)
+{
+	int slot;
+	double sample;
+
+	if (cls.demoplayback || sv.active || seq <= cl_ping_last_acked_seq)
+		return;
+	cl_ping_last_acked_seq = seq;
+
+	slot = seq & CL_PING_CMD_MASK;
+	if (cl_ping_cmd_seq[slot] != seq || cl_ping_cmd_wire[slot] <= 0.0)
+		return;
+
+	sample = wall_now - cl_ping_cmd_wire[slot];
+	if (!isfinite (sample) || sample < 0.0 || sample > 2.0)
+		return;
+
+	if (!cl_ping_natural_valid)
+	{
+		cl_ping_natural_rtt = sample;
+		cl_ping_natural_valid = true;
+		if (cl_ping.value > 0.0f)
+			cl_ping_delay = CLAMP (0.0, (cl_ping.value / 1000.0) - cl_ping_natural_rtt + cl_ping_sb_bias, CL_PING_MAX_DELAY);
+	}
+	else
+	{
+		double clamped_sample = q_min (sample, cl_ping_natural_rtt + CL_PING_SPIKE_CAP);
+		cl_ping_natural_rtt += CL_PING_EMA_ALPHA * (clamped_sample - cl_ping_natural_rtt);
+	}
+	cl_ping_last_pext_ack = wall_now;
+
+	if (cl_ping.value > 0.0f)
+	{
+		double target = cl_ping.value / 1000.0;
+		double desired = CLAMP (0.0, target - cl_ping_natural_rtt + cl_ping_sb_bias, CL_PING_MAX_DELAY);
+		double err = desired - cl_ping_delay;
+		if (fabs (err) > CL_PING_DEADBAND)
+		{
+			double step = CLAMP (-CL_PING_PEXT_STEP, err * 0.25, CL_PING_PEXT_STEP);
+			cl_ping_delay = CLAMP (0.0, cl_ping_delay + step, CL_PING_MAX_DELAY);
+		}
+	}
+}
+
+static double CL_TargetPing_ServerDeadbandMs (void)
+{
+	// On high-tickrate servers (<= 20 ms tick, e.g. 72 Hz), 16-sample server
+	// averaging resolves within ~2 ms. On coarse-tick servers (e.g. 20 Hz / 50 ms),
+	// phase-locked moves quantize to whole ticks, so widen past half a tick to
+	// avoid oscillating across tick boundaries.
+	if (cl_ping_srv_interval > 0.020)
+		return q_max (2.0, cl_ping_srv_interval * 550.0);
+	return 2.0;
+}
+
+void CL_TargetPing_NoteServerPing (int slot, int ping_ms)
+{
+	double now;
+	double diff_ms;
+	double deadband_ms;
+
+	if (cls.demoplayback || sv.active || cls.state != ca_connected || cls.signon != SIGNONS)
+		return;
+	if (slot != CL_LocalPlayerSlot ())
+		return;
+	if (ping_ms < 0 || ping_ms > 2000)
+		return;
+
+	now = Sys_DoubleTime ();
+	cl_ping_server_ping_ms = ping_ms;
+	cl_ping_server_ping_wall = now;
+
+	if (cl_ping.value <= 0.0f)
+		return;
+	if (now < cl_ping_settle_until)
+		return; // wait for server's 16-sample ping average to reflect the new delay
+
+	deadband_ms = CL_TargetPing_ServerDeadbandMs ();
+	diff_ms = (double)ping_ms - cl_ping.value;
+
+	if (cl_ping_last_pext_ack > 0.0 && now - cl_ping_last_pext_ack <= 2.0)
+	{
+		// PEXT2/DP7: move acks track natural RTT fast; use scoreboard reports as a
+		// slow, bounded bias trim so observed server ping tracks the target without
+		// chasing coarse-tick quantization.
+		if (fabs (diff_ms) > deadband_ms)
+		{
+			double trim_ms = CLAMP (-3.0, -diff_ms * 0.35, 3.0);
+			if (trim_ms > 0.0 || cl_ping_delay > 0.0)
+			{
+				cl_ping_sb_bias = CLAMP (-CL_PING_SB_BIAS_MAX,
+					cl_ping_sb_bias + trim_ms / 1000.0, CL_PING_SB_BIAS_MAX);
+			}
+		}
+		return;
+	}
+
+	// Classic NQ fallback: estimate natural RTT using the delay that was active
+	// when the server measured ping_ms, BEFORE adjusting cl_ping_delay.
+	{
+		double est_natural = q_max (0.0, (ping_ms / 1000.0) - cl_ping_delay);
+		if (!cl_ping_natural_valid)
+		{
+			cl_ping_natural_rtt = est_natural;
+			cl_ping_natural_valid = true;
+		}
+		else
+			cl_ping_natural_rtt += 0.5 * (est_natural - cl_ping_natural_rtt);
+	}
+
+	if (fabs (diff_ms) > deadband_ms)
+	{
+		double max_step = (cl_ping_srv_interval > 0.020) ? 20.0 : 40.0;
+		double step_ms = CLAMP (-max_step, diff_ms * 0.5, max_step);
+		cl_ping_delay = CLAMP (0.0, cl_ping_delay - step_ms / 1000.0, CL_PING_MAX_DELAY);
+	}
+}
+
+static void CL_PingStatus_f (void)
+{
+	double now = Sys_DoubleTime ();
+	double added_ms = CL_GetActiveLagDelay () * 1000.0;
+	unsigned int queued = lag_head - lag_tail;
+	const char *feedback = "none";
+
+	if (sv.active)
+		feedback = "loopback";
+	else if (cl_ping_last_pext_ack > 0.0 && now - cl_ping_last_pext_ack <= 2.0)
+		feedback = (cl_ping_server_ping_ms >= 0 && now - cl_ping_server_ping_wall <= 15.0)
+			? "PEXT2 + scoreboard trim" : "PEXT2";
+	else if (cl_ping_server_ping_ms >= 0 && now - cl_ping_server_ping_wall <= 15.0)
+		feedback = "scoreboard";
+
+	if (cl_ping.value > 0.0f)
+		Con_Printf ("Mode              : target (cl_ping =%d ms)\n", (int)cl_ping.value);
+	else if (pq_lag.value > 0.0f)
+		Con_Printf ("Mode              : additive (pq_lag +%d ms)\n", (int)pq_lag.value);
+	else
+		Con_Printf ("Mode              : OFF\n");
+
+	if (cls.state != ca_connected || cls.demoplayback)
+	{
+		Con_Printf ("Session           : not connected\n");
+		return;
+	}
+
+	if (sv.active)
+		Con_Printf ("Natural RTT       : 0.0 ms (local server)\n");
+	else if (cl_ping_natural_valid)
+		Con_Printf ("Natural RTT       : %.1f ms\n", cl_ping_natural_rtt * 1000.0);
+	else
+		Con_Printf ("Natural RTT       : measuring...\n");
+
+	if (cl_ping.value > 0.0f && !sv.active && cl_ping_natural_valid &&
+		cl_ping_natural_rtt * 1000.0 >= cl_ping.value && added_ms <= 0.05)
+		Con_Printf ("Added delay       : 0.0 ms (natural RTT already >= target)\n");
+	else
+		Con_Printf ("Added delay       : %.1f ms\n", added_ms);
+
+	if (cl_ping.value > 0.0f && fabs (cl_ping_sb_bias) >= 0.0005)
+		Con_Printf ("Scoreboard trim   : %+.1f ms\n", cl_ping_sb_bias * 1000.0);
+	if (cl_ping_server_ping_ms >= 0 && now - cl_ping_server_ping_wall <= 15.0)
+		Con_Printf ("Server ping       : %d ms\n", cl_ping_server_ping_ms);
+	if (cl_ping_srv_interval > 0.0)
+		Con_Printf ("Server tickrate   : %.1f Hz\n", 1.0 / cl_ping_srv_interval);
+	Con_Printf ("Queued moves      : %u\n", queued);
+	Con_Printf ("Feedback          : %s\n", feedback);
+}
+
+double CL_GetActiveLagDelay (void)
+{
+	if (pq_lag.value > 0.0f)
+		return CLAMP (0.0, pq_lag.value / 1000.0, CL_PING_MAX_DELAY);
+	if (cl_ping.value > 0.0f)
+	{
+		if (sv.active)
+			return CLAMP (0.0, cl_ping.value / 1000.0, CL_PING_MAX_DELAY);
+		return CLAMP (0.0, cl_ping_delay, CL_PING_MAX_DELAY);
+	}
+	return 0.0;
+}
+
+static void CL_AnnounceSyntheticLag (lag_announce_mode_t mode, int ms)
+{
+	const char *prefix;
+
+	if (cls.state != ca_connected || cls.demoplayback || cls.signon != SIGNONS)
+		return;
+	prefix = (mode == LAG_ANNOUNCE_TARGET) ? "=" : "+";
+	Cbuf_AddText (va ("say \"%cping %s%d%c\"\n", 157, prefix, ms, 159));
+	pq_lag_announced_mode = (ms > 0) ? mode : LAG_ANNOUNCE_NONE;
+	pq_lag_announced_ms = ms;
+}
+
+void CL_AnnouncePQLagOnSpawn (void)
+{
+	int add_ms = (int)pq_lag.value;
+	int target_ms = (int)cl_ping.value;
+
+	if (cls.state != ca_connected || cls.demoplayback || cls.signon != SIGNONS)
+		return;
+
+	if (target_ms > 0)
+	{
+		CL_TargetPing_SeedDelay (cl_ping_delay);
+		if (pq_lag_announced_mode != LAG_ANNOUNCE_TARGET || pq_lag_announced_ms != target_ms)
+			CL_AnnounceSyntheticLag (LAG_ANNOUNCE_TARGET, target_ms);
+	}
+	else if (add_ms > 0)
+	{
+		if (pq_lag_announced_mode != LAG_ANNOUNCE_ADD || pq_lag_announced_ms != add_ms)
+			CL_AnnounceSyntheticLag (LAG_ANNOUNCE_ADD, add_ms);
+	}
+	else
+	{
+		pq_lag_announced_mode = LAG_ANNOUNCE_NONE;
+		pq_lag_announced_ms = 0;
+	}
+}
+
+static int CL_ClampLagMs (cvar_t *var, qboolean *reentered)
+{
+	int clamped;
+	char canonical[16];
+
+	if (!isfinite (var->value) || var->value <= 0.0f)
+		clamped = 0;
+	else if (var->value >= 400.0f)
+		clamped = 400;
+	else
+		clamped = (int)var->value;
+
+	q_snprintf (canonical, sizeof (canonical), "%d", clamped);
+	if (!isfinite (var->value) || strcmp (var->string, canonical) != 0)
+	{
+		Cvar_SetQuick (var, canonical);
+		*reentered = true;
+		return clamped;
+	}
+	*reentered = false;
+	return clamped;
+}
+
+static void CL_PQLag_Changed (cvar_t *var)
+{
+	qboolean reentered = false;
+	int clamped = CL_ClampLagMs (var, &reentered);
+
+	if (reentered)
+		return;
+	if (pq_lag_switching)
+		return;
+
+	if (clamped > 0 && cl_ping.value != 0.0f)
+	{
+		pq_lag_switching = true;
+		Cvar_SetQuick (&cl_ping, "0");
+		cl_ping_delay = 0.0;
+		cl_ping_sb_bias = 0.0;
+		pq_lag_switching = false;
+	}
+
+	if (clamped == 0 && cl_ping.value <= 0.0f)
+		CL_FlushLagMoves ();
+
+	if (cls.state == ca_connected && !cls.demoplayback && cls.signon == SIGNONS)
+	{
+		if (clamped > 0)
+		{
+			if (pq_lag_announced_mode != LAG_ANNOUNCE_ADD || pq_lag_announced_ms != clamped)
+				CL_AnnounceSyntheticLag (LAG_ANNOUNCE_ADD, clamped);
+		}
+		else if (pq_lag_announced_ms > 0)
+			CL_AnnounceSyntheticLag (LAG_ANNOUNCE_ADD, 0);
+	}
+}
+
+static void CL_PingTarget_Changed (cvar_t *var)
+{
+	qboolean reentered = false;
+	int clamped = CL_ClampLagMs (var, &reentered);
+	double prev_delay;
+
+	if (reentered)
+		return;
+	if (pq_lag_switching)
+		return;
+
+	prev_delay = (pq_lag.value > 0.0f) ? CLAMP (0.0, pq_lag.value / 1000.0, CL_PING_MAX_DELAY) : cl_ping_delay;
+
+	if (clamped > 0 && pq_lag.value != 0.0f)
+	{
+		pq_lag_switching = true;
+		Cvar_SetQuick (&pq_lag, "0");
+		pq_lag_switching = false;
+	}
+
+	if (clamped > 0)
+		CL_TargetPing_SeedDelay (prev_delay);
+	else
+	{
+		cl_ping_delay = 0.0;
+		cl_ping_sb_bias = 0.0;
+		cl_ping_settle_until = 0.0;
+		if (pq_lag.value <= 0.0f)
+			CL_FlushLagMoves ();
+	}
+
+	if (cls.state == ca_connected && !cls.demoplayback && cls.signon == SIGNONS)
+	{
+		if (clamped > 0)
+		{
+			if (pq_lag_announced_mode != LAG_ANNOUNCE_TARGET || pq_lag_announced_ms != clamped)
+				CL_AnnounceSyntheticLag (LAG_ANNOUNCE_TARGET, clamped);
+		}
+		else if (pq_lag_announced_ms > 0)
+			CL_AnnounceSyntheticLag (LAG_ANNOUNCE_TARGET, 0);
+	}
+}
 
 /* JPG - this function sends delayed move messages
 ==============
 CL_SendLagMove
 ==============
 */
-static void CL_SendQueuedLagMoves(qboolean all)
+static void CL_SendQueuedLagMoves (qboolean all)
 {
-	if (cls.demoplayback || (cls.state != ca_connected) /* || (cls.signon != SIGNONS)*/)
+	double now;
+
+	if (cls.demoplayback || (cls.state != ca_connected))
+		return;
+	if (lag_head == lag_tail)
 		return;
 
-	while ((lag_tail < lag_head) && (all || lag_sendtime[lag_tail & LAG_MASK] <= realtime))
+	now = Sys_DoubleTime ();
+	while ((lag_head != lag_tail) && (all || lag_sendtime[lag_tail & LAG_MASK] <= now))
 	{
 		unsigned int lag_index = lag_tail++ & LAG_MASK;
 		if (cl.movemessages <= 2)
 		{
 			lag_head = lag_tail = 0;  // JPG - hack: if cl.movemessages has been reset, we should reset these too
-			continue;	// return -> continue
+			lag_last_enqueue = 0.0;
+			return;
 		}
 		if (!lag_buff[lag_index].cursize)
 			continue;
 
-		if (NET_SendUnreliableMessage(cls.netcon, &lag_buff[lag_index]) == -1)
+		if (NET_SendUnreliableMessage (cls.netcon, &lag_buff[lag_index]) == -1)
 		{
-			Con_Printf("CL_SendMove: lost server connection\n");
-			CL_Disconnect();
+			Con_Printf ("CL_SendMove: lost server connection\n");
+			CL_Disconnect ();
 			return;
 		}
-		else if (netdiag_active && lag_seq[lag_index] >= 0) // woods #netgraph -- actual wire time, after pq_lag
-			NetDiag_CmdSent (lag_seq[lag_index]);
+		else if (lag_seq[lag_index] >= 0)
+		{
+			double sent_now = Sys_DoubleTime ();
+			CL_TargetPing_NoteCmdSent (lag_seq[lag_index], sent_now);
+			if (cl_lowlatency.value > 0)
+				CL_NoteCmdSent (lag_seq[lag_index], sent_now);
+			if (netdiag_active) // woods #netgraph -- actual wire time, after pq_lag
+				NetDiag_CmdSent (lag_seq[lag_index]);
+		}
 	}
 }
 
-void CL_SendLagMove(void)
+void CL_SendLagMove (void)
 {
 	CL_SendQueuedLagMoves (false);
+}
+
+qboolean CL_HasQueuedLagMoves (void)
+{
+	return lag_head != lag_tail;
+}
+
+double CL_NextLagMoveTime (void)
+{
+	if (lag_head == lag_tail || cls.demoplayback || cls.state != ca_connected)
+		return -1.0;
+	return lag_sendtime[lag_tail & LAG_MASK];
 }
 
 /*
@@ -696,15 +1183,25 @@ any undelayed move: dropping them would lose those inputs, and leaving them
 would send them stale (after newer moves) once lag is switched back on.
 ==============
 */
-void CL_FlushLagMoves(void)
+void CL_FlushLagMoves (void)
 {
-	if (lag_tail < lag_head)
+	if (lag_head != lag_tail)
 		CL_SendQueuedLagMoves (true);
 }
 
-void CL_ResetLagMoves(void)
+void CL_ClearLagMoves (void)
 {
-	lag_head = lag_tail = 0;	// a new connection must never send the old one's moves
+	lag_head = lag_tail = 0;	// a new map must never send the old map's moves
+	lag_last_enqueue = 0.0;
+	CL_TargetPing_ClearSeqs ();	// cl.movemessages resets to 0 on map change
+}
+
+void CL_ResetLagMoves (void)
+{
+	CL_ClearLagMoves ();		// a new connection must never send the old one's moves
+	CL_TargetPing_Reset ();		// fresh natural-RTT estimate for the next server
+	pq_lag_announced_mode = LAG_ANNOUNCE_NONE;
+	pq_lag_announced_ms = -1;	// announce carried-over lag once spawned on next server
 }
 
 /*
@@ -712,20 +1209,21 @@ void CL_ResetLagMoves(void)
 CL_SendMove
 ==============
 */
-void CL_SendMove(const usercmd_t* cmd)
+void CL_SendMove (const usercmd_t *cmd)
 {
 	unsigned int	i;
 	sizebuf_t		buf;
 	byte			data[1024];
+	int				move_seq = -1;
 
-	buf.maxsize = sizeof(data);
+	buf.maxsize = sizeof (data);
 	buf.cursize = 0;
 	buf.data = data;
 
 	for (i = 0; i < cl.ackframes_count; i++)
 	{
-		MSG_WriteByte(&buf, clcdp_ackframe);
-		MSG_WriteLong(&buf, cl.ackframes[i]);
+		MSG_WriteByte (&buf, clcdp_ackframe);
+		MSG_WriteLong (&buf, cl.ackframes[i]);
 	}
 	cl.ackframes_count = 0;
 
@@ -737,43 +1235,43 @@ void CL_SendMove(const usercmd_t* cmd)
 		//
 		// send the movement message
 		//
-		MSG_WriteByte(&buf, clc_move);
+		MSG_WriteByte (&buf, clc_move);
 
 		if (cl.protocol == PROTOCOL_VERSION_DP7)
 		{
 			if (0)
 			{
-				MSG_WriteLong(&buf, 0);
-				MSG_WriteFloat(&buf, cl.mtime[0]);	// so server can get ping times
+				MSG_WriteLong (&buf, 0);
+				MSG_WriteFloat (&buf, cl.mtime[0]);	// so server can get ping times
 			}
 			else
 			{
-				MSG_WriteLong(&buf, cl.movemessages);
-				MSG_WriteFloat(&buf, cmd->servertime);	// for input timing
+				MSG_WriteLong (&buf, cl.movemessages);
+				MSG_WriteFloat (&buf, cmd->servertime);	// for input timing
 			}
 		}
 		else if (cl.protocol_pext2 & PEXT2_PREDINFO)
 		{
-			MSG_WriteShort(&buf, cl.movemessages & 0xffff);	//server will ack this once it has been applied to the player's entity state
-			MSG_WriteFloat(&buf, cmd->servertime);	// so server can get cmd timing (pings will be calculated by entframe acks).
+			MSG_WriteShort (&buf, cl.movemessages & 0xffff);	//server will ack this once it has been applied to the player's entity state
+			MSG_WriteFloat (&buf, cmd->servertime);	// so server can get cmd timing (pings will be calculated by entframe acks).
 		}
 		else
-			MSG_WriteFloat(&buf, cl.mtime[0]);	// so server can get ping times
+			MSG_WriteFloat (&buf, cl.mtime[0]);	// so server can get ping times
 
 		for (i = 0; i < 3; i++)
 			//johnfitz -- 16-bit angles for PROTOCOL_FITZQUAKE
 			//spike -- nq+bjp3 use 8bit angles. all other supported protocols use 16bit ones.
 			//spike -- proquake servers bump client->server angles up to at least 16bit. this is safe because it only happens when both client+server advertise it, and because it never actually gets recorded into demos anyway.
 			//spike -- predinfo also always means 16bit angles, even if for some reason the server doesn't advertise proquake (like dp).
-			if ((cl.protocol == PROTOCOL_NETQUAKE || cl.protocol == PROTOCOL_VERSION_BJP3) && !NET_QSocketGetProQuakeAngleHack(cls.netcon) && !(cl.protocol_pext2 & PEXT2_PREDINFO))
-				MSG_WriteAngle(&buf, cl.viewangles[i], cl.protocolflags);
+			if ((cl.protocol == PROTOCOL_NETQUAKE || cl.protocol == PROTOCOL_VERSION_BJP3) && !NET_QSocketGetProQuakeAngleHack (cls.netcon) && !(cl.protocol_pext2 & PEXT2_PREDINFO))
+				MSG_WriteAngle (&buf, cl.viewangles[i], cl.protocolflags);
 			else
-				MSG_WriteAngle16(&buf, cl.viewangles[i], cl.protocolflags);
+				MSG_WriteAngle16 (&buf, cl.viewangles[i], cl.protocolflags);
 		//johnfitz
 
-		MSG_WriteShort(&buf, cmd->forwardmove);
-		MSG_WriteShort(&buf, cmd->sidemove);
-		MSG_WriteShort(&buf, cmd->upmove);
+		MSG_WriteShort (&buf, cmd->forwardmove);
+		MSG_WriteShort (&buf, cmd->sidemove);
+		MSG_WriteShort (&buf, cmd->upmove);
 
 		if (cl.protocol_pext2 & PEXT2_PRYDONCURSOR)
 		{
@@ -784,33 +1282,33 @@ void CL_SendMove(const usercmd_t* cmd)
 				cmd->cursor_impact[0] || cmd->cursor_impact[1] || cmd->cursor_impact[2] ||
 				cmd->cursor_entitynumber)
 				bits |= (1u << 31);
-			MSG_WriteLong(&buf, bits);
+			MSG_WriteLong (&buf, bits);
 		}
 		else if (cl.protocol == PROTOCOL_VERSION_DP7)
 		{
-			MSG_WriteLong(&buf, bits);
+			MSG_WriteLong (&buf, bits);
 			bits |= (1u << 31);
 		}
 		else
-			MSG_WriteByte(&buf, bits);
-		MSG_WriteByte(&buf, cmd->impulse);
+			MSG_WriteByte (&buf, bits);
+		MSG_WriteByte (&buf, cmd->impulse);
 		if (bits & (1u << 30))
-			MSG_WriteLong(&buf, cmd->weapon);
+			MSG_WriteLong (&buf, cmd->weapon);
 		if (bits & (1u << 31))
 		{
-			MSG_WriteShort(&buf, cmd->cursor_screen[0] * 32767);
-			MSG_WriteShort(&buf, cmd->cursor_screen[1] * 32767);
-			MSG_WriteFloat(&buf, cmd->cursor_start[0]);	//start (view pos)
-			MSG_WriteFloat(&buf, cmd->cursor_start[1]);
-			MSG_WriteFloat(&buf, cmd->cursor_start[2]);
-			MSG_WriteFloat(&buf, cmd->cursor_impact[0]);	//impact
-			MSG_WriteFloat(&buf, cmd->cursor_impact[1]);
-			MSG_WriteFloat(&buf, cmd->cursor_impact[2]);
-			MSG_WriteEntity(&buf, cmd->cursor_entitynumber, cl.protocol_pext2);
+			MSG_WriteShort (&buf, cmd->cursor_screen[0] * 32767);
+			MSG_WriteShort (&buf, cmd->cursor_screen[1] * 32767);
+			MSG_WriteFloat (&buf, cmd->cursor_start[0]);	//start (view pos)
+			MSG_WriteFloat (&buf, cmd->cursor_start[1]);
+			MSG_WriteFloat (&buf, cmd->cursor_start[2]);
+			MSG_WriteFloat (&buf, cmd->cursor_impact[0]);	//impact
+			MSG_WriteFloat (&buf, cmd->cursor_impact[1]);
+			MSG_WriteFloat (&buf, cmd->cursor_impact[2]);
+			MSG_WriteEntity (&buf, cmd->cursor_entitynumber, cl.protocol_pext2);
 		}
 		in_impulse = 0;
 
-		cl.movecmds[(cl.movemessages++)&MOVECMDS_MASK] = *cmd;
+		cl.movecmds[(cl.movemessages++) & MOVECMDS_MASK] = *cmd;
 
 	//
 	// allways dump the first two message, because it may contain leftover inputs
@@ -819,13 +1317,16 @@ void CL_SendMove(const usercmd_t* cmd)
 		if (cl.movemessages <= 2)
 		{
 			buf.cursize = dump;	//don't actually send it...
-			cl.movecmds[(cl.movemessages-1)&MOVECMDS_MASK].seconds = 0;	//and don't predict forwards. should fix prediction going weird at the start of the map.
+			cl.movecmds[(cl.movemessages - 1) & MOVECMDS_MASK].seconds = 0;	//and don't predict forwards. should fix prediction going weird at the start of the map.
 		}
 		else
-			S_Voip_Transmit(clcfte_voicechat, &buf);/*Spike: Add voice data*/
+		{
+			move_seq = cl.movemessages - 1;
+			S_Voip_Transmit (clcfte_voicechat, &buf);/*Spike: Add voice data*/
+		}
 	}
 	else
-		S_Voip_Transmit(clcfte_voicechat, NULL);/*Spike: Add voice data (with cl_voip_test anyway)*/
+		S_Voip_Transmit (clcfte_voicechat, NULL);/*Spike: Add voice data (with cl_voip_test anyway)*/
 
 	//fixme: nops if we're still connecting, or something.
 
@@ -835,158 +1336,57 @@ void CL_SendMove(const usercmd_t* cmd)
 	if (cls.demoplayback || !buf.cursize)
 		return;
 
-	if (NET_SendUnreliableMessage(cls.netcon, &buf) == -1)
+	if (cl_ping.value > 0.0f && !sv.active && cls.signon == SIGNONS)
+		Sbar_PollScoreboardPings ();
+
 	{
-		Con_Printf("CL_SendMove: lost server connection\n");
-		CL_Disconnect();
-	}
-	else if (cmd && cl.movemessages > 2)
-	{
-		if (cl_lowlatency.value > 0)
-			CL_NoteCmdSent (cl.movemessages - 1, Sys_DoubleTime ());
-		if (netdiag_active) // woods #netgraph
-			NetDiag_CmdSent (cl.movemessages - 1);
-	}
-}
-
-/*
-==============
-CL_SendMove2 - woods modified for #pqlag
-==============
-*/
-void CL_SendMove2 (const usercmd_t *cmd)
-{
-	unsigned int	i;
-	sizebuf_t* buf;	// JPG - turned into a pointer (made corresponding changes below) 
-	//byte		data[1024];
-
-	if (lag_head - lag_tail >= LAG_SLOTS)	// never reuse a slot that hasn't gone out yet; drop the oldest instead
-		lag_tail++;
-	buf = &lag_buff[lag_head & LAG_MASK];
-	buf->maxsize = 1024;
-	buf->cursize = 0;
-	buf->data = lag_data[lag_head & LAG_MASK]; // JPG - added head index
-	lag_sendtime[lag_head++ & LAG_MASK] = realtime + (pq_lag.value / 1000.0);
-	lag_seq[(lag_head - 1) & LAG_MASK] = -1; // woods #netgraph -- set below once a move is written
-
-	for (i = 0; i < cl.ackframes_count; i++)
-	{
-		MSG_WriteByte(buf, clcdp_ackframe);
-		MSG_WriteLong(buf, cl.ackframes[i]);
-	}
-	cl.ackframes_count = 0;
-
-	if (cmd)
-	{
-		int dump = buf->cursize;
-		unsigned int bits = cmd->buttons;
-
-	//
-	// send the movement message
-	//
-		MSG_WriteByte (buf, clc_move);
-
-		if (cl.protocol == PROTOCOL_VERSION_DP7)
+		double lag_delay = CL_GetActiveLagDelay ();
+		if (lag_delay > 0.0 && cls.signon == SIGNONS && cl.movemessages > 2)
 		{
-			if (0)
+			double now = Sys_DoubleTime ();
+			double due = now + lag_delay;
+			unsigned int slot;
+
+			if (lag_head != lag_tail)
 			{
-				MSG_WriteLong(buf, 0);
-				MSG_WriteFloat (buf, cl.mtime[0]);	// so server can get ping times
+				double prev_due = lag_sendtime[(lag_head - 1) & LAG_MASK];
+				double dt = (lag_last_enqueue > 0.0 && now >= lag_last_enqueue) ? (now - lag_last_enqueue) : 0.0;
+				double min_due = prev_due + CLAMP (0.0, dt, 0.1) * 0.5;
+				if (due < min_due)
+					due = min_due;	// preserve spacing when lag is lowered so queued moves don't burst out together
 			}
-			else
-			{
-				MSG_WriteLong(buf, cl.movemessages);
-				MSG_WriteFloat (buf, cmd->servertime);	// for input timing
-			}
-		}
-		else if (cl.protocol_pext2 & PEXT2_PREDINFO)
-		{
-			MSG_WriteShort(buf, cl.movemessages&0xffff);	//server will ack this once it has been applied to the player's entity state
-			MSG_WriteFloat (buf, cmd->servertime);	// so server can get cmd timing (pings will be calculated by entframe acks).
-		}
-		else
-			MSG_WriteFloat (buf, cl.mtime[0]);	// so server can get ping times
+			lag_last_enqueue = now;
 
-		for (i=0 ; i<3 ; i++)
-			//johnfitz -- 16-bit angles for PROTOCOL_FITZQUAKE
-			//spike -- nq+bjp3 use 8bit angles. all other supported protocols use 16bit ones.
-			//spike -- proquake servers bump client->server angles up to at least 16bit. this is safe because it only happens when both client+server advertise it, and because it never actually gets recorded into demos anyway.
-			//spike -- predinfo also always means 16bit angles, even if for some reason the server doesn't advertise proquake (like dp).
-			if ((cl.protocol == PROTOCOL_NETQUAKE || cl.protocol == PROTOCOL_VERSION_BJP3) && !NET_QSocketGetProQuakeAngleHack(cls.netcon) && !(cl.protocol_pext2 & PEXT2_PREDINFO))
-				MSG_WriteAngle (buf, cl.viewangles[i], cl.protocolflags);
-			else
-				MSG_WriteAngle16 (buf, cl.viewangles[i], cl.protocolflags);
-			//johnfitz
+			if (lag_head - lag_tail >= LAG_SLOTS)	// never reuse a slot that hasn't gone out yet; drop the oldest instead
+				lag_tail++;
 
-		MSG_WriteShort (buf, cmd->forwardmove);
-		MSG_WriteShort (buf, cmd->sidemove);
-		MSG_WriteShort (buf, cmd->upmove);
+			slot = lag_head++ & LAG_MASK;
+			lag_buff[slot].maxsize = sizeof (lag_data[slot]);
+			lag_buff[slot].cursize = buf.cursize;
+			lag_buff[slot].data = lag_data[slot];
+			memcpy (lag_data[slot], buf.data, buf.cursize);
+			lag_sendtime[slot] = due;
+			lag_seq[slot] = move_seq;
 
-		if (cl.protocol_pext2 & PEXT2_PRYDONCURSOR)
-		{
-			if (cmd->weapon)
-				bits |= (1u<<30);
-			if (cmd->cursor_screen[0] || cmd->cursor_screen[1] ||
-				cmd->cursor_start[0] || cmd->cursor_start[1] || cmd->cursor_start[2] ||
-				cmd->cursor_impact[0] || cmd->cursor_impact[1] || cmd->cursor_impact[2] ||
-				cmd->cursor_entitynumber)
-				bits |= (1u<<31);
-			MSG_WriteLong (buf, bits);
+			CL_SendLagMove ();
+			return;
 		}
-		else if (cl.protocol == PROTOCOL_VERSION_DP7)
-		{
-			MSG_WriteLong (buf, bits);
-			bits |= (1u<<31);
-		}
-		else
-			MSG_WriteByte (buf, bits);
-		MSG_WriteByte (buf, cmd->impulse);
-		if (bits & (1u<<30))
-			MSG_WriteLong (buf, cmd->weapon);
-		if (bits & (1u<<31))
-		{
-			MSG_WriteShort(buf, cmd->cursor_screen[0] * 32767);
-			MSG_WriteShort(buf, cmd->cursor_screen[1] * 32767);
-			MSG_WriteFloat(buf, cmd->cursor_start[0]);	//start (view pos)
-			MSG_WriteFloat(buf, cmd->cursor_start[1]);
-			MSG_WriteFloat(buf, cmd->cursor_start[2]);
-			MSG_WriteFloat(buf, cmd->cursor_impact[0]);	//impact
-			MSG_WriteFloat(buf, cmd->cursor_impact[1]);
-			MSG_WriteFloat(buf, cmd->cursor_impact[2]);
-			MSG_WriteEntity(buf, cmd->cursor_entitynumber, cl.protocol_pext2);
-		}
-		in_impulse = 0;
-
-		cl.movecmds[cl.movemessages&MOVECMDS_MASK] = *cmd;
-
-	//
-	// allways dump the first two message, because it may contain leftover inputs
-	// from the last level
-	//
-		lag_seq[(lag_head - 1) & LAG_MASK] = cl.movemessages >= 2 ? cl.movemessages : -1; // woods #netgraph -- this move's sequence, once it's sent for real
-		if (++cl.movemessages <= 2)
-			buf->cursize = dump;
-		else
-			S_Voip_Transmit(clcfte_voicechat, buf);/*Spike: Add voice data*/
 	}
-	else
-		S_Voip_Transmit(clcfte_voicechat, NULL);/*Spike: Add voice data (with cl_voip_test anyway)*/
 
-	//fixme: nops if we're still connecting, or something.
-
-	//
-	// deliver the message
-	//
-	if (cls.demoplayback || !buf->cursize)
-		return;
-
-	/*if (NET_SendUnreliableMessage(cls.netcon, buf) == -1)
+	if (NET_SendUnreliableMessage (cls.netcon, &buf) == -1)
 	{
 		Con_Printf ("CL_SendMove: lost server connection\n");
 		CL_Disconnect ();
-	}*/
-
-	CL_SendLagMove();
+	}
+	else if (move_seq >= 0)
+	{
+		double now = Sys_DoubleTime ();
+		CL_TargetPing_NoteCmdSent (move_seq, now);
+		if (cl_lowlatency.value > 0)
+			CL_NoteCmdSent (move_seq, now);
+		if (netdiag_active) // woods #netgraph
+			NetDiag_CmdSent (move_seq);
+	}
 }
 
 /*
@@ -1045,8 +1445,12 @@ void CL_InitInput (void)
 	Cmd_AddCommand ("-klook", IN_KLookUp);
 	Cmd_AddCommand ("+mlook", IN_MLookDown);
 	Cmd_AddCommand ("-mlook", IN_MLookUp);
+	Cmd_AddCommand ("cl_ping_status", CL_PingStatus_f);
 
 	Cvar_RegisterVariable (&pq_lag); // JPG - synthetic lag // woods #pqlag
+	Cvar_SetCallback (&pq_lag, CL_PQLag_Changed); // woods #pqlag
+	Cvar_RegisterVariable (&cl_ping); // target total ping (ms) // woods #pqlag
+	Cvar_SetCallback (&cl_ping, CL_PingTarget_Changed); // woods #pqlag
 	Cvar_RegisterVariable (&cl_iDrive); // woods #idrive
 
 	Wheel_Init ();

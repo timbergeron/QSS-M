@@ -138,7 +138,6 @@ devstats_t dev_stats, dev_peakstats;
 overflowtimes_t dev_overflows; //this stores the last time overflow messages were displayed, not the last time overflows occured
 
 extern cvar_t	sv_modvote;
-extern cvar_t	pq_lag; // woods
 extern char	lastmphost[NET_NAMELEN]; // woods - connected server address
 extern char demoplaying[MAX_OSPATH]; // woods for window title
 
@@ -2974,14 +2973,23 @@ void Host_Throttle (double elapsed)
 		return;
 	if (interval <= 0)
 	{
+		double next_lag = CL_NextLagMoveTime ();
+		double lag_rem = (next_lag >= 0.0) ? (next_lag - Sys_DoubleTime ()) : -1.0;
+		if (next_lag >= 0.0 && lag_rem <= 0.0)
+			return;
 		if (remote_wakeup)
 		{
 			double net_rem = host_netinterval - (host_net_accumtime + elapsed);
+			if (next_lag >= 0.0 && lag_rem < net_rem)
+				net_rem = lag_rem;
 			if (net_rem > 0)
 				SDL_DelayPrecise ((Uint64)ceil (q_min (0.001, net_rem) * 1000000000.0));
 			return;
 		}
-		SDL_Delay (1); // retain the uncapped client's sys_throttle behavior
+		if (next_lag >= 0.0 && lag_rem < 0.001)
+			SDL_DelayPrecise ((Uint64)ceil (lag_rem * 1000000000.0));
+		else
+			SDL_Delay (1); // retain the uncapped client's sys_throttle behavior
 		return;
 	}
 
@@ -2992,9 +3000,18 @@ void Host_Throttle (double elapsed)
 		if (net_rem < remaining)
 			remaining = net_rem;
 	}
-	// Rejected frames also send queued moves when synthetic lag is enabled.
-	if (pq_lag.value)
-		remaining = q_min (remaining, 0.001);
+	// Wake up on time for the oldest queued synthetic-lag move.
+	{
+		double next_lag = CL_NextLagMoveTime ();
+		if (next_lag >= 0.0)
+		{
+			double lag_rem = next_lag - Sys_DoubleTime ();
+			if (lag_rem <= 0.0)
+				return;
+			if (lag_rem < remaining)
+				remaining = lag_rem;
+		}
+	}
 	if (NET_PortPingProbe_IsPairing ())
 		remaining = q_min (remaining, 0.001);
 	if (remaining > 0)
@@ -4560,11 +4577,8 @@ void _Host_Frame (double time)
 		host_last_wait_wake = 0;
 
 		// JPG - if we're not doing a frame, still check for lagged moves to send // woods #pqlag
-		if (pq_lag.value)
-		{ 
-			if (!sv.active && (cl.movemessages > 2))
-				CL_SendLagMove ();
-		}
+		if (!isDedicated && CL_HasQueuedLagMoves ())
+			CL_SendLagMove ();
 		if (!Host_TryRemoteNetWakeup () && wake)
 			Host_TryRemoteEventPump (wake);
 		if (NET_PortPingProbe_IsPairing () && !isDedicated &&
@@ -4578,6 +4592,8 @@ void _Host_Frame (double time)
 	host_last_wait_wake = 0;
 	host_early_wake_streak = 0;
 	host_framestart = Sys_DoubleTime ();
+	if (!isDedicated && CL_HasQueuedLagMoves ()) // woods #pqlag -- drain due moves on accepted frames too (fixes uncapped FPS overshoot)
+		CL_SendLagMove ();
 	if (!isDedicated) // woods  -- don't call the input functions in dedicated servers (vkquake)
 	{ 
 		Host_NetfpsProbe_Frame ();

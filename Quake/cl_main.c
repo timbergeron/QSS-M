@@ -221,7 +221,6 @@ extern cvar_t	r_lerpmodels, r_lerpmove; //johnfitz
 extern float	host_netinterval;	//Spike
 
 extern cvar_t	allow_download; // woods #ftehack
-extern cvar_t	pq_lag; // woods
 extern cvar_t	sv_mapcrc; // woods #mapcrc
 extern int		ctfpubflagprecache; // woods #ctfpubmodels
 extern int		ctfpubhookprecache; // woods #ctfpubmodels
@@ -547,6 +546,7 @@ void CL_ClearState (void)
 	cl_last_advance_realtime = 0.0;
 	cl_last_render_time = 0.0;
 	memset (&cl_phase, 0, sizeof (cl_phase));
+	CL_ClearLagMoves (); // woods #pqlag -- never send old-map moves on the new map
 	SCR_CenterPrintClear ();	// covers disconnect -> playdemo; a plain disconnect keeps a kick reason readable
 	SCR_ClearDamageNumbers (); // woods #damagenumbers
 	memset (&cl_csqcstatus, 0, sizeof (cl_csqcstatus));	// cl_status mustn't show the last server's csqc during signon
@@ -1334,6 +1334,7 @@ void CL_SignonReply (void)
 		cl.match_pause_time = 0; // woods
 
 		cl.realviewentity = cl.viewentity; // woods -- eyecam reports wrong viewentity, lets record real one
+		CL_AnnouncePQLagOnSpawn (); // woods #pqlag -- announce carried-over lag once spawned
 
 		strncpy(cl.observer, "n", sizeof(cl.observer));
 
@@ -1749,23 +1750,28 @@ static qboolean CL_LerpEntity(entity_t *ent, vec3_t org, vec3_t ang, float frac,
 		pmove.skipent = -(int)(ent-cl.entities);
 		World_AddEntsToPmove(NULL, bounds);
 
-		j = cl.ackedmovemessages+1;
-		if (j < cl.movemessages-countof(cl.movecmds))
-			j = cl.movemessages-countof(cl.movecmds);	//don't corrupt things, lost is lost.
+		{
+			int minseq = cl.movemessages - (int)countof(cl.movecmds);
+			if (minseq < 0)
+				minseq = 0;
+			j = cl.ackedmovemessages + 1;
+			if (j < minseq)
+				j = minseq;	//don't corrupt things, lost is lost.
+		}
 
-		if (propagate[j%countof(cl.movecmds)].seq == j)
+		if (propagate[j & MOVECMDS_MASK].seq == j)
 		{	//some things can only be known thanks to propagation.
-			pmove.waterjumptime = propagate[j%countof(cl.movecmds)].waterjumptime;
+			pmove.waterjumptime = propagate[j & MOVECMDS_MASK].waterjumptime;
 		}
 //		else	 Con_Printf("propagation not available\n");	//just do without
 
 		for (; j < cl.movemessages; j++)
 		{
-			pmove.cmd = cl.movecmds[j%countof(cl.movecmds)];
+			pmove.cmd = cl.movecmds[j & MOVECMDS_MASK];
 			PM_PlayerMove(1);
 
-			propagate[(j+1)%countof(cl.movecmds)].seq = j+1;
-			propagate[(j+1)%countof(cl.movecmds)].waterjumptime = pmove.waterjumptime;
+			propagate[(j + 1) & MOVECMDS_MASK].seq = j + 1;
+			propagate[(j + 1) & MOVECMDS_MASK].waterjumptime = pmove.waterjumptime;
 		}
 
 		//and run the partial too, to keep things smooth
@@ -8317,7 +8323,7 @@ double CL_ComputeSendPhaseCorrection (double send_wall, double net_interval)
 		return CL_PhaseIdle (PHASE_OFF_MODE);
 	if (sv.active || cls.demoplayback || cls.state != ca_connected || cls.signon != SIGNONS)
 		return CL_PhaseIdle (PHASE_OFF_SESSION);
-	if (pq_lag.value)
+	if (CL_GetActiveLagDelay () > 0.0 || CL_HasQueuedLagMoves ())
 		return CL_PhaseIdle (PHASE_OFF_LAG);
 	if (net_interval <= 0.004)
 		return CL_PhaseIdle (PHASE_OFF_SENDRATE);
@@ -8460,7 +8466,7 @@ static void CL_LowLatencyStatus_f (void)
 		"OFF", "OFF", "OFF", "OFF", "WAITING", "WAITING", "OFF", "OFF", "OFF", "PAUSED", "FALLBACK",
 		"CALIBRATING", "ACQUIRING", "LOCKED"};
 	static const char *const reasons[] = {
-		"cl_lowlatency is not 2", "needs a remote server", "pq_lag is set", "send rate is too high",
+		"cl_lowlatency is not 2", "needs a remote server", "synthetic lag is active", "send rate is too high",
 		"waiting for steady server updates", "server updates stalled", "unsupported server tickrate",
 		"send rate doesn't match the server tickrate", "server doesn't acknowledge moves (needs PEXT2)",
 		"server updates arrive unevenly", NULL, NULL, NULL, NULL};
@@ -8581,7 +8587,7 @@ void CL_SendCmd (void)
 		PR_SwitchQCVM(NULL);
 	}
 
-	if (!pq_lag.value) // woods #pqlag -- moves still queued from before lag was switched off go first
+	if (CL_GetActiveLagDelay () <= 0.0) // woods #pqlag -- moves still queued from before lag was switched off go first
 	{
 		CL_FlushLagMoves();
 		if (cls.state != ca_connected)
@@ -8589,18 +8595,10 @@ void CL_SendCmd (void)
 	}
 
 	if (cls.signon == SIGNONS)
-	{
-		if (pq_lag.value) // woods #pqlag
-			CL_SendMove2(&cmd);	// send the unreliable message
-		else
-			CL_SendMove(&cmd);	// send the unreliable message
-	}
+		CL_SendMove(&cmd);	// send the unreliable message
 	else
 	{
-		if (pq_lag.value) // woods #pqlag
-			CL_SendMove2(NULL);
-		else
-			CL_SendMove(NULL);
+		CL_SendMove(NULL);
 		cmd.seconds = 0;	//not sent, don't predict it either.
 	}
 	cl.pendingcmd.seconds = 0;
@@ -9495,6 +9493,7 @@ static void CL_PingPLReport_Parse(int startslot, int firstarg)
 		cl.scores[slot].ping = CLAMP(0, ping, 9999);
 		cl.scores[slot].packetloss = CLAMP(0, packetloss, 100);
 		cl.scores[slot].movementloss = CLAMP(0, movementloss, 100);
+		CL_TargetPing_NoteServerPing (slot, cl.scores[slot].ping);
 		if (netdiag_active) // woods #netgraph -- movement loss only when the report carried it
 			NetDiag_Ping (slot, cl.scores[slot].ping, (end && *end == ',') ? cl.scores[slot].movementloss : -1);
 	}

@@ -711,12 +711,14 @@ static void CLFTE_ParseEntitiesUpdate(void)
 
 	if (cl.protocol_pext2 & PEXT2_PREDINFO)
 	{
+		double ack_wall = Sys_DoubleTime ();
 		int seq = (cl.movemessages&0xffff0000) | (unsigned short)MSG_ReadShort();	//an ack from our input sequences. strictly ascending-or-equal
 		if (seq > cl.movemessages)
 			seq -= 0x10000;	//check for cl.movemessages overflowing the low 16 bits, and compensate.
 		cl.ackedmovemessages = seq;
+		CL_TargetPing_NoteCmdAck (seq, ack_wall);
 		if (cl_lowlatency.value > 0)
-			CL_NoteCmdAck (seq, Sys_DoubleTime ());
+			CL_NoteCmdAck (seq, ack_wall);
 		if (netdiag_active) // woods #netgraph
 			NetDiag_CmdAck (seq);
 
@@ -729,6 +731,7 @@ static void CLFTE_ParseEntitiesUpdate(void)
 	{	//don't mess up lerps if the server is splitting entities into multiple packets.
 		cl.mtime[1] = cl.mtime[0];
 		cl.mtime[0] = newtime;
+		CL_TargetPing_NoteServerTime (newtime);
 		if (cl_lowlatency.value > 0)
 			CL_NoteServerSnapshot (newtime, Sys_DoubleTime ());
 		if (netdiag_active) // woods #netgraph
@@ -1196,6 +1199,7 @@ static void CLDP_ParseEntitiesUpdate(void)
 	if (cl.ackframes_count < sizeof(cl.ackframes)/sizeof(cl.ackframes[0]))
 		cl.ackframes[cl.ackframes_count++] = ack;
 	cl.ackedmovemessages = MSG_ReadLong();	//input sequence ack
+	CL_TargetPing_NoteCmdAck (cl.ackedmovemessages, Sys_DoubleTime ());
 	if (netdiag_active) // woods #netgraph
 		NetDiag_CmdAck (cl.ackedmovemessages);
 	if (cl.qcvm.extglobals.servercommandframe)
@@ -4528,6 +4532,7 @@ static qboolean CL_ParseSpecialPrints(const char *printtext)
 				cl.scores[i].ping = ping;
 				cl.scores[i].packetloss = 0;
 				cl.scores[i].movementloss = 0;
+				CL_TargetPing_NoteServerPing (i, ping);
 				if (netdiag_active) // woods #netgraph -- legacy "ping" reply carries no movement loss
 					NetDiag_Ping (i, ping, -1);
 				i++;
@@ -5550,18 +5555,19 @@ void CL_ParseServerMessage (void)
 		case svc_time:
 			cl.mtime[1] = cl.mtime[0];
 			cl.mtime[0] = MSG_ReadFloat ();
+			CL_TargetPing_NoteServerTime (cl.mtime[0]);
 			if (netdiag_active) // woods #netgraph
 				NetDiag_ServerTime (cl.mtime[0]);
 			if (cl.protocol_pext2 & PEXT2_PREDINFO)
 			{
 				int ack = (unsigned short)MSG_ReadShort();	//input sequence ack.
+				double ack_wall = Sys_DoubleTime ();
+				int seq = (cl.movemessages & 0xffff0000) | (ack & 0xffff);
+				if (seq > cl.movemessages)
+					seq -= 0x10000;
+				CL_TargetPing_NoteCmdAck (seq, ack_wall);
 				if (cl_lowlatency.value > 0)
-				{
-					int seq = (cl.movemessages & 0xffff0000) | (ack & 0xffff);
-					if (seq > cl.movemessages)
-						seq -= 0x10000;
-					CL_NoteCmdAck (seq, Sys_DoubleTime ());
-				}
+					CL_NoteCmdAck (seq, ack_wall);
 				if (netdiag_active) // woods #netgraph
 					NetDiag_CmdAck16 (ack);
 			}

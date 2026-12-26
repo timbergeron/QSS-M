@@ -287,7 +287,7 @@ typedef struct
 								// doesn't accidentally do something the
 								// first frame
 	int			ackedmovemessages;	// echo of movemessages from the server.
-	usercmd_t	movecmds[64];	// ringbuffer of previous movement commands (journal for prediction)
+	usercmd_t	movecmds[128];	// ringbuffer of previous movement commands (journal for prediction)
 #define MOVECMDS_MASK (countof(cl.movecmds)-1)
 	usercmd_t	pendingcmd;		// accumulated state from mice+joysticks.
 	vec3_t		accummoves;		//mostly to accumulate mouse movement for mouse-strafe
@@ -725,10 +725,17 @@ void	Wheel_ShutdownGL (void);	// invalidate cached GLSL program on context loss
 
 void CL_SendCmd (void);
 void CL_SendMove (const usercmd_t *cmd);
-void CL_SendMove2 (const usercmd_t* cmd); // woods #pqlag
 void CL_SendLagMove (void); // JPG - synthetic lag // woods #pqlag
+qboolean CL_HasQueuedLagMoves (void); // woods #pqlag
+double CL_NextLagMoveTime (void); // woods #pqlag -- Sys_DoubleTime deadline of oldest queued move, or -1
+double CL_GetActiveLagDelay (void); // woods #pqlag -- current synthetic outgoing delay in seconds
 void CL_FlushLagMoves (void); // woods #pqlag -- send everything still queued (lag switched off)
-void CL_ResetLagMoves (void); // woods #pqlag -- discard the queue (disconnect)
+void CL_ClearLagMoves (void); // woods #pqlag -- discard stale queued moves (map change)
+void CL_ResetLagMoves (void); // woods #pqlag -- discard queue & announcement state (disconnect)
+void CL_AnnouncePQLagOnSpawn (void); // woods #pqlag -- announce carried-over lag once spawned
+void CL_TargetPing_NoteCmdAck (int seq, double wall_now); // woods #pqlag -- PEXT2/DP7 natural RTT tracking for cl_ping
+void CL_TargetPing_NoteServerTime (double svtime); // woods #pqlag -- server tickrate estimate for cl_ping
+void CL_TargetPing_NoteServerPing (int slot, int ping_ms); // woods #pqlag -- scoreboard bias trim & classic NQ fallback
 int  CL_ReadFromServer (void);
 void CL_AdvanceClientTime (qboolean update_oldtime);
 int  CL_ReadFromServerPackets (qboolean advance_time, qboolean update_oldtime);
