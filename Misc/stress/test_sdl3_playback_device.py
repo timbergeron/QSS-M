@@ -27,17 +27,57 @@ source = r'''
 #include <string.h>
 #define q_snprintf SDL_snprintf
 #define q_strlcpy SDL_strlcpy
+#define q_min(a, b) ((a) < (b) ? (a) : (b))
+#define SND_MIX_CHANNELS 2
+#define SND_MAX_CHANNELS 8
 static SDL_AudioStream *sdl_stream;
 static int snd_playback_frames;
 static char sdl_devicename[128];
+static int fake_format_override;
+static int fake_format_ok;
+static int fake_format_channels;
+static bool test_GetAudioDeviceFormat(SDL_AudioDeviceID dev, SDL_AudioSpec *spec, int *frames) {
+    if (fake_format_override) {
+        if (!fake_format_ok)
+            return false;
+        spec->format = SDL_AUDIO_S16;
+        spec->channels = fake_format_channels;
+        spec->freq = 44100;
+        if (frames) *frames = 1024;
+        return true;
+    }
+    return SDL_GetAudioDeviceFormat(dev, spec, frames);
+}
 '''
 source += function("static int SND_PeriodFrames (int rate)")
 source += function("SDL_AudioStream *SND_OpenAudioStream (")
 source += function("static void SND_UpdateDeviceName (void)")
+source += "#define SDL_GetAudioDeviceFormat test_GetAudioDeviceFormat\n"
+source += function("static int SND_GetPreferredOutputChannels (")
+source += "#undef SDL_GetAudioDeviceFormat\n"
 source += r'''
 int main(void) {
     assert(SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy"));
     assert(SDL_Init(SDL_INIT_AUDIO));
+    /* Preferred output channel count clamps to SDL3's 8-channel stream limit. */
+    fake_format_override = 1;
+    fake_format_ok = 0; fake_format_channels = 16;
+    assert(SND_GetPreferredOutputChannels(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) == 2);
+    fake_format_ok = 1;
+    const int reported[] = {1, 2, 6, 8, 10, 12, 16};
+    const int expected[] = {2, 2, 6, 8, 8, 8, 8};
+    for (int i = 0; i < 7; ++i) {
+        fake_format_channels = reported[i];
+        int clamped = SND_GetPreferredOutputChannels(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK);
+        assert(clamped == expected[i]);
+        SDL_AudioSpec mix = {SDL_AUDIO_S16, clamped, 44100};
+        SDL_AudioStream *s = SND_OpenAudioStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
+            &mix, NULL, NULL, 1024);
+        assert(s != NULL);
+        SDL_DestroyAudioStream(s);
+    }
+    fake_format_override = 0;
+    printf("preferred channels clamp (1..16 -> 2..8): PASS\n");
     SND_UpdateDeviceName();
     assert(strcmp(sdl_devicename, "System default") == 0);
     const int rates[] = {44100, 48000, 44100};

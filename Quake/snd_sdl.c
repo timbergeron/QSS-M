@@ -29,6 +29,7 @@
 static int	buffersize;
 
 #define SND_MIX_CHANNELS 2
+#define SND_MAX_CHANNELS 8	/* SDL3 audio streams support 1..8 channels */
 
 /* The engine's ring holds this many device periods of interleaved stereo. */
 #define SND_RING_PERIODS 10
@@ -430,7 +431,7 @@ static int SND_GetPreferredOutputChannels (SDL_AudioDeviceID device)
 	int	frames;
 
 	if (SDL_GetAudioDeviceFormat (device, &spec, &frames) && spec.channels > SND_MIX_CHANNELS)
-		return spec.channels;
+		return q_min (spec.channels, SND_MAX_CHANNELS);
 	return SND_MIX_CHANNELS;
 }
 
