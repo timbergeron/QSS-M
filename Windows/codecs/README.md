@@ -60,7 +60,7 @@ i686-w64-mingw32-objdump   -p x86/libFLAC.dll | grep 'DLL Name'
 | libmpg123          | 1.34.1-1 (x64), 1.33.7-1 (x86) | `mingw-w64-{x86_64,i686}-mpg123` |
 | libogg             | 1.3.6          | `mingw-w64-{x86_64,i686}-libogg-1.3.6`     |
 | libwinpthread      | 14.0.0.r770.g7e515116e-1 | `mingw-w64-{x86_64,i686}-libwinpthread` |
-| libgcc (x86 only)  | gcc 16.2.0-8   | `mingw-w64-i686-libgcc` (monitored as `gcc-libs`) |
+| libgcc (x86 only)  | gcc 16.2.0-9   | `mingw-w64-i686-libgcc` (monitored as `gcc-libs`) |
 
 Package revisions are included above for the September through December 2026
 refreshes. Downloads were verified against the SHA-256 hashes in the MSYS2

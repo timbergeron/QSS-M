@@ -126,7 +126,7 @@
     "vendored": "16.2.0",
     "dlls": ["Windows/codecs/x86/libgcc_s_dw2-1.dll"],
     "packages": [
-      { "repository": "ucrt64", "name": "mingw-w64-ucrt-x86_64-gcc-libs", "baseline": "16.2.0-8" }
+      { "repository": "ucrt64", "name": "mingw-w64-ucrt-x86_64-gcc-libs", "baseline": "16.2.0-9" }
     ]
   },
   {
@@ -162,7 +162,7 @@
     "vendored": "3.8.14",
     "dlls": [],
     "packages": [
-      {"repository": "ucrt64", "name": "mingw-w64-ucrt-x86_64-gnutls", "baseline": "3.8.14-3"}
+      {"repository": "ucrt64", "name": "mingw-w64-ucrt-x86_64-gnutls", "baseline": "3.8.14-4"}
     ]
   }
 ]

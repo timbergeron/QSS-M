@@ -249,7 +249,8 @@ def build_gnutls(args, manifest, downloads, work, prefix, triplet, native):
                 header.write_text("#ifndef __has_c_attribute\n#define __has_c_attribute(x) 0\n#endif\n" + header.read_text())
             flags += ["--without-p11-kit", "--without-idn", "--without-zlib", "--with-included-unistring",
                       "--without-brotli", "--without-zstd", "--without-tpm", "--without-tpm2",
-                      "--without-leancrypto", "--disable-libdane", "--disable-gcc-warnings",
+                      "--without-leancrypto", "--without-default-trust-store-file",
+                      "--disable-libdane", "--disable-gcc-warnings",
                       "--disable-tools", "--disable-doc", "--disable-tests", "--disable-nls"]
         print(f"Building {name} {dep['version']} ({args.arch})", flush=True)
         # Autoconf's auxiliary-file search treats a drive-letter colon as a

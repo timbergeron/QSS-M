@@ -83,3 +83,26 @@ This follow-up addresses dependency notification [#114](https://github.com/timbe
   no UCRT imports), and satisfies every bundled x86 consumer (`libFLAC.dll`,
   `libmpg123-0.dll`, `libopus-0.dll`, `libopusfile-0.dll`, `zlib1.dll`). The
   license terms are unchanged.
+
+## December 26 follow-up
+
+This follow-up addresses dependency notification [#115](https://github.com/timbergeron/QSS-M/issues/115).
+
+- **libgcc:** Refreshed the legacy x86 `Windows/codecs/x86/libgcc_s_dw2-1.dll`
+  from `mingw-w64-i686-libgcc-16.2.0-9-any.pkg.tar.zst` (SHA-256
+  `58d0473de2bf6e7a016719a1224558a5ab7422216b9cbefaf44c3e5ab5952863`, verified
+  against the MSYS2 `mingw32` index). The
+  [MSYS2 16.2.0-9 rebuild](https://github.com/msys2/MINGW-packages/commit/91eb8f956363551843f70ccd5e25dce44b4ebbaf)
+  cleans up build/packaging rules and backports compiler fixes. The refreshed
+  x86 DLL keeps the same PE architecture, 128 exports, and imports
+  (`KERNEL32.dll`, `msvcrt.dll`, and the bundled `libwinpthread-1.dll`, with
+  no UCRT imports), and satisfies every bundled x86 consumer (`libFLAC.dll`,
+  `libmpg123-0.dll`, `libopus-0.dll`, `libopusfile-0.dll`, `zlib1.dll`). The
+  license terms are unchanged.
+- **GnuTLS:** The [MSYS2 3.8.14-4 rebuild](https://github.com/msys2/MINGW-packages/commit/6749c8b9b61a815a3a67cc665337dc2e74083686)
+  drops `-latomic` from `gnutls.pc` `Libs.private` and passes
+  `--without-default-trust-store-file` so Windows builds keep using the
+  Windows trust store instead of probing `/etc/ssl/...` in MSYS2. The source
+  archive is unchanged; `Windows/build-static.py` now also passes
+  `--without-default-trust-store-file` when configuring GnuTLS, and the
+  monitor's package baseline is updated to `3.8.14-4`.
