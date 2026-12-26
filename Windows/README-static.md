@@ -43,7 +43,7 @@ Use `--arch x86` and `build_cross_win32.sh` for 32-bit builds.
 
 Use the MINGW64 shell for x64 or MINGW32 for x86. Install `base-devel`, `make`,
 `git`, `curl`, `zip`, and the corresponding `mingw-w64-{x86_64,i686}-` packages
-for `gcc`, `binutils`, `cmake`, `ninja`, `python`, and `pkgconf`.
+for `gcc`, `libatomic`, `binutils`, `cmake`, `ninja`, `python`, and `pkgconf`.
 UCRT64 is not supported: verification rejects its `api-ms-win-crt-*` runtime
 imports. Use MINGW64 or MINGW32.
 Use a checkout path without spaces and build from the repository root:

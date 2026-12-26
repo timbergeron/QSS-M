@@ -70,6 +70,7 @@ jobs:
             curl
             zip
             mingw-w64-${{ matrix.package_arch }}-gcc
+            mingw-w64-${{ matrix.package_arch }}-libatomic
             mingw-w64-${{ matrix.package_arch }}-binutils
             mingw-w64-${{ matrix.package_arch }}-cmake
             mingw-w64-${{ matrix.package_arch }}-ninja
