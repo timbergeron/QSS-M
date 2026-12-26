@@ -7417,13 +7417,11 @@ static void COM_Dir_Open_f(void) // woods #openfolder opens folder outside of ga
 		}
 
 		if (!SDL_OpenURL(path))
-		{ 
+		{
 			Con_Printf("\n");
 			Con_Printf("no folder found\n");
 			Con_Printf("\n");
 		}
-		else
-			SDL_OpenURL(path);
 	}
 }
 
