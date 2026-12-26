@@ -5860,47 +5860,18 @@ static void SV_SpawnServer_Load (const char *server)
 // sv_timer -- woods #svtimer
 //================
 
-// Global variables for timer state
-static SDL_TimerID sv_timer_id = 0;
-static SDL_AtomicInt sv_timer_count = {0};
-static char sv_timer_command[1024] = "";  // Increased buffer size
-static cmd_source_t sv_timer_source = src_command;
-static SDL_AtomicInt sv_timer_execute_pending = {0};
-
-/*
-================
-SV_TimerCallback
-
-SDL timer callback - runs in separate thread, so we just set a flag
-================
-*/
-static Uint32 SDLCALL SV_TimerCallback(void *userdata, SDL_TimerID timer_id, Uint32 interval)
-{
-	// Don't execute commands directly from timer thread - not thread safe
-	// Just set a flag to execute from main thread
-	SDL_SetAtomicInt(&sv_timer_execute_pending, 1);
-	
-	// For finite timers, atomically decrement and find the new value
-	int old_count = SDL_AddAtomicInt(&sv_timer_count, -1);  // Returns *previous* value
-	int new_count = old_count - 1;                       // Value *after* decrement
-	
-	if (new_count == 0)             // We just executed the last repetition
-	{
-		// SDL will auto-remove the timer when we return 0
-		// Don't modify sv_timer_id from callback thread - race condition!
-		return 0;                   // Returning 0 disarms the SDL timer
-	}
-	
-	// -1 means "infinite"; we never touch it, so it stays -1 forever
-	
-	return interval; // Continue with same interval
-}
+// Main-thread timer state (driven by SV_ProcessTimerExecution)
+static qboolean sv_timer_active = false;
+static int sv_timer_remaining = 0;		// > 0 for finite, -1 for infinite
+static Uint64 sv_timer_interval_ms = 0;
+static Uint64 sv_timer_next_tick = 0;
+static char sv_timer_command[1024] = "";	// Increased buffer size
 
 /*
 ================
 SV_SetTimer_f
 
-Sets up a repeating timer using SDL
+Sets up a repeating server command timer driven by main-thread ticks
 ================
 */
 static void SV_SetTimer_f(void)
@@ -5908,20 +5879,15 @@ static void SV_SetTimer_f(void)
 	int count;
 	float interval;
 	int i;
-	char combined_args[1024];  // Increased buffer size to match sv_timer_command
-	Uint32 interval_ms;
+	char combined_args[1024];	// Increased buffer size to match sv_timer_command
+	double interval_double_ms;
+	Uint64 interval_ms;
 	size_t cmd_len;
 
 	// "0" alone is enough to disable the timer
 	if (Cmd_Argc() >= 2 && !strcmp(Cmd_Argv(1), "0"))
 	{
-		if (sv_timer_id)
-		{
-			SDL_RemoveTimer(sv_timer_id);
-			sv_timer_id = 0;
-		}
-		SDL_SetAtomicInt(&sv_timer_count, 0);   // Ensure non-positive to prevent dangling decrements
-		SDL_SetAtomicInt(&sv_timer_execute_pending, 0);
+		SV_CleanupTimer();
 		Con_Printf("Timer disabled\n");
 		return;
 	}
@@ -5939,20 +5905,15 @@ static void SV_SetTimer_f(void)
 	count = atoi(Cmd_Argv(1));
 	interval = atof(Cmd_Argv(2));
 
-	// Validate arguments
-	if (interval <= 0 || (count <= 0 && count != -1))
+	// Validate arguments (reject NaN and non-positive intervals)
+	if (!(interval > 0.0f) || (count <= 0 && count != -1))
 	{
 		Con_Printf("Count must be positive or -1 for infinite, interval must be positive\n");
 		return;
 	}
 
-	// Remove existing timer if any
-	// Note: SDL_RemoveTimer() handles invalid/expired timer IDs gracefully
-	if (sv_timer_id)
-	{
-		SDL_RemoveTimer(sv_timer_id);
-		sv_timer_id = 0;
-	}
+	// Replace any existing timer
+	SV_CleanupTimer();
 
 	// Combine command arguments with length checking
 	combined_args[0] = '\0';
@@ -5984,31 +5945,31 @@ static void SV_SetTimer_f(void)
 	cmd_len = q_strlcpy(sv_timer_command, combined_args, sizeof(sv_timer_command));
 	if (cmd_len >= sizeof(sv_timer_command))
 	{
-		Con_Printf("Error: Timer command too long (max %d characters)\n", 
+		sv_timer_command[0] = '\0';
+		Con_Printf("Error: Timer command too long (max %d characters)\n",
 			(int)sizeof(sv_timer_command) - 1);
 		return;
 	}
 
-	SDL_SetAtomicInt(&sv_timer_count, count);
-	sv_timer_source = cmd_source;
-	SDL_SetAtomicInt(&sv_timer_execute_pending, 0);
-	
-	// Convert to milliseconds with safer rounding
-	interval_ms = (Uint32)SDL_max(1, (int)SDL_roundf(interval * 1000.0f));
-	
-	// Start SDL timer
-	sv_timer_id = SDL_AddTimer(interval_ms, SV_TimerCallback, NULL);
-	
-	if (sv_timer_id)
+	// Convert to milliseconds without out-of-range float-to-int casts
+	interval_double_ms = (double)interval * 1000.0;
+	if (interval_double_ms < 1.0)
+		interval_ms = 1;
+	else if (interval_double_ms >= (double)UINT32_MAX)
+		interval_ms = UINT32_MAX;
+	else
+		interval_ms = (Uint64)(interval_double_ms + 0.5);
+
+	sv_timer_remaining = count;
+	sv_timer_interval_ms = interval_ms;
+	sv_timer_next_tick = SDL_GetTicks() + interval_ms;
+	sv_timer_active = true;
+
 	{
 		// Prettier banner with infinity symbol for unlimited timers
 		const char *count_str = (count == -1) ? "∞" : va("%d", count);
 		Con_Printf("Timer set: %s executions of \"%s\" every %.2f seconds\n",
 			count_str, sv_timer_command, interval);
-	}
-	else
-	{
-		Con_Printf("Failed to create timer\n");
 	}
 }
 
@@ -6016,31 +5977,37 @@ static void SV_SetTimer_f(void)
 ================
 SV_ProcessTimerExecution
 
-Call this from the main game loop to execute pending timer commands
-This ensures commands execute from the main thread, not the timer thread
-
-Timer lifecycle:
-- Main thread creates timer, sets sv_timer_id
-- Timer callback sets atomic flag, may return 0 to auto-expire
-- Main thread processes atomic flag and executes command
-- When replacing/stopping timer, main thread calls SDL_RemoveTimer() (safe even for expired timers)
+Call this from the main game loop to execute due timer commands on the main thread.
+Preserves exact finite execution counts without bursting after stalls.
 ================
 */
 void SV_ProcessTimerExecution(void)
 {
-	// Use atomic CAS to check and clear the flag atomically
-	if (SDL_CompareAndSwapAtomicInt(&sv_timer_execute_pending, 1, 0) && sv_timer_command[0])
+	Uint64 now;
+
+	if (!sv_timer_active || !sv_timer_command[0])
+		return;
+
+	now = SDL_GetTicks();
+	if (now < sv_timer_next_tick)
+		return;
+
+	if (sv_timer_remaining > 0)
 	{
-		Cbuf_AddText(sv_timer_command);
-		Cbuf_AddText("\n");
-		
-		// If this was the final execution (count reached 0), clear the timer ID
-		// since SDL has already auto-removed the expired timer
-		if (SDL_GetAtomicInt(&sv_timer_count) == 0)
-		{
-			sv_timer_id = 0;
-		}
+		if (--sv_timer_remaining == 0)
+			sv_timer_active = false;
 	}
+	// -1 means "infinite"; leave sv_timer_remaining untouched
+
+	if (sv_timer_active)
+	{
+		sv_timer_next_tick += sv_timer_interval_ms;
+		if (sv_timer_next_tick <= now)
+			sv_timer_next_tick = now + sv_timer_interval_ms;
+	}
+
+	Cbuf_AddText(sv_timer_command);
+	Cbuf_AddText("\n");
 }
 
 /*
@@ -6052,10 +6019,9 @@ Call this during shutdown to clean up the timer
 */
 void SV_CleanupTimer(void)
 {
-	if (sv_timer_id)
-	{
-		SDL_RemoveTimer(sv_timer_id);
-		sv_timer_id = 0;
-	}
-	SDL_SetAtomicInt(&sv_timer_execute_pending, 0);
+	sv_timer_active = false;
+	sv_timer_remaining = 0;
+	sv_timer_interval_ms = 0;
+	sv_timer_next_tick = 0;
+	sv_timer_command[0] = '\0';
 }
