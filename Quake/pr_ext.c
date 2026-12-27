@@ -4528,11 +4528,12 @@ static void PF_cl_soundlength(void)
 static void PF_cl_localsound(void)
 {
 	const char *sample = G_STRING(OFS_PARM0);
-	float channel = (qcvm->argc>1)?G_FLOAT(OFS_PARM1):-1;
+	float channel = (qcvm->argc>1)?G_FLOAT(OFS_PARM1):0;	//like fte: overlaps by default
 	float volume = (qcvm->argc>2)?G_FLOAT(OFS_PARM2):1;
 
-	//FIXME: svc_setview or map changes can break sound replacements here.
-	S_StartSound(cl.viewentity, channel, S_PrecacheSound(sample), vec3_origin, volume, 0);
+	if (!((double)channel >= INT_MIN && (double)channel <= INT_MAX) || !isfinite(volume))
+		return;
+	S_StartLocalSound(sample, (int)channel, CLAMP(0.0f, volume, 1.0f));
 }
 
 //file stuff
@@ -13307,7 +13308,7 @@ static struct
 	{"strzone",			PF_strzone,			PF_strzone,			118, PF_strzone,56,		D("string(string s, ...)", "Create a semi-permanent copy of a string that only becomes invalid once strunzone is called on the string (instead of when the engine assumes your string has left scope).")},	// (FRIK_FILE)
 	{"strunzone",		PF_strunzone,		PF_strunzone,		119, PF_strunzone,57,	D("void(string s)", "Destroys a string that was allocated by strunzone. Further references to the string MAY crash the game.")},	// (FRIK_FILE)
 	{"tokenize_menuqc",	PF_Tokenize,		PF_Tokenize,		0,	PF_Tokenize,58, "float(string s)"},	//alias of tokenize's canonical #58; kept so existing source using this name still compiles
-	{"localsound",		PF_NoSSQC,			PF_cl_localsound,	177,	PF_cl_localsound,65, D("void(string soundname, optional float channel, optional float volume)", "Plays a sound... locally... probably best not to call this from ssqc. Also disables reverb.")},//	#177
+	{"localsound",		PF_NoSSQC,			PF_cl_localsound,	177,	PF_cl_localsound,65, D("void(string soundname, optional float channel, optional float volume)", "Plays a sound... locally... probably best not to call this from ssqc. Also disables reverb.\nSounds on channel 0 (the default) overlap, while a positive channel replaces the previous local sound on it. They keep playing while the game is paused.")},//	#177
 	{"resourcestatus", PF_NoSSQC, PF_cs_resourcestatus, 286, PF_NoMenu, D("float(float resourcetype, float tryload, string resourcename)", "Queries model, sound, picture or texture status. Tryload can reload known models or load a picture or sound.")},
 	{"getmodelindex",	PF_NoSSQC,			PF_cs_getmodelindex,			200,	PF_m_getmodelindex,200, D("float(string modelname, optional float queryonly)", "Acts as an alternative to precache_model(foo);setmodel(bar, foo); return bar.modelindex;\nIf queryonly is set and the model was not previously precached, the builtin will return 0 without needlessly precaching the model.")},
 //	{"externcall",		PF_externcall,		PF_externcall,		201,	PF_NoMenu, D("__variant(float prnum, string funcname, ...)", "Directly call a function in a different/same progs by its name.\nprnum=0 is the 'default' or 'main' progs.\nprnum=-1 means current progs.\nprnum=-2 will scan through the active progs and will use the first it finds.")},

@@ -258,6 +258,7 @@ extern	portable_samplepair_t	s_rawsamples[MAX_RAW_SAMPLES];
 extern	cvar_t		bgmvolume;
 
 void S_LocalSound (const char *name);
+void S_StartLocalSound (const char *name, int channel, float volume);
 void S_NotificationSound (const char *name);
 void S_NotificationSound_Copy (void);
 sfxcache_t *S_LoadSound (sfx_t *s);

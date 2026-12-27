@@ -141,6 +141,9 @@ static cvar_t nosound;
 #define SOUND_PREVIEW_CHANNEL      (NUM_AMBIENTS + MAX_DYNAMIC_CHANNELS)
 #define SOUND_NOTIFY_ENTNUM        (-7778)
 #define SOUND_NOTIFY_ENTCHANNEL    (-2) /* non-spatial, like voice audio */
+/* CSQC and MenuQC localsound: UI audio on the dynamic channels. CSQC entities
+ * use negated edict numbers, so stay out of their range. */
+#define SOUND_LOCAL_ENTNUM         (-0x7fffffff)
 #define NOTIFICATION_SOUND_CHANNEL (SOUND_PREVIEW_CHANNEL + 1)
 #define FIRST_STATIC_SOUND_CHANNEL (NOTIFICATION_SOUND_CHANNEL + 1)
 
@@ -168,6 +171,7 @@ qboolean S_IsWorldChannel (int channel)
 {
 	return channel != SOUND_PREVIEW_CHANNEL &&
 		channel != NOTIFICATION_SOUND_CHANNEL &&
+		snd_channels[channel].entnum != SOUND_LOCAL_ENTNUM &&
 		snd_channels[channel].entchannel != -2; /* live voice chat */
 }
 
@@ -1055,8 +1059,8 @@ void SND_Spatialize (channel_t *ch)
 		return;
 	}
 
-// anything coming from the view entity will always be full volume
-	if (ch->entnum == cl.viewentity)
+// anything coming from the view entity or a QC UI will always be full volume
+	if (ch->entnum == cl.viewentity || ch->entnum == SOUND_LOCAL_ENTNUM)
 	{
 		ch->leftvol = ch->master_vol * voicevolumescale;
 		ch->rightvol = ch->master_vol * voicevolumescale;
@@ -2004,6 +2008,20 @@ void S_LocalSound (const char *name)
 	/* Menu/console feedback must remain audible during a world pause and
 	 * must not replace the player's frozen weapon channel. */
 	S_NotificationSound(name);
+}
+
+/* Plays a CSQC or MenuQC UI sound. It stays audible during a world pause and
+ * never replaces a sound of the player. Channel 0 overlaps earlier UI sounds,
+ * a positive channel replaces the UI sound on it, and -1 replaces one of them. */
+void S_StartLocalSound (const char *name, int channel, float volume)
+{
+	/* QC can supply any name, and S_FindName treats a long one as fatal. */
+	if (strlen (name) >= MAX_QPATH)
+	{
+		Con_DWarning ("localsound: name too long: %s\n", name);
+		return;
+	}
+	S_StartSound (SOUND_LOCAL_ENTNUM, channel, S_PrecacheSound (name), vec3_origin, volume, 0);
 }
 
 /* Plays UI feedback without consuming or replacing a gameplay sound channel. */
