@@ -21821,7 +21821,7 @@ HUD Menu
 
 extern cvar_t scr_sbar, scr_showfps, scr_match_hud, scr_matchclock, scr_matchclock_countup, scr_ping, scr_clock,
 scr_showspeed, scr_sbarfacecolor, scr_showscores, scr_autoid, scr_movekeys, scr_conscale, 
-scr_sbaralphaqwammo, scr_obsitems, scr_scoreboard_teamsort;
+scr_sbaralphaqwammo, scr_obsitems, scr_powcam, scr_scoreboard_teamsort;
 
 static enum hud_e
 {
@@ -21842,6 +21842,7 @@ static enum hud_e
 	HUD_MOVEKEYS,
 	HUD_CONSOLEFONT,
 	HUD_OBSITEMS,
+	HUD_POWCAM, // woods #powcam
 	HUD_SCOREBOARD_SORT,
 	HUD_NETGRAPH, // woods #netgraph
 	HUD_COUNT
@@ -21907,6 +21908,8 @@ static const char* M_HUD_GetItemText(int index)
 		return "Console Font Size";
 	case HUD_OBSITEMS:
 		return "Observer Items";
+	case HUD_POWCAM:
+		return "Powerup Cam";
 	case HUD_SCOREBOARD_SORT:
 		return "Scoreboard Sort";
 	case HUD_NETGRAPH:
@@ -21938,6 +21941,7 @@ static cvar_t *M_HUD_GetItemCvar(int index)
 	case HUD_MOVEKEYS:			return &scr_movekeys;
 	case HUD_CONSOLEFONT:		return &scr_conscale;
 	case HUD_OBSITEMS:			return &scr_obsitems;
+	case HUD_POWCAM:			return &scr_powcam;
 	case HUD_SCOREBOARD_SORT:	return &scr_scoreboard_teamsort;
 	default:					return NULL;
 	}
@@ -22075,6 +22079,13 @@ static void M_HUD_AdjustSliders(int dir)
 		if (value > 3) value = 0;
 		if (value < 0) value = 3;
 		Cvar_SetValue("scr_obsitems", value);
+		break;
+
+	case HUD_POWCAM: // woods #powcam
+		value = CLAMP(0, (int)scr_powcam.value, 2) + dir;
+		if (value > 2) value = 0;
+		if (value < 0) value = 2;
+		Cvar_SetValue("scr_powcam", value);
 		break;
 
 	case HUD_SCOREBOARD_SORT:
@@ -22260,6 +22271,14 @@ void M_HUD_Draw(void)
 			case 3: value = "HUD + rings"; break;
 			default: value = "unknown"; break;
 			}
+			break;
+
+		case HUD_POWCAM: // woods #powcam
+			text = "       Powerup Cam";
+			if (!(scr_powcam.value > 0))
+				value = "off";
+			else
+				value = scr_powcam.value >= 2 ? "quad/pent + caps" : "quad/pent";
 			break;
 
 		case HUD_SCOREBOARD_SORT:
@@ -22496,6 +22515,7 @@ void M_HUD_Key(int k)
 			break;
 		}
 		case HUD_OBSITEMS:
+		case HUD_POWCAM:
 			M_HUD_AdjustSliders(1);
 			break;
 		case HUD_SHOWSCORES:
@@ -22576,7 +22596,7 @@ void M_HUD_Key(int k)
 			if (value > 8) value = 0;
 			Cvar_SetValue("scr_clock", value);
 		}
-		else if (hud_cursor == HUD_OBSITEMS)
+		else if (hud_cursor == HUD_OBSITEMS || hud_cursor == HUD_POWCAM)
 		{
 			M_HUD_AdjustSliders(1);
 		}
@@ -22702,6 +22722,7 @@ void M_HUD_Mousemove(int cx, int cy)
 		case HUD_AUTOID:
 		case HUD_MOVEKEYS:
 		case HUD_OBSITEMS:
+		case HUD_POWCAM:
 		case HUD_SCOREBOARD_SORT:
 		case HUD_NETGRAPH:
 		case HUD_COUNT:
@@ -25545,7 +25566,7 @@ static const char * const menusearch_hud_labels[] = {
 	"Crosshair", "HUD Scale", "Screen Size", "Statusbar Alpha", "Status Bar Style",
 	"Show FPS", "Show Match Scores", "Match Clock", "Match Clock Count Up", "Show Ping", "Show Clock",
 	"Show Speed", "Show Scores", "Player Auto ID", "Movement Keys", "Console Font Size",
-	"Observer Items", "Scoreboard Sort", "Network Graph"
+	"Observer Items", "Powerup Cam", "Scoreboard Sort", "Network Graph"
 };
 static const char * const menusearch_console_labels[] = {
 	"Font Size", "Console Height", "Down/Up Speed", "Transparency", "Background Image",
@@ -25986,6 +26007,7 @@ static const char *MenuSearch_HUDKeywords(int index)
 	case HUD_MOVEKEYS: return "keystrokes input wasd movement display";
 	case HUD_CONSOLEFONT: return "text font size console ui";
 	case HUD_OBSITEMS: return "spectator observer pickups items inventory timers respawn rings";
+	case HUD_POWCAM: return "powcam capcam camera spectator observer demo quad pent pentagram invulnerability picture pip corner ctf flag capture";
 	case HUD_SCOREBOARD_SORT: return "scores teams ordering ranking scoreboard";
 	default: return NULL;
 	}

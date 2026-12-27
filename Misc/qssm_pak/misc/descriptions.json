@@ -1,8 +1,8 @@
 {
  "schema": 1,
  "source": "https://docs.google.com/spreadsheets/d/1ubOuromaXpZonfL-eJ-KA7q-xSRiBBuSvxahzF-uFOY/gviz/tq?tqx=out:csv&sheet=All",
- "generated_at": 1797461271,
- "digest": "110b749715d36c29148a1021ed27aeded98d227434dbb3c524cfcc4fa505646a",
+ "generated_at": 1798392220,
+ "digest": "cbdd346aa0f1c5dba563a1b5cd9c8c742ea4237255e4ce922628129b1926dc92",
  "entries": [
   {
    "name": "+altmodifier",
@@ -1542,8 +1542,8 @@
   },
   {
    "name": "con_notifylist",
-   "short": "Alerts you when a listed word appears in the console while the game is in the background",
-   "long": "When these words are mentioned in the console, the client will flash your attention if in the background. Your name may be long, and people refer to you by your short name"
+   "short": "Alerts you when a listed word appears in chat while the game is in the background",
+   "long": "While the game is in the background, chat with one of these words in it shows a system notification, or goes to con_notifydiscord if you set a webhook. Separate words with spaces. Only whole words match, so quad matches quad soon but not squad, and case does not matter. Your own name already alerts you, so add the short names people call you"
   },
   {
    "name": "con_notifyposition",
@@ -3308,6 +3308,11 @@
    "long": "The UDP port used by the game for the TCP/IP network protocol. By default the game uses the 26000 UDP port. Sometimes if there is more than one server running on the same computer each server can use a different port address. In order to start a server with a different port number you must use the -port command line parameter instead of this command. If you want to connect to a server which is using a different port number than the default you will have to set this variable to match the port number of the server before you can connect"
   },
   {
+   "name": "powcam",
+   "short": "Shows whether the powerup cam is on and what it is following",
+   "long": "Prints the state of scr_powcam, the Quad and Pent timers it knows about, and the position of the camera it is using. With scr_powcam 2 it also lists the CTF flag stands and anyone carrying a flag"
+  },
+  {
    "name": "pq_fullpitch",
    "short": "Suppresses a warning when the server sends this unsupported command",
    "long": "Accepted and ignored so that servers sending it do not cause an unknown command warning"
@@ -3315,7 +3320,7 @@
   {
    "name": "pq_lag",
    "short": "Adds 0 to 400 milliseconds of lag. You can also use ping +X",
-   "long": "Set the amount of lag in ms (0-400). Also use ping +X"
+   "long": "Adds a fixed amount of outgoing lag in milliseconds (0-400) on top of your real ping. You can also use ping +X. Setting it above 0 turns off cl_ping, which aims for a total ping instead"
   },
   {
    "name": "pr_checkextension",
@@ -4252,6 +4257,26 @@
    "long": "Displays ping and packet loss in the lower-left corner when connected to a server. Packet loss is shown only when drops occur. Updates every 5 seconds. Values: 0 = hide, 1 = show ping (ms), 2 = show ping (no ms), 3 = show ping (ms) and packet loss (pl) text (Default: 1)"
   },
   {
+   "name": "scr_powcam",
+   "short": "Shows the next Quad or Pent spawn in a corner view while you observe. 2 also shows CTF flag captures",
+   "long": "A picture-in-picture camera for observers and demo playback, on servers that send observer item timers, such as CRMod. 0 turns it off and is the default. 1 shows the next Quad or Pent from shortly before it respawns until just after someone picks it up. 2 also shows a flag stand when a carrier is about to capture there. Maps without a hand-placed camera get one picked automatically. Use the powcam command to see what it is doing"
+  },
+  {
+   "name": "scr_powcam_intro",
+   "short": "Sets how many seconds before a Quad or Pent respawn the powerup cam appears",
+   "long": "Sets how long before the respawn scr_powcam brings up its view, from 0 to 600 seconds. The default is 5. It does not affect the CTF capture view"
+  },
+  {
+   "name": "scr_powcam_outro",
+   "short": "Sets how many seconds the powerup cam stays up after a pickup or flag capture",
+   "long": "Sets how long scr_powcam keeps its view up after someone takes the powerup or a flag capture ends, from 0 to 600 seconds. The default is 3.5"
+  },
+  {
+   "name": "scr_powcam_size",
+   "short": "Changes the size of the powerup cam, from 0.1 to 0.5 of the view width",
+   "long": "Sets the width of the scr_powcam view as a fraction of the main view, from 0.1 to 0.5. The default of 0.25 is a quarter of the width. The height follows the shape of your screen"
+  },
+  {
    "name": "scr_printspeed",
    "short": "Sets how fast the final message appears at the end of each episode",
    "long": "The speed at which the final message is displayed at the end of each episode. You might want to increase the value for this variable because the default setting is just too slow"
@@ -4527,8 +4552,8 @@
   },
   {
    "name": "snd_surround",
-   "short": "Sends the stereo mix to all available speakers. Run snd_restart after changing it",
-   "long": "Enables multichannel output using the audio device's preferred channel count, defaulting to 1. The engine keeps its internal stereo mix and upmixes it for SDL2 output; changing the CVar requires snd_restart"
+   "short": "Sends the stereo mix to all available speakers. Use 0 for stereo output",
+   "long": "Enables multichannel output using the audio device's preferred channel count, up to eight channels, defaulting to 1. The engine keeps its internal stereo mix and upmixes it for output. Changes apply without snd_restart"
   },
   {
    "name": "snd_unmute",
