@@ -1181,7 +1181,7 @@ static void Key_ConsoleKey (int key)
 				if (x != con_linewidth)
 					break;
 			}
-			con_backscroll = CLAMP(0, con_current-i+1, con_totallines-(glheight>>3)-1); // woods
+			Con_ScrollToLine (i);
 		}
 		else	key_linepos = 1;
 		Con_TabComplete (TABCOMPLETE_AUTOHINT); // woods #iwtabcomplete
@@ -1196,16 +1196,12 @@ static void Key_ConsoleKey (int key)
 
 	case K_PGUP:
 	case K_MWHEELUP:
-		con_backscroll += Key_IsShortcutModifierDown() ? Con_PageLines () : 2;
-		if (con_backscroll > con_totallines - (vid.height>>3) - 1)
-			con_backscroll = con_totallines - (vid.height>>3) - 1;
+		Con_Scroll (Key_IsShortcutModifierDown() ? Con_PageLines () : 2);
 		return;
 
 	case K_PGDN:
 	case K_MWHEELDOWN:
-		con_backscroll -= Key_IsShortcutModifierDown() ? Con_PageLines () : 2;
-		if (con_backscroll < 0)
-			con_backscroll = 0;
+		Con_Scroll (Key_IsShortcutModifierDown() ? -Con_PageLines () : -2);
 		return;
 
 	case K_LEFTARROW:

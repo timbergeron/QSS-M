@@ -592,6 +592,32 @@ static int Con_LineHeight (void)
 
 /*
 ================
+Con_FullRows
+
+Whole rows between the top of the open console and the input line
+================
+*/
+static int Con_FullRows (void)
+{
+	return q_max (0, con_vislines - CON_INPUT_HEIGHT) / Con_LineHeight ();
+}
+
+/*
+================
+Con_ClampBackscroll
+
+Stops scrolling once the oldest line in the buffer is the top whole row
+================
+*/
+static void Con_ClampBackscroll (void)
+{
+	int maxscroll = q_max (0, con_totallines - q_max (1, Con_FullRows ()));
+
+	con_backscroll = CLAMP (0, con_backscroll, maxscroll);
+}
+
+/*
+================
 Con_PageLines
 
 Full text rows visible while scrolled back, less the blank and arrow rows
@@ -599,7 +625,7 @@ Full text rows visible while scrolled back, less the blank and arrow rows
 */
 int Con_PageLines (void)
 {
-	return q_max (1, (con_vislines - CON_INPUT_HEIGHT) / Con_LineHeight () - 2);
+	return q_max (1, Con_FullRows () - 2);
 }
 
 static qboolean Con_CanvasToOffset (int x, int y, conofs_t *ofs, contest_t mode)
@@ -607,6 +633,7 @@ static qboolean Con_CanvasToOffset (int x, int y, conofs_t *ofs, contest_t mode)
     qboolean ret = true;
     /* canvas origin is bottom-left of console */
     int lineheight = Con_LineHeight ();
+    int oldest = con_current - con_totallines + 1;
     y = vid.conheight - y - CON_INPUT_HEIGHT;
     if (mode == CT_NEAREST) x += 4;
     x >>= 3;
@@ -626,6 +653,10 @@ static qboolean Con_CanvasToOffset (int x, int y, conofs_t *ofs, contest_t mode)
     }
     y += con_backscroll;
     y = con_current - y;
+    if (y < oldest) { /* above the start of the buffer */
+        ret = false;
+        if (mode == CT_NEAREST) { x = 0; y = oldest; }
+    }
     ofs->line = y; ofs->col = x;
     return ret;
 }
@@ -967,7 +998,12 @@ static int IntSign (int i) { return (i<0)?-1:(i>0)?1:0; }
 static void Con_ApplyMouseSelection (void)
 {
     const char *line; int len;
+    int oldest = con_current - con_totallines + 1;
     con_selection = con_mouseselection;
+    if (con_selection.begin.line < oldest) { /* new lines pushed the anchor out of the buffer */
+        con_selection.begin.line = oldest;
+        con_selection.begin.col = 0;
+    }
     line = Con_GetLine(con_selection.begin.line);
     len = (int)Con_StrLen(con_selection.begin.line);
     if (con_selection.begin.col > len) con_selection.begin.col = len;
@@ -1106,9 +1142,14 @@ void Con_ForceMouseMove (void)
 void Con_Scroll(int lines)
 {
     con_backscroll += lines;
-    if (con_backscroll < 0) con_backscroll = 0;
-    if (con_backscroll > con_totallines - (glheight>>3) - 1)
-        con_backscroll = con_totallines - (glheight>>3) - 1;
+    Con_ClampBackscroll ();
+}
+
+/* Scroll so the given line is the top whole row */
+void Con_ScrollToLine (int line)
+{
+    con_backscroll = con_current - line + 1 - Con_FullRows ();
+    Con_ClampBackscroll ();
 }
 
 static void Con_UpdateMouseState (void)
@@ -1537,8 +1578,7 @@ static void Con_Linefeed (void)
 	//johnfitz -- improved scrolling
 	if (con_backscroll)
 		con_backscroll++;
-	if (con_backscroll > con_totallines - (glheight>>3) - 1)
-		con_backscroll = con_totallines - (glheight>>3) - 1;
+	Con_ClampBackscroll ();
 	//johnfitz
 
 	con_x = 0;
@@ -8383,7 +8423,7 @@ The typing input line at the bottom should only be drawn if typing is allowed
 */
 void Con_DrawConsole (int lines, qboolean drawinput)
 {
-	int	i, x, y, j, sb, rows;
+	int	i, x, y, j, sb, rows, oldest;
 	int	lineheight = Con_LineHeight ();
 	int	textofs = (lineheight - CHARSIZE) / 2; // centers text in its row
 	drawcharbatch_t batch;
@@ -8395,6 +8435,7 @@ void Con_DrawConsole (int lines, qboolean drawinput)
 		return;
 
 	con_vislines = lines * vid.conheight / glheight;
+	Con_ClampBackscroll (); // the console height or line spacing may have changed
 	GL_SetCanvas (CANVAS_CONSOLE);
 	links_enabled = Con_LinksEnabled();
 
@@ -8407,13 +8448,13 @@ void Con_DrawConsole (int lines, qboolean drawinput)
 	rows = q_max (0, con_vislines - CON_INPUT_HEIGHT + lineheight - 1) / lineheight; // includes a partial top row
 	y = vid.conheight - CON_INPUT_HEIGHT - rows*lineheight;
 	sb = (con_backscroll) ? 2 : 0;
+	oldest = con_current - con_totallines + 1;
 
 	for (i = con_current - rows + 1; i <= con_current - sb; i++, y += lineheight)
 	{
 		j = i - con_backscroll;
-		if (j < 0)
-			j = 0;
-		text = con_text + (j % con_totallines)*con_linewidth;
+		if (j < oldest)
+			continue; // partial row above the start of the buffer
 		Con_DrawSelectionHighlight (CHARSIZE, y, j); // woods #conselection
 	}
 
@@ -8424,8 +8465,8 @@ void Con_DrawConsole (int lines, qboolean drawinput)
 	{
 		conofs_t ofs;
 		j = i - con_backscroll;
-		if (j < 0)
-			j = 0;
+		if (j < oldest)
+			continue;
 		text = con_text + (j % con_totallines)*con_linewidth;
 		ofs.line = j;
 		for (x = 0; x < con_linewidth; x++) // woods #conselection
