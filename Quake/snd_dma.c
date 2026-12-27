@@ -912,8 +912,12 @@ static sfx_t *S_FindName (const char *name)
 	if (!name)
 		Sys_Error ("S_FindName: NULL");
 
+	// QC, servers and the play command can supply any name
 	if (strlen(name) >= MAX_QPATH)
-		Sys_Error ("Sound name too long: %s", name);
+	{
+		Con_DWarning ("Sound name too long: %s\n", name);
+		return NULL;
+	}
 
 // see if already loaded
 	for (i = 0; i < num_sfx; i++)
@@ -959,7 +963,8 @@ void S_TouchSound (const char *name)
 		return;
 
 	sfx = S_FindName (name);
-	Cache_Check (&sfx->cache);
+	if (sfx)
+		Cache_Check (&sfx->cache);
 }
 
 /*
@@ -976,6 +981,8 @@ sfx_t *S_PrecacheSound (const char *name)
 		return NULL;
 
 	sfx = S_FindName (name);
+	if (!sfx)
+		return NULL;
 
 // cache it in
 	if (precache.value)
@@ -2015,12 +2022,6 @@ void S_LocalSound (const char *name)
  * a positive channel replaces the UI sound on it, and -1 replaces one of them. */
 void S_StartLocalSound (const char *name, int channel, float volume)
 {
-	/* QC can supply any name, and S_FindName treats a long one as fatal. */
-	if (strlen (name) >= MAX_QPATH)
-	{
-		Con_DWarning ("localsound: name too long: %s\n", name);
-		return;
-	}
 	S_StartSound (SOUND_LOCAL_ENTNUM, channel, S_PrecacheSound (name), vec3_origin, volume, 0);
 }
 
