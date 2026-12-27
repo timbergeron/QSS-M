@@ -1503,6 +1503,7 @@ clipping hull.
 */
 void SV_CheckStuck (edict_t *ent)
 {
+	static const float	nudge[] = {DIST_EPSILON, 0.125f, 0.5f, 1.0f};
 	int		i, j;
 	int		z;
 	vec3_t	org;
@@ -1536,6 +1537,21 @@ void SV_CheckStuck (edict_t *ent)
 					return;
 				}
 			}
+
+	// a door ends its move where its QC puts it, a fraction of a unit past where
+	// it pushed the player to. Any side may be the way out, down for a door that
+	// came from above (QRustyQuake 84abb91)
+	for (i=0 ; i < (int)Q_COUNTOF(nudge) * 6 ; i++)
+	{
+		VectorCopy (org, ent->v.origin);
+		ent->v.origin[(i % 6) / 2] += (i & 1) ? -nudge[i / 6] : nudge[i / 6];
+		if (!SV_TestEntityPosition(ent))
+		{
+			Con_DPrintf ("Unstuck.\n");
+			SV_LinkEdict (ent, true);
+			return;
+		}
+	}
 
 	VectorCopy (org, ent->v.origin);
 	Con_DPrintf ("player is stuck.\n");
