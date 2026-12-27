@@ -68,6 +68,7 @@ float		con_cursorspeed = 4;
 #define		CON_MINSIZE  16384 //johnfitz -- old default, now the minimum size
 #define		CON_MARGIN   1 // woods #iwtabcomplete
 #define     CHARSIZE     8 // woods #conselection
+#define     CON_INPUT_HEIGHT     (CHARSIZE * 2) // input and version lines below the scrollback
 #define     CON_SCROLL_ZONE      (CHARSIZE * 2) // woods #conselection
 #define     CON_MAX_SCROLL_SPEED 32.f // woods #conselection
 
@@ -104,6 +105,7 @@ cvar_t		con_typing = {"con_typing", "1", CVAR_ARCHIVE}; // woods #typing...
 cvar_t		con_cursorcolor = {"con_cursorcolor", "0", CVAR_ARCHIVE}; // woods #cursorcolor (0=white, 1=red, 2=gold)
 cvar_t		con_clear_input_on_toggle = {"con_clear_input_on_toggle", "0", CVAR_ARCHIVE}; // R00k, erase console input line when toggling the console
 cvar_t		con_autohint = {"con_autohint", "1", CVAR_ARCHIVE}; // show inline console completion hints
+cvar_t		con_line_spacing = {"con_line_spacing", "0", CVAR_ARCHIVE}; // extra pixels between rows in the open console (0-8)
 
 static void QWMapList_f(void);
 
@@ -576,14 +578,40 @@ static void Con_PruneLinks(void)
 		CON_VEC_CLEAR(con_links);
 }
 
+/*
+================
+Con_LineHeight
+
+Height in console canvas pixels of one scrollback row in the open console
+================
+*/
+static int Con_LineHeight (void)
+{
+	return CHARSIZE + (int)CLAMP (0.f, con_line_spacing.value, 8.f);
+}
+
+/*
+================
+Con_PageLines
+
+Full text rows visible while scrolled back, less the blank and arrow rows
+================
+*/
+int Con_PageLines (void)
+{
+	return q_max (1, (con_vislines - CON_INPUT_HEIGHT) / Con_LineHeight () - 2);
+}
+
 static qboolean Con_CanvasToOffset (int x, int y, conofs_t *ofs, contest_t mode)
 {
     qboolean ret = true;
     /* canvas origin is bottom-left of console */
-    y = vid.conheight - y;
+    int lineheight = Con_LineHeight ();
+    y = vid.conheight - y - CON_INPUT_HEIGHT;
     if (mode == CT_NEAREST) x += 4;
-    x >>= 3; y >>= 3;
-    x -= CON_MARGIN; y -= 2;
+    x >>= 3;
+    x -= CON_MARGIN;
+    y = (y >= 0) ? y / lineheight : -1; /* -1: input and version lines */
     if (mode == CT_INSIDE) {
         if (x < 0 || x >= con_linewidth) ret = false;
         if (y < 0 || y >= con_vislines)   ret = false;
@@ -1059,7 +1087,7 @@ static void Con_Mousemove (int x, int y)
         if (delta >  CON_SCROLL_ZONE) delta =  CON_SCROLL_ZONE;
         if (delta < 0) {
             int moved = cy - con_clicky;
-            int scrolled = q_min(con_mouseselection.end.line - con_mouseselection.begin.line, 0) * CHARSIZE;
+            int scrolled = q_min(con_mouseselection.end.line - con_mouseselection.begin.line, 0) * Con_LineHeight ();
             delta = q_max(delta, moved + scrolled/4);
             if (delta > 0) delta = 0;
         }
@@ -1147,7 +1175,7 @@ static void Con_DrawSelectionHighlight (int x, int y, int line)
     if (e.line != se.line && e.col == (int)len) e.col++; /* highlight EOL */
     if (e.col > con_linewidth) e.col = con_linewidth;
     if (!Con_IntersectRanges(&b,&e,&sb,&se)) return;
-    Draw_Fill(x + b.col*CHARSIZE, y, (e.col - b.col)*CHARSIZE, CHARSIZE, 170, 0.4f);
+    Draw_Fill(x + b.col*CHARSIZE, y, (e.col - b.col)*CHARSIZE, Con_LineHeight (), 170, 0.4f);
 }
 
 /* Map Quake's 8-bit console charset (incl. gold digits) to plain UTF-8/ASCII.
@@ -1445,6 +1473,7 @@ void Con_Init (void)
 	Cvar_RegisterVariable (&con_cursorcolor); // woods #cursorcolor
 	Cvar_RegisterVariable (&con_clear_input_on_toggle); // R00k
 	Cvar_RegisterVariable (&con_autohint);
+	Cvar_RegisterVariable (&con_line_spacing);
 	Cvar_SetCompletion (&con_cursorcolor, &Con_CursorColor_Completion_f); // woods #iwtabcomplete
 	Cvar_SetCallback (&con_autohint, &Con_Autohint_Callback);
 
@@ -8355,6 +8384,8 @@ The typing input line at the bottom should only be drawn if typing is allowed
 void Con_DrawConsole (int lines, qboolean drawinput)
 {
 	int	i, x, y, j, sb, rows;
+	int	lineheight = Con_LineHeight ();
+	int	textofs = (lineheight - CHARSIZE) / 2; // centers text in its row
 	drawcharbatch_t batch;
 	const char	*text;
 	const char	*ver = ENGINE_NAME_AND_VER;
@@ -8373,12 +8404,11 @@ void Con_DrawConsole (int lines, qboolean drawinput)
 	Draw_ConsoleBackground ();
 
 // draw the buffer text
-	rows = (con_vislines +7)/8;
-	y = vid.conheight - rows*CHARSIZE;
-	rows -= 2; //for input and version lines
+	rows = q_max (0, con_vislines - CON_INPUT_HEIGHT + lineheight - 1) / lineheight; // includes a partial top row
+	y = vid.conheight - CON_INPUT_HEIGHT - rows*lineheight;
 	sb = (con_backscroll) ? 2 : 0;
 
-	for (i = con_current - rows + 1; i <= con_current - sb; i++, y += CHARSIZE)
+	for (i = con_current - rows + 1; i <= con_current - sb; i++, y += lineheight)
 	{
 		j = i - con_backscroll;
 		if (j < 0)
@@ -8389,8 +8419,8 @@ void Con_DrawConsole (int lines, qboolean drawinput)
 
 	// Selection fills are complete; retain the exact underline/glyph order.
 	Draw_BeginCharacterBatch (&batch);
-	y = vid.conheight - (rows+2)*CHARSIZE; // +2 for input and version lines
-	for (i = con_current - rows + 1; i <= con_current - sb; i++, y += CHARSIZE)
+	y = vid.conheight - CON_INPUT_HEIGHT - rows*lineheight + textofs;
+	for (i = con_current - rows + 1; i <= con_current - sb; i++, y += lineheight)
 	{
 		conofs_t ofs;
 		j = i - con_backscroll;
@@ -8416,10 +8446,9 @@ void Con_DrawConsole (int lines, qboolean drawinput)
 // draw scrollback arrows
 	if (con_backscroll)
 	{
-		y += CHARSIZE; // blank line
+		y = vid.conheight - CON_INPUT_HEIGHT - lineheight + textofs; // leaves a blank line above
 		for (x = 0; x < con_linewidth; x += 4)
 			Draw_BatchCharacter (&batch, (x + 1)<<3, y, '^');
-		y += CHARSIZE;
 	}
 	Draw_EndCharacterBatch (&batch);
 

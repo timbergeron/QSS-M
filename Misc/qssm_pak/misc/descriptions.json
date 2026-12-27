@@ -1,8 +1,8 @@
 {
  "schema": 1,
  "source": "https://docs.google.com/spreadsheets/d/1ubOuromaXpZonfL-eJ-KA7q-xSRiBBuSvxahzF-uFOY/gviz/tq?tqx=out:csv&sheet=All",
- "generated_at": 1798392220,
- "digest": "cbdd346aa0f1c5dba563a1b5cd9c8c742ea4237255e4ce922628129b1926dc92",
+ "generated_at": 1798407881,
+ "digest": "5612d42445bb8b1bbb803a4d3a1aea7961e818b0e775f2baa93f97c45403813a",
  "entries": [
   {
    "name": "+altmodifier",
@@ -1504,6 +1504,11 @@
    "name": "con_filter",
    "short": "Hides multiplayer console messages such as ammo pickups and missing-weapon notices",
    "long": "Filter no weapon, ammo pickups, and other useless notifications in multiplayer from appearing in console"
+  },
+  {
+   "name": "con_line_spacing",
+   "short": "Adds up to 8 pixels between console rows. Try 2 for easier reading",
+   "long": "Extra pixels between rows of text in the open console, from 0 to 8. Try 2 for easier reading, mostly with character sets that fill the whole cell. On-screen notifications and the input line do not move. Default 0"
   },
   {
    "name": "con_logcenterprint",

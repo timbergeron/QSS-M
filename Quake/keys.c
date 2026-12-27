@@ -909,7 +909,7 @@ Interactive line editing and console scrollback
 ====================
 */
 extern	char *con_text, key_tabpartial[MAXCMDLINE];
-extern	int con_current, con_linewidth, con_vislines;
+extern	int con_current, con_linewidth;
 
 /* Console undo/redo inspired by Mark V (Baker). Keep a bounded set of line
  * snapshots, including the current state, independently of command history. */
@@ -1196,14 +1196,14 @@ static void Key_ConsoleKey (int key)
 
 	case K_PGUP:
 	case K_MWHEELUP:
-		con_backscroll += Key_IsShortcutModifierDown() ? ((con_vislines>>3) - 4) : 2;
+		con_backscroll += Key_IsShortcutModifierDown() ? Con_PageLines () : 2;
 		if (con_backscroll > con_totallines - (vid.height>>3) - 1)
 			con_backscroll = con_totallines - (vid.height>>3) - 1;
 		return;
 
 	case K_PGDN:
 	case K_MWHEELDOWN:
-		con_backscroll -= Key_IsShortcutModifierDown() ? ((con_vislines>>3) - 4) : 2;
+		con_backscroll -= Key_IsShortcutModifierDown() ? Con_PageLines () : 2;
 		if (con_backscroll < 0)
 			con_backscroll = 0;
 		return;
