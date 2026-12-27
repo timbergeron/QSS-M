@@ -2152,7 +2152,12 @@ void PR_GetSetInputs(usercmd_t *cmd, qboolean set)
 		if (qcvm->extglobals.input_timelength)
 			cmd->seconds = *qcvm->extglobals.input_timelength;
 		if (qcvm->extglobals.input_angles)
-			VectorCopy(qcvm->extglobals.input_angles, cmd->viewangles);
+		{
+			int i;
+			for (i = 0; i < 3; i++)
+				if (isfinite(qcvm->extglobals.input_angles[i]))
+					cmd->viewangles[i] = qcvm->extglobals.input_angles[i];
+		}
 		if (qcvm->extglobals.input_movevalues)
 		{
 			cmd->forwardmove = qcvm->extglobals.input_movevalues[0];
@@ -11312,6 +11317,10 @@ void PR_CSQC_SyncGlobals(void)
 		*qcvm->extglobals.gamespeed = cl.paused ? 0 : 1;	//like fte: 0 while paused, no timescale support
 	if (qcvm->extglobals.numclientseats)
 		*qcvm->extglobals.numclientseats = 1;	//no splitscreen
+	if (qcvm->extglobals.clientcommandframe)
+		*qcvm->extglobals.clientcommandframe = cl.movemessages;
+	if (qcvm->extglobals.servercommandframe)
+		*qcvm->extglobals.servercommandframe = cl.ackedmovemessages;
 }
 
 // FTE-compatible notification entrypoints. These run from network parsing / stuffcmd execution, never from inside a qc call.
@@ -12767,6 +12776,7 @@ static void PF_cs_getinputstate(void)
 		// CL_SendCmd can advance movemessages after the last CL_AccumulateCmd.
 		usercmd_t pending = cl.pendingcmd;
 		pending.sequence = seq;
+		VectorCopy(cl.viewangles, pending.viewangles);
 		PR_GetSetInputs(&pending, true);
 	}
 	else

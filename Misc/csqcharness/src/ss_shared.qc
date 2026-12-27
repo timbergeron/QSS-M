@@ -26,6 +26,30 @@
 #define SS_YAW1			37
 #define SS_YAW2			123
 
+#define SS_IMP_INPUT	201
+#define SS_IMP_VIEW		202
+#define SS_IMP_NAN		203
+#define SS_INPUT_ANGLES	'12 211 0'
+#define SS_VIEW_ANGLES	'-15 265 0'
+
+float(float a, float b) ss_angle_near =
+{
+	local float d;
+	if (!(a >= -1000000 && a <= 1000000 && b >= -1000000 && b <= 1000000))
+		return FALSE;
+	d = a - b;
+	while (d > 180)
+		d = d - 360;
+	while (d < -180)
+		d = d + 360;
+	return fabs(d) < 0.05;
+};
+
+float(vector a, vector b) ss_angles_near =
+{
+	return ss_angle_near(a_x, b_x) && ss_angle_near(a_y, b_y) && ss_angle_near(a_z, b_z);
+};
+
 // The temp entity type the client should see for each step, or -1 when the
 // step sends none (svc_particle, svc_effect, or a rejected call).
 float(float step) ss_expected_type =

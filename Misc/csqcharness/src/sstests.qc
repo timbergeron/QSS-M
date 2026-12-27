@@ -41,6 +41,9 @@ void(string name, float got, float want) ss_eqf =
 
 entity ss_player, ss_testent;
 float ss_frames, ss_step, ss_selfchecked;
+float ss_in_input_seen, ss_in_input_ok;
+float ss_in_view_seen, ss_in_view_ok;
+float ss_in_nan_seen, ss_in_nan_ok;
 
 void() main = {};
 void() SetNewParms = {};
@@ -48,7 +51,27 @@ void() SetChangeParms = {};
 void() ClientKill = {};
 void() ClientConnect = {};
 void() ClientDisconnect = {};
-void() PlayerPreThink = {};
+void() PlayerPreThink =
+{
+	if (self.impulse == SS_IMP_INPUT)
+	{
+		ss_in_input_seen = TRUE;
+		ss_in_input_ok = ss_angles_near(self.v_angle, SS_INPUT_ANGLES);
+		self.impulse = 0;
+	}
+	else if (self.impulse == SS_IMP_VIEW)
+	{
+		ss_in_view_seen = TRUE;
+		ss_in_view_ok = ss_angles_near(self.v_angle, SS_VIEW_ANGLES);
+		self.impulse = 0;
+	}
+	else if (self.impulse == SS_IMP_NAN)
+	{
+		ss_in_nan_seen = TRUE;
+		ss_in_nan_ok = ss_angles_near(self.v_angle, SS_VIEW_ANGLES);
+		self.impulse = 0;
+	}
+};
 void() PlayerPostThink = {};
 void() info_player_start = {};
 
@@ -248,6 +271,12 @@ void() StartFrame =
 	}
 	else if (ss_step == SS_DONE_STEP)
 	{
+		if (!cvar("hq_ss_quit_server"))
+		{
+			ss_ok("input-angles-received", ss_in_input_seen && ss_in_input_ok);
+			ss_ok("input-viewangles-same-move", ss_in_view_seen && ss_in_view_ok);
+			ss_ok("input-nan-fallback", ss_in_nan_seen && ss_in_nan_ok);
+		}
 		ss_marker(SS_DONE_SEQ);
 		print("SELFTEST DONE ssqc pass=", ftos(ss_pass), " fail=", ftos(ss_fail), "\n");
 		if (cvar("hq_ss_quit_server"))

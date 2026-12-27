@@ -629,6 +629,9 @@ void CL_FinishMove(usercmd_t *cmd, qboolean isfinal)
 	if (isfinal)
 		cl.accummoves[0]=cl.accummoves[1]=cl.accummoves[2]=0;
 
+	// Refresh after IN_Move so mouse/stick/gyro turns are captured in the command.
+	VectorCopy(cl.viewangles, cmd->viewangles);
+
 	cmd->sequence	= cl.movemessages;
 	cmd->servertime	= cl.time;
 	if (cl_lowlatency.value > 0 && !sv.active &&
@@ -1264,9 +1267,9 @@ void CL_SendMove (const usercmd_t *cmd)
 			//spike -- proquake servers bump client->server angles up to at least 16bit. this is safe because it only happens when both client+server advertise it, and because it never actually gets recorded into demos anyway.
 			//spike -- predinfo also always means 16bit angles, even if for some reason the server doesn't advertise proquake (like dp).
 			if ((cl.protocol == PROTOCOL_NETQUAKE || cl.protocol == PROTOCOL_VERSION_BJP3) && !NET_QSocketGetProQuakeAngleHack (cls.netcon) && !(cl.protocol_pext2 & PEXT2_PREDINFO))
-				MSG_WriteAngle (&buf, cl.viewangles[i], cl.protocolflags);
+				MSG_WriteAngle (&buf, cmd->viewangles[i], cl.protocolflags);
 			else
-				MSG_WriteAngle16 (&buf, cl.viewangles[i], cl.protocolflags);
+				MSG_WriteAngle16 (&buf, cmd->viewangles[i], cl.protocolflags);
 		//johnfitz
 
 		MSG_WriteShort (&buf, cmd->forwardmove);
@@ -1309,6 +1312,8 @@ void CL_SendMove (const usercmd_t *cmd)
 		in_impulse = 0;
 
 		cl.movecmds[(cl.movemessages++) & MOVECMDS_MASK] = *cmd;
+		if (cl.qcvm.extglobals.clientcommandframe)
+			*cl.qcvm.extglobals.clientcommandframe = cl.movemessages;
 
 	//
 	// allways dump the first two message, because it may contain leftover inputs

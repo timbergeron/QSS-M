@@ -1777,6 +1777,7 @@ static qboolean CL_LerpEntity(entity_t *ent, vec3_t org, vec3_t ang, float frac,
 
 		//and run the partial too, to keep things smooth
 		pmove.cmd = cl.pendingcmd;
+		VectorCopy (cl.viewangles, pmove.cmd.viewangles);
 		PM_PlayerMove(1);
 
 		VectorCopy (pmove.origin, org);
@@ -8673,12 +8674,25 @@ void CL_SendCmd (void)
 
 	if (cl.qcvm.extfuncs.CSQC_Input_Frame && !cl.qcvm.nogameaccess)
 	{
+		vec3_t prev_viewangles;
+		VectorCopy(cl.viewangles, prev_viewangles);
 		PR_SwitchQCVM(&cl.qcvm);
 		PR_CSQC_SyncGlobals();
 		PR_GetSetInputs(&cmd, true);
 		PR_ExecuteProgram(cl.qcvm.extfuncs.CSQC_Input_Frame);
 		PR_GetSetInputs(&cmd, false);
 		PR_SwitchQCVM(NULL);
+		// If CSQC turned the view directly (VF_CL_VIEWANGLES) without changing
+		// input_angles, carry the new view angles into this command so the
+		// server and prediction history see them on the same move.
+		if (VectorCompare(cmd.viewangles, prev_viewangles) &&
+			!VectorCompare(cl.viewangles, prev_viewangles))
+		{
+			int i;
+			for (i = 0; i < 3; i++)
+				if (isfinite(cl.viewangles[i]))
+					cmd.viewangles[i] = cl.viewangles[i];
+		}
 	}
 
 	if (CL_GetActiveLagDelay () <= 0.0) // woods #pqlag -- moves still queued from before lag was switched off go first

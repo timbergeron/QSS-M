@@ -10,6 +10,9 @@ float obs_restart_calls, obs_delta_calls, obs_delta_yaw;
 float obs_renderer_valid, obs_init_called, obs_initial_restart, obs_nehahra_light;
 float obs_playerinfo, obs_serverinfo;
 float obs_spawns, obs_updates, obs_removes, obs_startframes;
+float obs_in_stage, obs_in_frame_sync, obs_in_view_untouched;
+float obs_in_seq_input, obs_in_seq_view, obs_in_seq_nan;
+float obs_hist_input, obs_hist_view, obs_hist_nan;
 entity obs_first_entity, obs_replacement;
 .float obs_number;
 
@@ -158,6 +161,33 @@ void() StartFrame =
 		obs_startframes = obs_startframes + 1;
 };
 
+void() CSQC_Input_Frame =
+{
+	if (obs_next == 5 && obs_in_stage == 0)
+	{
+		obs_in_stage = 1;
+		obs_in_frame_sync = (input_sequence == clientcommandframe);
+		obs_in_seq_input = input_sequence;
+		input_angles = SS_INPUT_ANGLES;
+		input_impulse = SS_IMP_INPUT;
+	}
+	else if (obs_next == 8 && obs_in_stage == 1)
+	{
+		obs_in_stage = 2;
+		obs_in_view_untouched = !ss_angles_near((vector)getproperty(VF_CL_VIEWANGLES), SS_INPUT_ANGLES);
+		obs_in_seq_view = input_sequence;
+		setproperty(VF_CL_VIEWANGLES, SS_VIEW_ANGLES);
+		input_impulse = SS_IMP_VIEW;
+	}
+	else if (obs_next == 11 && obs_in_stage == 2)
+	{
+		obs_in_stage = 3;
+		obs_in_seq_nan = input_sequence;
+		input_angles = [stof("nan"), stof("nan"), stof("nan")];
+		input_impulse = SS_IMP_NAN;
+	}
+};
+
 float obs_sounds;
 float(float channel, string sample, vector pos, float vol, float att, float flags, float offset) CSQC_ServerSound =
 {
@@ -199,6 +229,13 @@ void() obs_report =
 	st_eqf("sscl/entity-remove-count", obs_removes, 1);
 	st_eqf("sscl/playerinfo-updated-before-callback", obs_playerinfo, 1);
 	st_eqf("sscl/serverinfo-updated-before-callback", obs_serverinfo, 1);
+	st_ok("sscl/input-clientcommandframe-synced", obs_in_frame_sync);
+	st_ok("sscl/input-angles-kept-view-unchanged", obs_in_view_untouched);
+	st_ok("sscl/input-angles-history", obs_hist_input);
+	st_ok("sscl/input-viewangles-history", obs_hist_view);
+	st_ok("sscl/input-nan-history", obs_hist_nan);
+	st_ok("sscl/input-pending-after-setangle",
+		getinputstate(clientcommandframe) && obs_yaw_near(input_angles_y, SS_YAW2 + SS_YAW_DELTA));
 	st_report("sscsqc");
 	localcmd("disconnect; vid_width 800; vid_height 600; vid_restart; quit\n");
 };
@@ -206,6 +243,21 @@ void() obs_report =
 void(float vwidth, float vheight, float notmenu) CSQC_UpdateView =
 {
 	obs_frames = obs_frames + 1;
+	if (obs_in_seq_input > 0 && clientcommandframe > obs_in_seq_input)
+	{
+		obs_hist_input = getinputstate(obs_in_seq_input) && ss_angles_near(input_angles, SS_INPUT_ANGLES);
+		obs_in_seq_input = -1;
+	}
+	if (obs_in_seq_view > 0 && clientcommandframe > obs_in_seq_view)
+	{
+		obs_hist_view = getinputstate(obs_in_seq_view) && ss_angles_near(input_angles, SS_VIEW_ANGLES);
+		obs_in_seq_view = -1;
+	}
+	if (obs_in_seq_nan > 0 && clientcommandframe > obs_in_seq_nan)
+	{
+		obs_hist_nan = getinputstate(obs_in_seq_nan) && ss_angles_near(input_angles, SS_VIEW_ANGLES);
+		obs_in_seq_nan = -1;
+	}
 	clearscene();
 	renderscene();
 	if (obs_done_frame && obs_frames == obs_done_frame + 30)

@@ -10297,10 +10297,6 @@ void SCR_UpdateScreen (void)
 		PR_CSQC_SyncGlobals();
 		if (qcvm->extglobals.view_angles)
 			VectorCopy(cl.viewangles, qcvm->extglobals.view_angles);
-		if (qcvm->extglobals.clientcommandframe)
-			*qcvm->extglobals.clientcommandframe = cl.movemessages;
-		if (qcvm->extglobals.servercommandframe)
-			*qcvm->extglobals.servercommandframe = cl.ackedmovemessages;
 		Sbar_SortFrags (false);
 
 		pr_global_struct->time = qcvm->time;
