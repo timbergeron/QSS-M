@@ -27,7 +27,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #import "SDLMain.h"
 
 NSString *FQPrefCommandLineKey = @"CommandLine";
-static NSString *QSSPrefRawMouseInputEnabledKey = @"RawMouseInputEnabled";
+static NSString *QSSPrefLastModKey = @"LastMod";
+static NSString *QSSPrefPendingRawMouseKey = @"PendingRawMouseInput";
+/* 2 is raw input; see in_sdl.c. */
+static NSString *QSSRawMouseCvar = @"in_disablemacosxmouseaccel";
 static NSString *QSSPrefWarnBeforeQuittingKey = @"WarnBeforeQuitting";
 static const NSTimeInterval QSSCommandQHoldDuration = 1.0;
 static const NSTimeInterval QSSQuitHoldCancelledDisplayDuration = 1.0;
@@ -157,13 +160,10 @@ typedef struct {
 
 static const CGFloat QSSRawMouseOverlayWidth = 530.0f;
 static const CGFloat QSSRawMouseOverlayHeight = 109.0f;
-static const CGFloat QSSLauncherWindowWidth = 580.0f;
-static const CGFloat QSSLauncherWindowHeight = 460.0f;
-static const CGFloat QSSLauncherCardInset = 24.0f;
-static const CGFloat QSSChipHeight = 24.0f;
-static const CGFloat QSSLaunchOptionsBaseHeight = 112.0f;
-static const CGFloat QSSSettingsCardHeight = 102.0f;
-static const CGFloat QSSRawMouseSwitchRightInsetExtra = 8.0f;
+static const CGFloat QSSLauncherWindowWidth = 480.0f;
+static const CGFloat QSSLauncherInset = 24.0f;
+static const CGFloat QSSLauncherPopUpWidth = 260.0f;
+static const NSUInteger QSSLauncherRecentServerLimit = 10;
 static const CGFloat QSSShortcutTableRightGutter = 18.0f;
 
 extern void Cbuf_AddText (const char *text); /* engine command buffer (cmd.c) */
@@ -237,18 +237,26 @@ static void QSSLaunchNewInstance(void)
 #pragma clang diagnostic pop
 }
 
+/* A row without insert starts a new submenu of the "+" menu. */
 typedef struct {
     NSString *title;
     NSString *insert;
 } QSSPresetArgumentEntry;
 
 static QSSPresetArgumentEntry QSSPresetArgumentEntries[] = {
+    { @"Startup", nil },
     { @"-condebug (log console to file)", @"-condebug" },
     { @"-safe (disable optional subsystems)", @"-safe" },
     { @"-nohome (ignore ~/.quakespasm)", @"-nohome" },
     { @"-fitz (FitzQuake emulation)", @"-fitz" },
     { @"-qmenu (classic menu)", @"-qmenu" },
-    { nil, nil },
+    { @"+map <mapname>", @"+map " },
+    { @"+skill <0-3>", @"+skill " },
+    { @"+name <playername>", @"+name " },
+    { @"+connect <address>", @"+connect " },
+    { @"+exec <cfg>", @"+exec " },
+    { @"+developer 1", @"+developer 1" },
+    { @"Game Files", nil },
     { @"-game <gamedir>", @"-game " },
     { @"-basegame <gamedir>", @"-basegame " },
     { @"-basedir <path>", @"-basedir " },
@@ -256,21 +264,16 @@ static QSSPresetArgumentEntry QSSPresetArgumentEntries[] = {
     { @"-hipnotic (Scourge of Armagon)", @"-hipnotic" },
     { @"-quoth", @"-quoth" },
     { @"-nowildpaks (disable wildcard pak loading)", @"-nowildpaks" },
-    { nil, nil },
-    { @"-heapsize <kb> (engine heap)", @"-heapsize " },
-    { @"-mem <mb> (engine heap)", @"-mem " },
-    { @"-zone <kb>", @"-zone " },
-    { @"-minmemory", @"-minmemory" },
-    { nil, nil },
+    { @"Video", nil },
+    { @"-window (windowed)", @"-window" },
+    { @"-fullscreen", @"-fullscreen" },
+    { @"-current (use current display mode)", @"-current" },
     { @"-width <pixels>", @"-width " },
     { @"-height <pixels>", @"-height " },
     { @"-bpp <bits>", @"-bpp " },
     { @"-refreshrate <hz>", @"-refreshrate " },
     { @"-fsaa <samples>", @"-fsaa " },
-    { @"-window (windowed)", @"-window" },
-    { @"-w (windowed alias)", @"-w" },
-    { @"-fullscreen", @"-fullscreen" },
-    { @"-f (fullscreen alias)", @"-f" },
+    { @"-particles <count>", @"-particles " },
     { @"-novbo (disable VBOs)", @"-novbo" },
     { @"-nomtex (disable multitexture)", @"-nomtex" },
     { @"-nocombine (disable combine)", @"-nocombine" },
@@ -281,18 +284,17 @@ static QSSPresetArgumentEntry QSSPresetArgumentEntries[] = {
     { @"-noglslalias (disable GLSL alias)", @"-noglslalias" },
     { @"-nopackedpixels", @"-nopackedpixels" },
     { @"-nowarpmipmaps", @"-nowarpmipmaps" },
-    { @"-current (use current display mode)", @"-current" },
-    { @"-particles <count>", @"-particles " },
-    { nil, nil },
+    { @"Sound", nil },
     { @"-nosound (disable sound)", @"-nosound" },
     { @"-noextmusic (disable external music)", @"-noextmusic" },
     { @"-sndspeed <hz>", @"-sndspeed " },
     { @"-mixspeed <hz>", @"-mixspeed " },
     { @"-nocdaudio (disable CD audio)", @"-nocdaudio" },
-    { nil, nil },
+    { @"-cddev <device>", @"-cddev " },
+    { @"Input", nil },
     { @"-nojoy (disable joystick)", @"-nojoy" },
     { @"-nomouse (disable mouse)", @"-nomouse" },
-    { nil, nil },
+    { @"Network", nil },
     { @"-dedicated (dedicated server)", @"-dedicated" },
     { @"-listen (listen server)", @"-listen" },
     { @"-protocol <15|666|999>", @"-protocol " },
@@ -309,17 +311,12 @@ static QSSPresetArgumentEntry QSSPresetArgumentEntries[] = {
     { @"-privkey <file>", @"-privkey " },
     { @"-pubkey <file>", @"-pubkey " },
     { @"-certhost <host>", @"-certhost " },
-    { nil, nil },
+    { @"Memory", nil },
+    { @"-heapsize <kb> (engine heap)", @"-heapsize " },
+    { @"-mem <mb> (engine heap)", @"-mem " },
+    { @"-zone <kb>", @"-zone " },
+    { @"-minmemory", @"-minmemory" },
     { @"-consize <kb> (console buffer)", @"-consize " },
-    { nil, nil },
-    { @"-cddev <device>", @"-cddev " },
-    { nil, nil },
-    { @"+map <mapname>", @"+map " },
-    { @"+skill <0-3>", @"+skill " },
-    { @"+name <playername>", @"+name " },
-    { @"+connect <address>", @"+connect " },
-    { @"+exec <cfg>", @"+exec " },
-    { @"+developer 1", @"+developer 1" },
 };
 
 static NSString * const QSSShortcutRowHeaderKey = @"header";
@@ -353,7 +350,7 @@ static NSDictionary *QSSKeyboardShortcutItem(NSString *category, NSString *actio
 
 static NSString *QSSLaunchOptionsDefaultHelperText(void)
 {
-    return @"Type a switch, then Tab to complete. Blank launches normally.";
+    return @"Tab completes a switch. Click + to browse them all.";
 }
 
 static NSColor *QSSResolvedSystemColor(NSColor *color, NSWindow *window, NSColor *fallback)
@@ -421,24 +418,6 @@ static NSColor *QSSSeparatorColorForWindow(NSWindow *window)
     return [NSColor colorWithCalibratedWhite:0.0f alpha:0.14f];
 }
 
-static NSColor *QSSLauncherWindowBackgroundColorForWindow(NSWindow *window)
-{
-    return QSSSystemColorWithAlpha([NSColor windowBackgroundColor], window,
-        [NSColor colorWithCalibratedWhite:0.94f alpha:1.0f], 0.98f);
-}
-
-static NSColor *QSSLauncherSurfaceColorForWindow(NSWindow *window, CGFloat alpha)
-{
-    return QSSSystemColorWithAlpha([NSColor controlBackgroundColor], window,
-        [NSColor colorWithCalibratedWhite:1.0f alpha:1.0f], alpha);
-}
-
-static NSColor *QSSLauncherTextInputColorForWindow(NSWindow *window, CGFloat alpha)
-{
-    return QSSSystemColorWithAlpha([NSColor textBackgroundColor], window,
-        [NSColor colorWithCalibratedWhite:1.0f alpha:1.0f], alpha);
-}
-
 static NSColor *QSSAboutLinkColor(void)
 {
     return [NSColor colorWithSRGBRed:139.0f/255.0f green:95.0f/255.0f blue:71.0f/255.0f alpha:1.0f];
@@ -461,32 +440,6 @@ static NSColor *QSSShortcutPillTextColorForWindow(NSWindow *window)
 static NSString *QSSTrimmedShortcutToken(NSString *token)
 {
     return [token stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-}
-
-static NSString *QSSShortcutCapitalizedWords(NSString *string)
-{
-    NSMutableString *capitalized;
-    NSCharacterSet *letters = [NSCharacterSet letterCharacterSet];
-    BOOL capitalizeNext = YES;
-
-    if (!string)
-        return @"";
-
-    capitalized = [NSMutableString stringWithCapacity:[string length]];
-    for (NSUInteger i = 0; i < [string length]; i++) {
-        unichar c = [string characterAtIndex:i];
-        NSString *character = [NSString stringWithCharacters:&c length:1];
-
-        if ([letters characterIsMember:c]) {
-            [capitalized appendString:capitalizeNext ? [character uppercaseString] : character];
-            capitalizeNext = NO;
-        } else {
-            [capitalized appendString:character];
-            capitalizeNext = YES;
-        }
-    }
-
-    return capitalized;
 }
 
 static NSString *QSSDisplayShortcutToken(NSString *token)
@@ -613,13 +566,6 @@ static NSArray *QSSDisplayShortcutTokensForKeys(NSString *keys)
     return tokens;
 }
 
-static BOOL QSSSupportsInputMonitoring(void)
-{
-    if (@available(macOS 10.15, *))
-        return YES;
-    return NO;
-}
-
 static IOHIDAccessType QSSInputMonitoringAccessType(void)
 {
     if (@available(macOS 10.15, *))
@@ -637,9 +583,6 @@ static BOOL QSSCanOpenHIDMouseInput(void)
     UInt32 usage = kHIDUsage_GD_Mouse;
     IOReturn ret;
     BOOL granted = NO;
-
-    if (!QSSSupportsInputMonitoring())
-        return YES;
 
     manager = IOHIDManagerCreate(kCFAllocatorSystemDefault, kIOHIDOptionsTypeNone);
     if (!manager)
@@ -679,9 +622,6 @@ cleanup:
 
 static BOOL QSSInputMonitoringIsGranted(void)
 {
-    if (!QSSSupportsInputMonitoring())
-        return YES;
-
     if (QSSInputMonitoringAccessType() == kIOHIDAccessTypeGranted)
         return YES;
 
@@ -1045,71 +985,6 @@ static NSImage *QSSHostAppIcon(void)
 
 @end
 
-@interface QSSCenteredTextFieldCell : NSTextFieldCell
-@end
-
-@implementation QSSCenteredTextFieldCell
-
-- (NSRect)qssCenteredTextRectForBounds:(NSRect)rect
-{
-    NSRect centeredRect = [super drawingRectForBounds:rect];
-    NSFont *font = [self font];
-    CGFloat textHeight;
-    CGFloat delta;
-    CGFloat horizontalInset = 8.0f;
-
-    if (!font)
-        font = [NSFont systemFontOfSize:[NSFont systemFontSize]];
-
-    if (NSWidth(centeredRect) > horizontalInset * 2.0f) {
-        centeredRect.origin.x += horizontalInset;
-        centeredRect.size.width -= horizontalInset * 2.0f;
-    }
-
-    textHeight = ceilf([font ascender] - [font descender]);
-    delta = NSHeight(centeredRect) - textHeight;
-
-    if (delta > 0.0f)
-        centeredRect.origin.y += floorf(delta / 2.0f) - 1.0f;
-
-    return centeredRect;
-}
-
-- (NSRect)drawingRectForBounds:(NSRect)rect
-{
-    return [self qssCenteredTextRectForBounds:rect];
-}
-
-- (void)editWithFrame:(NSRect)rect
-               inView:(NSView *)view
-               editor:(NSText *)editor
-             delegate:(id)delegate
-                event:(NSEvent *)event
-{
-    [super editWithFrame:[self qssCenteredTextRectForBounds:rect]
-                  inView:view
-                  editor:editor
-                delegate:delegate
-                   event:event];
-}
-
-- (void)selectWithFrame:(NSRect)rect
-                 inView:(NSView *)view
-                 editor:(NSText *)editor
-               delegate:(id)delegate
-                  start:(NSInteger)start
-                 length:(NSInteger)length
-{
-    [super selectWithFrame:[self qssCenteredTextRectForBounds:rect]
-                    inView:view
-                    editor:editor
-                  delegate:delegate
-                     start:start
-                    length:length];
-}
-
-@end
-
 @interface QSSPassthroughTextField : NSTextField
 @end
 
@@ -1123,163 +998,45 @@ static NSImage *QSSHostAppIcon(void)
 
 @end
 
-@interface QSSAppearanceView : NSView {
-    id __unsafe_unretained owner;
-    SEL appearanceAction;
-}
-
-- (void)setAppearanceOwner:(id)newOwner action:(SEL)newAction;
-
+/* Launch options are literal, so nothing may rewrite them while typing. */
+@protocol QSSLaunchOptionsDelegate <NSTextFieldDelegate>
+- (void)launchOptionsSelectionDidChange;
 @end
 
-@implementation QSSAppearanceView
+@interface NSTextField (QSSSelectionForwarding)
+- (void)textViewDidChangeSelection:(NSNotification *)notification;
+@end
 
-- (void)setAppearanceOwner:(id)newOwner action:(SEL)newAction
+@interface QSSLaunchOptionsTextField : NSTextField
+@end
+
+@implementation QSSLaunchOptionsTextField
+
+- (BOOL)becomeFirstResponder
 {
-    owner = newOwner;
-    appearanceAction = newAction;
-}
+    BOOL became = [super becomeFirstResponder];
+    NSText *editor = [self currentEditor];
 
-- (void)viewDidChangeEffectiveAppearance
-{
-    void (*appearanceIMP)(id, SEL, id);
+    if ([editor isKindOfClass:[NSTextView class]]) {
+        NSTextView *textView = (NSTextView *)editor;
 
-    if (@available(macOS 10.14, *))
-        [super viewDidChangeEffectiveAppearance];
-
-    if (owner && appearanceAction && [owner respondsToSelector:appearanceAction]) {
-        appearanceIMP = (void (*)(id, SEL, id))[owner methodForSelector:appearanceAction];
-        appearanceIMP(owner, appearanceAction, self);
+        [textView setAutomaticQuoteSubstitutionEnabled:NO];
+        [textView setAutomaticDashSubstitutionEnabled:NO];
+        [textView setAutomaticTextReplacementEnabled:NO];
+        [textView setAutomaticSpellingCorrectionEnabled:NO];
+        [textView setContinuousSpellCheckingEnabled:NO];
     }
+    return became;
 }
 
-@end
-
-@interface QSSArgumentChipView : NSView {
-    NSString *argumentString;
-    NSTextField *label;
-    NSButton *closeButton;
-    id __unsafe_unretained owner;
-    SEL removeAction;
-}
-
-- (id)initWithArgument:(NSString *)arg owner:(id)ownerObject removeAction:(SEL)action;
-- (NSString *)argumentString;
-- (void)refreshAppearance;
-- (void)sizeChipToFit;
-
-@end
-
-@implementation QSSArgumentChipView
-
-- (id)initWithArgument:(NSString *)arg owner:(id)ownerObject removeAction:(SEL)action
+/* The field is its editor's delegate. The completion belongs to the word at
+   the caret, so it has to follow the caret as well as the text. */
+- (void)textViewDidChangeSelection:(NSNotification *)notification
 {
-    self = [super initWithFrame:NSMakeRect(0.0f, 0.0f, 80.0f, QSSChipHeight)];
-    if (!self)
-        return nil;
-
-    argumentString = [arg copy];
-    owner = ownerObject;
-    removeAction = action;
-
-    [self setWantsLayer:YES];
-    [[self layer] setCornerRadius:QSSChipHeight / 2.0f];
-    [[self layer] setBorderWidth:0.5f];
-
-    label = [[NSTextField alloc] initWithFrame:NSMakeRect(10.0f, 0.0f, 60.0f, QSSChipHeight)];
-    [label setBezeled:NO];
-    [label setDrawsBackground:NO];
-    [label setEditable:NO];
-    [label setSelectable:NO];
-    [label setFont:[NSFont systemFontOfSize:11.5f weight:NSFontWeightMedium]];
-    [label setTextColor:[NSColor labelColor]];
-    [label setStringValue:argumentString ? argumentString : @""];
-    [self addSubview:label];
-    [label release];
-
-    closeButton = [[NSButton alloc] initWithFrame:NSMakeRect(0.0f, 0.0f, 18.0f, 18.0f)];
-    [closeButton setBordered:NO];
-    [closeButton setTitle:@"×"];
-    [closeButton setFont:[NSFont systemFontOfSize:14.0f weight:NSFontWeightSemibold]];
-    [closeButton setButtonType:NSButtonTypeMomentaryChange];
-    [closeButton setTarget:self];
-    [closeButton setAction:@selector(closeButtonPressed:)];
-    [[closeButton cell] setHighlightsBy:NSContentsCellMask];
-    [self addSubview:closeButton];
-    [closeButton release];
-
-    [self sizeChipToFit];
-    [self refreshAppearance];
-    return self;
-}
-
-- (NSString *)argumentString
-{
-    return argumentString;
-}
-
-- (void)refreshAppearance
-{
-    NSWindow *window = [self window];
-
-    [[self layer] setBackgroundColor:[QSSLauncherSurfaceColorForWindow(window, 0.92f) CGColor]];
-    [[self layer] setBorderColor:[QSSSeparatorColorForWindow(window) CGColor]];
-    [label setTextColor:[NSColor labelColor]];
-}
-
-- (void)viewDidMoveToWindow
-{
-    [super viewDidMoveToWindow];
-    [self refreshAppearance];
-}
-
-- (void)viewDidChangeEffectiveAppearance
-{
-    if (@available(macOS 10.14, *))
-        [super viewDidChangeEffectiveAppearance];
-    [self refreshAppearance];
-}
-
-- (void)sizeChipToFit
-{
-    NSRect labelFrame;
-    NSRect closeFrame;
-    NSRect selfFrame;
-
-    [label sizeToFit];
-    labelFrame = [label frame];
-    labelFrame.origin.x = 10.0f;
-    labelFrame.origin.y = (QSSChipHeight - NSHeight(labelFrame)) / 2.0f;
-    [label setFrame:labelFrame];
-
-    closeFrame.size.width = 18.0f;
-    closeFrame.size.height = 18.0f;
-    closeFrame.origin.x = NSMaxX(labelFrame) + 2.0f;
-    closeFrame.origin.y = (QSSChipHeight - NSHeight(closeFrame)) / 2.0f;
-    [closeButton setFrame:closeFrame];
-
-    selfFrame = [self frame];
-    selfFrame.size.width = NSMaxX(closeFrame) + 6.0f;
-    selfFrame.size.height = QSSChipHeight;
-    [self setFrame:selfFrame];
-}
-
-- (void)closeButtonPressed:(id)sender
-{
-    void (*removeIMP)(id, SEL, id);
-
-    (void)sender;
-    if (owner && removeAction && [owner respondsToSelector:removeAction])
-    {
-        removeIMP = (void (*)(id, SEL, id))[owner methodForSelector:removeAction];
-        removeIMP(owner, removeAction, self);
-    }
-}
-
-- (void)dealloc
-{
-    [argumentString release];
-    [super dealloc];
+    if ([NSTextField instancesRespondToSelector:_cmd])
+        [super textViewDidChangeSelection:notification];
+    if ([[self delegate] respondsToSelector:@selector(launchOptionsSelectionDidChange)])
+        [(id<QSSLaunchOptionsDelegate>)[self delegate] launchOptionsSelectionDidChange];
 }
 
 @end
@@ -1365,6 +1122,10 @@ static NSImage *QSSHostAppIcon(void)
 
     [shortcutTokens release];
     shortcutTokens = [tokens copy];
+    /* Drawn by hand below, so VoiceOver has to be told what it says. */
+    [self setAccessibilityElement:YES];
+    [self setAccessibilityRole:NSAccessibilityStaticTextRole];
+    [self setAccessibilityLabel:[tokens componentsJoinedByString:@", "]];
     [self setNeedsDisplay:YES];
 }
 
@@ -1463,8 +1224,10 @@ static NSImage *QSSHostAppIcon(void)
                                    completion:(NSString *)completion
                                    tokenRange:(NSRange)tokenRange;
 - (void)updateArgumentCompletionHint;
-- (void)launcherAppearanceDidChange:(id)sender;
-- (void)refreshLauncherAppearance;
+- (void)updateAdvancedSummary;
+- (NSString *)trimmedArgumentText;
+- (void)refreshRawMouseSwitchState;
+- (void)stopRawMousePermissionAssistant;
 @end
 
 @implementation AppController
@@ -1473,7 +1236,6 @@ static NSImage *QSSHostAppIcon(void)
     NSMutableDictionary *defaults = [NSMutableDictionary dictionary];
 
     [defaults setObject:@"" forKey:FQPrefCommandLineKey];
-    [defaults setObject:[NSNumber numberWithBool:NO] forKey:QSSPrefRawMouseInputEnabledKey];
     [defaults setObject:[NSNumber numberWithBool:YES] forKey:QSSPrefWarnBeforeQuittingKey];
     // Repeat held keys instead of opening the accent menu. SDL's press-and-hold
     // hint has no effect here because the launcher creates NSApp before SDL.
@@ -1488,86 +1250,7 @@ static NSImage *QSSHostAppIcon(void)
         return nil;
 
     arguments = [[QuakeArguments alloc] initWithArguments:gArgv + 1 count:gArgc - 1];
-    argumentChips = [[NSMutableArray alloc] init];
     return self;
-}
-
-#pragma mark - Command-line helpers
-
-- (NSString *)sanitizeCommandLine:(NSString *)args
-{
-    if (!args)
-        return @"";
-
-    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
-    NSArray *tokens = [args componentsSeparatedByCharactersInSet:ws];
-    NSMutableArray *kept = [NSMutableArray arrayWithCapacity:[tokens count]];
-
-    for (NSString *tok in tokens) {
-        if ([tok length] == 0)
-            continue;
-        if ([tok isEqualToString:@"-nolauncher"])
-            continue;
-        [kept addObject:tok];
-    }
-
-    return [kept componentsJoinedByString:@" "];
-}
-
-- (NSArray *)chipStringsFromCommandLine:(NSString *)line
-{
-    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
-    NSArray *tokens;
-    NSMutableArray *chips = [NSMutableArray array];
-    NSMutableString *current = nil;
-
-    if (!line)
-        return chips;
-
-    tokens = [line componentsSeparatedByCharactersInSet:ws];
-    for (NSString *tok in tokens) {
-        unichar c;
-        if ([tok length] == 0)
-            continue;
-        c = [tok characterAtIndex:0];
-        if (c == '-' || c == '+') {
-            if (current)
-                [chips addObject:[[current copy] autorelease]];
-            current = [NSMutableString stringWithString:tok];
-        } else if (current) {
-            [current appendFormat:@" %@", tok];
-        } else {
-            current = [NSMutableString stringWithString:tok];
-        }
-    }
-    if (current)
-        [chips addObject:[[current copy] autorelease]];
-
-    return chips;
-}
-
-- (NSString *)joinedArgumentString
-{
-    NSMutableArray *strings = [NSMutableArray arrayWithCapacity:[argumentChips count]];
-    for (QSSArgumentChipView *chip in argumentChips) {
-        NSString *s = [chip argumentString];
-        if (s && [s length] > 0)
-            [strings addObject:s];
-    }
-    return [strings componentsJoinedByString:@" "];
-}
-
-- (NSString *)effectiveCommandLineWithLaunchOptions:(NSString *)launchOptions
-{
-    NSString *initialArgs = [self sanitizeCommandLine:[arguments description]];
-    NSString *uiArgs = [self sanitizeCommandLine:launchOptions];
-
-    if ([initialArgs length] == 0)
-        return uiArgs ? uiArgs : @"";
-    if ([uiArgs length] == 0)
-        return initialArgs;
-
-    return [NSString stringWithFormat:@"%@ %@", initialArgs, uiArgs];
 }
 
 #pragma mark - Menu configuration
@@ -1583,6 +1266,7 @@ static NSImage *QSSHostAppIcon(void)
 
     [rows addObject:QSSKeyboardShortcutHeader(@"App and System")];
     [rows addObject:QSSKeyboardShortcutItem(@"App and System", @"Show keyboard shortcuts", @"Cmd+/")];
+    [rows addObject:QSSKeyboardShortcutItem(@"App and System", @"Show the launcher", @"Hold Option at launch")];
     [rows addObject:QSSKeyboardShortcutItem(@"App and System", @"Toggle fullscreen", @"Option+Enter")];
     [rows addObject:QSSKeyboardShortcutItem(@"App and System", @"Show command history", @"Cmd+Y")];
     [rows addObject:QSSKeyboardShortcutItem(@"App and System", @"Cancel active download, port probe, or connection", @"Cmd+.")];
@@ -1762,8 +1446,10 @@ static NSImage *QSSHostAppIcon(void)
         [aboutItem setAction:@selector(showAboutPanel:)];
         [aboutItem setEnabled:YES];
 
-        /* Replace macOS's default info glyph with the supplied white QSS-M emblem. */
+        /* Replace macOS's default info glyph with the supplied QSS-M emblem. As a
+           template it takes the menu's text color; the file itself is white. */
         [aboutIcon setSize:NSMakeSize(16.0f, 16.0f)];
+        [aboutIcon setTemplate:YES];
         [aboutItem setImage:aboutIcon];
     }
 }
@@ -1810,11 +1496,11 @@ static NSImage *QSSHostAppIcon(void)
         [helpMenuItem setSubmenu:helpMenu];
     }
 
-    shortcutsItem = [helpMenu itemWithTitle:@"Keyboard Shortcuts..."];
+    shortcutsItem = [helpMenu itemWithTitle:@"Keyboard Shortcuts…"];
     if (!shortcutsItem) {
         BOOL addSeparator = [helpMenu numberOfItems] > 0 && ![[helpMenu itemAtIndex:0] isSeparatorItem];
 
-        shortcutsItem = [[[NSMenuItem alloc] initWithTitle:@"Keyboard Shortcuts..."
+        shortcutsItem = [[[NSMenuItem alloc] initWithTitle:@"Keyboard Shortcuts…"
                                                     action:@selector(showKeyboardShortcutsPanel:)
                                              keyEquivalent:@"/"] autorelease];
         [helpMenu insertItem:shortcutsItem atIndex:0];
@@ -2182,19 +1868,24 @@ void PL_CommandQEvent(int down)
 
 #pragma mark - Keyboard shortcuts window
 
-- (NSTextField *)createShortcutLabelWithIdentifier:(NSString *)identifier
+- (NSTableCellView *)createShortcutCellWithIdentifier:(NSString *)identifier
 {
-    NSTextField *field = [[[NSTextField alloc] initWithFrame:NSZeroRect] autorelease];
+    NSTableCellView *cell = [[[NSTableCellView alloc] initWithFrame:NSZeroRect] autorelease];
+    NSTextField *field = [NSTextField labelWithString:@""];
 
-    [field setIdentifier:identifier];
-    [field setBezeled:NO];
-    [field setDrawsBackground:NO];
-    [field setEditable:NO];
-    [field setSelectable:NO];
+    [field setFont:[NSFont systemFontOfSize:14.0f]];
     [field setLineBreakMode:NSLineBreakByTruncatingTail];
-    [[field cell] setUsesSingleLineMode:YES];
+    [field setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [cell setIdentifier:identifier];
+    [cell addSubview:field];
+    [cell setTextField:field];
+    [NSLayoutConstraint activateConstraints:@[
+        [[field leadingAnchor] constraintEqualToAnchor:[cell leadingAnchor]],
+        [[field trailingAnchor] constraintLessThanOrEqualToAnchor:[cell trailingAnchor]],
+        [[field centerYAnchor] constraintEqualToAnchor:[cell centerYAnchor]]
+    ]];
 
-    return field;
+    return cell;
 }
 
 - (void)layoutKeyboardShortcutsTableColumns
@@ -2372,7 +2063,7 @@ void PL_CommandQEvent(int down)
     BOOL header;
     NSString *columnIdentifier;
     NSString *identifier;
-    NSTextField *field;
+    NSTableCellView *cell;
     QSSShortcutHeaderView *headerView;
     QSSShortcutKeysView *keysView;
 
@@ -2393,7 +2084,7 @@ void PL_CommandQEvent(int down)
             [headerView setIdentifier:identifier];
         }
 
-        [headerView setTitle:QSSShortcutCapitalizedWords([shortcutRow objectForKey:QSSShortcutRowTitleKey])];
+        [headerView setTitle:[shortcutRow objectForKey:QSSShortcutRowTitleKey]];
         return headerView;
     }
 
@@ -2408,799 +2099,688 @@ void PL_CommandQEvent(int down)
         return keysView;
     }
 
-    field = [tableView makeViewWithIdentifier:identifier owner:self];
-    if (!field)
-        field = [self createShortcutLabelWithIdentifier:identifier];
-
-    if (header) {
-        [field setFont:[NSFont boldSystemFontOfSize:15.0f]];
-        [field setTextColor:[NSColor labelColor]];
-        [field setAlignment:NSTextAlignmentLeft];
-        [field setStringValue:@""];
-    } else {
-        [field setFont:[NSFont systemFontOfSize:14.0f]];
-        [field setTextColor:[NSColor labelColor]];
-        [field setAlignment:NSTextAlignmentLeft];
-        [field setStringValue:QSSShortcutCapitalizedWords([shortcutRow objectForKey:QSSShortcutRowActionKey])];
-    }
-
-    return field;
+    cell = [tableView makeViewWithIdentifier:identifier owner:self];
+    if (!cell)
+        cell = [self createShortcutCellWithIdentifier:identifier];
+    [[cell textField] setStringValue:header ? @"" : [shortcutRow objectForKey:QSSShortcutRowActionKey]];
+    return cell;
 }
 
 #pragma mark - Launcher window layout
 
-- (NSView *)createCardWithFrame:(NSRect)frame
+- (NSTextField *)launcherLabelWithText:(NSString *)text font:(NSFont *)font color:(NSColor *)color
 {
-    NSView *card = [[[NSView alloc] initWithFrame:frame] autorelease];
-    [card setWantsLayer:YES];
-    [[card layer] setCornerRadius:16.0f];
-    [[card layer] setBorderWidth:1.0f];
-    [[card layer] setBackgroundColor:[QSSLauncherSurfaceColorForWindow(launcherWindow, 0.88f) CGColor]];
-    [[card layer] setBorderColor:[QSSSeparatorColorForWindow(launcherWindow) CGColor]];
-    return card;
+    NSTextField *label = [NSTextField labelWithString:text];
+
+    [label setFont:font];
+    [label setTextColor:color];
+    [label setLineBreakMode:NSLineBreakByTruncatingTail];
+    [label setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                    forOrientation:NSLayoutConstraintOrientationHorizontal];
+    return label;
 }
 
-- (NSTextField *)createStaticLabelWithText:(NSString *)text
-                                      font:(NSFont *)font
-                                     color:(NSColor *)color
-                                     frame:(NSRect)frame
+- (NSStackView *)launcherStackWithViews:(NSArray *)views
+                            orientation:(NSUserInterfaceLayoutOrientation)orientation
+                                spacing:(CGFloat)spacing
 {
-    NSTextField *field = [[[NSTextField alloc] initWithFrame:frame] autorelease];
-    [field setBezeled:NO];
-    [field setDrawsBackground:NO];
-    [field setEditable:NO];
-    [field setSelectable:NO];
-    [field setFont:font];
-    [field setTextColor:color];
-    [field setStringValue:text ? text : @""];
-    return field;
+    NSStackView *stack = [NSStackView stackViewWithViews:views];
+
+    [stack setOrientation:orientation];
+    [stack setAlignment:(orientation == NSUserInterfaceLayoutOrientationVertical) ?
+        NSLayoutAttributeLeading : NSLayoutAttributeCenterY];
+    [stack setSpacing:spacing];
+    return stack;
 }
 
-- (void)styleTextInput:(NSTextField *)textField
+/* Pushes whatever follows it to the trailing edge. */
+- (NSView *)launcherSpacer
 {
-    CALayer *layer;
+    NSView *spacer = [[[NSView alloc] initWithFrame:NSZeroRect] autorelease];
 
-    if (!textField)
+    [spacer setContentHuggingPriority:1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [spacer setContentCompressionResistancePriority:1
+                                     forOrientation:NSLayoutConstraintOrientationHorizontal];
+    return spacer;
+}
+
+- (void)addLauncherRow:(NSView *)row toStack:(NSStackView *)stack
+{
+    [stack addArrangedSubview:row];
+    [[[row widthAnchor] constraintEqualToAnchor:[stack widthAnchor]] setActive:YES];
+}
+
+- (void)addLauncherSeparatorToStack:(NSStackView *)stack
+{
+    NSBox *separator = [[[NSBox alloc] initWithFrame:NSMakeRect(0.0f, 0.0f, 100.0f, 1.0f)] autorelease];
+
+    [separator setBoxType:NSBoxSeparator];
+    [self addLauncherRow:separator toStack:stack];
+}
+
+- (NSPopUpButton *)launcherPopUpNamed:(NSString *)name
+{
+    NSPopUpButton *popUp = [[[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO] autorelease];
+
+    [popUp setAutoenablesItems:NO];
+    [[popUp cell] setLineBreakMode:NSLineBreakByTruncatingTail];
+    [popUp setAccessibilityLabel:name];
+    [[[popUp widthAnchor] constraintEqualToConstant:QSSLauncherPopUpWidth] setActive:YES];
+    return popUp;
+}
+
+- (NSMenuItem *)addItemWithTitle:(NSString *)title value:(NSString *)value toPopUp:(NSPopUpButton *)popUp
+{
+    /* Straight to the menu: -[NSPopUpButton addItemWithTitle:] removes any
+       other item with the same title, and two bookmarks may share an alias. */
+    NSMenuItem *item = [[[NSMenuItem alloc] initWithTitle:title action:NULL keyEquivalent:@""] autorelease];
+
+    [item setRepresentedObject:value];
+    [[popUp menu] addItem:item];
+    return item;
+}
+
+- (NSString *)selectedValueInPopUp:(NSPopUpButton *)popUp
+{
+    return [[popUp selectedItem] representedObject];
+}
+
+/* Selects the item carrying value, adding one when the list does not have it. */
+- (void)selectValue:(NSString *)value inPopUp:(NSPopUpButton *)popUp
+{
+    /* id1 is the game itself, listed first as Quake. */
+    if (popUp == gamePopUp && [value caseInsensitiveCompare:@"id1"] == NSOrderedSame) {
+        [popUp selectItemAtIndex:0];
         return;
-
-    [textField setCell:[[[QSSCenteredTextFieldCell alloc] initTextCell:@""] autorelease]];
-    [textField setBezeled:NO];
-    [textField setBordered:NO];
-    [textField setDrawsBackground:NO];
-    [textField setFocusRingType:NSFocusRingTypeNone];
-    [textField setTextColor:[NSColor labelColor]];
-    [textField setWantsLayer:YES];
-
-    layer = [textField layer];
-    [layer setCornerRadius:11.0f];
-    [layer setBorderWidth:1.0f];
-    [layer setBorderColor:[QSSSeparatorColorForWindow(launcherWindow) CGColor]];
-    [layer setBackgroundColor:[QSSLauncherTextInputColorForWindow(launcherWindow, 0.96f) CGColor]];
-}
-
-- (void)styleFilledButton:(NSButton *)button
-          backgroundColor:(NSColor *)backgroundColor
-               titleColor:(NSColor *)titleColor
-              borderColor:(NSColor *)borderColor
-             cornerRadius:(CGFloat)cornerRadius
-{
-    NSDictionary *attributes;
-    NSAttributedString *title;
-    CALayer *layer;
-
-    if (!button)
-        return;
-
-    attributes = @{
-        NSForegroundColorAttributeName: titleColor ? titleColor : [NSColor labelColor],
-        NSFontAttributeName: [NSFont systemFontOfSize:15.0f weight:NSFontWeightSemibold]
-    };
-    title = [[[NSAttributedString alloc] initWithString:[button title] attributes:attributes] autorelease];
-
-    [button setBordered:NO];
-    [button setButtonType:NSButtonTypeMomentaryChange];
-    [button setAttributedTitle:title];
-    [button setAttributedAlternateTitle:title];
-    [button setFocusRingType:NSFocusRingTypeNone];
-    [button setWantsLayer:YES];
-
-    layer = [button layer];
-    [layer setCornerRadius:cornerRadius];
-    [layer setBackgroundColor:[backgroundColor CGColor]];
-    [layer setBorderWidth:borderColor ? 1.0f : 0.0f];
-    if (borderColor)
-        [layer setBorderColor:[borderColor CGColor]];
-}
-
-- (NSControl *)createRawMouseSwitch
-{
-    if (@available(macOS 10.15, *)) {
-        NSSwitch *sw = [[[NSSwitch alloc] initWithFrame:NSMakeRect(0.0f, 0.0f, 38.0f, 22.0f)] autorelease];
-        [sw setTarget:self];
-        [sw setAction:@selector(rawMouseSwitchToggled:)];
-        return sw;
     }
-    NSButton *cb = [[[NSButton alloc] initWithFrame:NSMakeRect(0.0f, 0.0f, 18.0f, 18.0f)] autorelease];
-    [cb setButtonType:NSButtonTypeSwitch];
-    [cb setTitle:@""];
-    [cb setTarget:self];
-    [cb setAction:@selector(rawMouseSwitchToggled:)];
-    return cb;
-}
-
-- (void)setRawMouseSwitchOn:(BOOL)on
-{
-    NSInteger state = on ? NSControlStateValueOn : NSControlStateValueOff;
-    if (@available(macOS 10.15, *)) {
-        if ([rawMouseSwitch isKindOfClass:[NSSwitch class]]) {
-            [(NSSwitch *)rawMouseSwitch setState:state];
+    for (NSMenuItem *item in [popUp itemArray]) {
+        if ([[item representedObject] isKindOfClass:[NSString class]] &&
+            [[item representedObject] caseInsensitiveCompare:value] == NSOrderedSame) {
+            [popUp selectItem:item];
             return;
         }
     }
-    if ([rawMouseSwitch isKindOfClass:[NSButton class]])
-        [(NSButton *)rawMouseSwitch setState:state];
+    [popUp selectItem:[self addItemWithTitle:value value:value toPopUp:popUp]];
 }
 
-- (BOOL)rawMouseSwitchIsOn
+- (void)addServers:(NSArray *)entries heading:(NSString *)heading limit:(NSUInteger)limit
 {
-    if (@available(macOS 10.15, *)) {
-        if ([rawMouseSwitch isKindOfClass:[NSSwitch class]])
-            return [(NSSwitch *)rawMouseSwitch state] == NSControlStateValueOn;
+    NSMenuItem *headingItem;
+    NSUInteger shown = 0;
+
+    if ([entries count] == 0)
+        return;
+
+    [[serverPopUp menu] addItem:[NSMenuItem separatorItem]];
+    headingItem = [self addItemWithTitle:heading value:nil toPopUp:serverPopUp];
+    [headingItem setEnabled:NO];
+    for (NSDictionary *entry in entries) {
+        if (shown++ == limit)
+            break;
+        [self addItemWithTitle:QSSServerMenuTitle(entry) value:QSSServerAddress(entry)
+                       toPopUp:serverPopUp];
     }
-    if ([rawMouseSwitch isKindOfClass:[NSButton class]])
-        return [(NSButton *)rawMouseSwitch state] == NSControlStateValueOn;
-    return NO;
+}
+
+- (void)populateLauncherPopUps
+{
+    NSURL *gameFolderURL = QSSGameFolderURL();
+
+    [self addItemWithTitle:@"Quake" value:nil toPopUp:gamePopUp];
+    for (NSString *mod in QSSModsForGameFolder(gameFolderURL)) {
+        if ([mod caseInsensitiveCompare:@"id1"] == NSOrderedSame)
+            continue;
+        if ([gamePopUp numberOfItems] == 1)
+            [[gamePopUp menu] addItem:[NSMenuItem separatorItem]];
+        [self addItemWithTitle:mod value:mod toPopUp:gamePopUp];
+    }
+
+    [self addItemWithTitle:@"Don’t Connect" value:nil toPopUp:serverPopUp];
+    [self addServers:QSSBookmarksForGameFolder(gameFolderURL) heading:@"Bookmarks" limit:NSUIntegerMax];
+    [self addServers:QSSRecentServersForGameFolder(gameFolderURL) heading:@"Recent"
+               limit:QSSLauncherRecentServerLimit];
+}
+
+- (NSView *)buildLauncherHeader
+{
+    NSString *version = [[[NSBundle mainBundle] infoDictionary] objectForKey:@"CFBundleShortVersionString"];
+    NSImageView *iconView = [NSImageView imageViewWithImage:[NSApp applicationIconImage]];
+    NSView *iconHolder = [[[NSView alloc] initWithFrame:NSZeroRect] autorelease];
+    NSStackView *titles;
+
+    [iconView setImageScaling:NSImageScaleProportionallyUpOrDown];
+    [iconView setAccessibilityElement:NO];
+    [iconView setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [iconHolder addSubview:iconView];
+    /* App icons carry a transparent margin; line the artwork up with the card. */
+    [NSLayoutConstraint activateConstraints:@[
+        [[iconView widthAnchor] constraintEqualToConstant:56.0f],
+        [[iconView heightAnchor] constraintEqualToConstant:56.0f],
+        [[iconView leadingAnchor] constraintEqualToAnchor:[iconHolder leadingAnchor] constant:-5.0f],
+        [[iconView trailingAnchor] constraintEqualToAnchor:[iconHolder trailingAnchor]],
+        [[iconView topAnchor] constraintEqualToAnchor:[iconHolder topAnchor]],
+        [[iconView bottomAnchor] constraintEqualToAnchor:[iconHolder bottomAnchor]]
+    ]];
+
+    titles = [self launcherStackWithViews:@[
+        [self launcherLabelWithText:@"Launch Quake"
+                               font:[NSFont systemFontOfSize:24.0f weight:NSFontWeightBold]
+                              color:[NSColor labelColor]],
+        [self launcherLabelWithText:[NSString stringWithFormat:@"QSS-M %@", version ? version : @""]
+                               font:[NSFont systemFontOfSize:12.0f]
+                              color:[NSColor secondaryLabelColor]]
+    ] orientation:NSUserInterfaceLayoutOrientationVertical spacing:2.0f];
+
+    return [self launcherStackWithViews:@[ iconHolder, titles ]
+                            orientation:NSUserInterfaceLayoutOrientationHorizontal
+                                spacing:10.0f];
+}
+
+- (NSView *)launcherRowWithTitle:(NSString *)title control:(NSView *)control
+{
+    NSTextField *label = [self launcherLabelWithText:title font:[NSFont systemFontOfSize:13.0f]
+                                               color:[NSColor labelColor]];
+
+    return [self launcherStackWithViews:@[ label, [self launcherSpacer], control ]
+                            orientation:NSUserInterfaceLayoutOrientationHorizontal
+                                spacing:12.0f];
+}
+
+- (NSView *)buildLauncherCard
+{
+    NSBox *card = [[[NSBox alloc] initWithFrame:NSZeroRect] autorelease];
+    NSStackView *rows = [self launcherStackWithViews:@[]
+                                         orientation:NSUserInterfaceLayoutOrientationVertical
+                                             spacing:11.0f];
+    NSView *content = [card contentView];
+    NSStackView *mouseText;
+
+    [card setBoxType:NSBoxCustom];
+    [card setTitlePosition:NSNoTitle];
+    [card setCornerRadius:12.0f];
+    [card setBorderWidth:1.0f];
+    [card setBorderColor:[NSColor separatorColor]];
+    [card setFillColor:[NSColor controlBackgroundColor]];
+    [card setContentViewMargins:NSZeroSize];
+
+    gamePopUp = [[self launcherPopUpNamed:@"Game"] retain];
+    [gamePopUp setTarget:self];
+    [gamePopUp setAction:@selector(gameSelectionChanged:)];
+    serverPopUp = [[self launcherPopUpNamed:@"Server"] retain];
+    [self populateLauncherPopUps];
+    gameGiven = [arguments argument:@"-game"] != nil;
+    serverGiven = [arguments argument:@"+connect"] != nil;
+    [self adoptArgument:@"-game" inPopUp:gamePopUp];
+    [self adoptArgument:@"+connect" inPopUp:serverPopUp];
+
+    /* A list with nothing to choose from is only noise. */
+    if ([gamePopUp numberOfItems] > 1) {
+        [self addLauncherRow:[self launcherRowWithTitle:@"Game" control:gamePopUp] toStack:rows];
+        [self addLauncherSeparatorToStack:rows];
+    }
+    if ([serverPopUp numberOfItems] > 1) {
+        [self addLauncherRow:[self launcherRowWithTitle:@"Server" control:serverPopUp] toStack:rows];
+        [self addLauncherSeparatorToStack:rows];
+    }
+
+    rawMouseDetailLabel = [[self launcherLabelWithText:@"" font:[NSFont systemFontOfSize:11.0f]
+                                                 color:[NSColor secondaryLabelColor]] retain];
+    mouseText = [self launcherStackWithViews:@[
+        [self launcherLabelWithText:@"Raw mouse input" font:[NSFont systemFontOfSize:13.0f]
+                              color:[NSColor labelColor]],
+        rawMouseDetailLabel
+    ] orientation:NSUserInterfaceLayoutOrientationVertical spacing:2.0f];
+
+    rawMouseAllowButton = [[NSButton buttonWithTitle:@"Allow…" target:self
+                                              action:@selector(allowRawMousePressed:)] retain];
+    [rawMouseAllowButton setControlSize:NSControlSizeSmall];
+    [rawMouseAllowButton setFont:[NSFont systemFontOfSize:[NSFont smallSystemFontSize]]];
+    [rawMouseAllowButton setAccessibilityLabel:@"Allow raw mouse input in System Settings"];
+
+    rawMouseSwitch = [[NSSwitch alloc] initWithFrame:NSZeroRect];
+    [rawMouseSwitch setTarget:self];
+    [rawMouseSwitch setAction:@selector(rawMouseSwitchToggled:)];
+    [rawMouseSwitch setAccessibilityLabel:@"Raw mouse input"];
+
+    [self addLauncherRow:[self launcherStackWithViews:@[ mouseText, [self launcherSpacer],
+                                                         rawMouseAllowButton, rawMouseSwitch ]
+                                          orientation:NSUserInterfaceLayoutOrientationHorizontal
+                                              spacing:12.0f]
+                 toStack:rows];
+
+    [rows setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [content addSubview:rows];
+    [NSLayoutConstraint activateConstraints:@[
+        [[rows leadingAnchor] constraintEqualToAnchor:[content leadingAnchor] constant:16.0f],
+        [[rows trailingAnchor] constraintEqualToAnchor:[content trailingAnchor] constant:-16.0f],
+        [[rows topAnchor] constraintEqualToAnchor:[content topAnchor] constant:12.0f],
+        [[rows bottomAnchor] constraintEqualToAnchor:[content bottomAnchor] constant:-12.0f]
+    ]];
+    return card;
+}
+
+- (NSView *)buildLauncherAdvancedHeader
+{
+    advancedButton = [[NSButton buttonWithTitle:@"Advanced" target:self
+                                         action:@selector(toggleAdvancedOptions:)] retain];
+    [advancedButton setBordered:NO];
+    [advancedButton setImagePosition:NSImageLeading];
+    [advancedButton setFont:[NSFont systemFontOfSize:13.0f weight:NSFontWeightMedium]];
+
+    /* What is typed still applies while the section is closed, so show it. */
+    advancedSummaryLabel = [[self launcherLabelWithText:@"" font:[NSFont systemFontOfSize:12.0f]
+                                                  color:[NSColor secondaryLabelColor]] retain];
+
+    return [self launcherStackWithViews:@[ advancedButton, advancedSummaryLabel, [self launcherSpacer] ]
+                            orientation:NSUserInterfaceLayoutOrientationHorizontal
+                                spacing:8.0f];
+}
+
+- (NSStackView *)buildLauncherAdvancedBody
+{
+    NSStackView *fieldRow;
+    NSStackView *body;
+
+    argumentTextField = [[QSSLaunchOptionsTextField alloc] initWithFrame:NSZeroRect];
+    [argumentTextField setBezelStyle:NSTextFieldRoundedBezel];
+    [argumentTextField setControlSize:NSControlSizeLarge];
+    [argumentTextField setFont:[NSFont systemFontOfSize:13.0f]];
+    [argumentTextField setPlaceholderString:@"-condebug +map e1m1"];
+    [argumentTextField setAccessibilityLabel:@"Launch options"];
+    [[argumentTextField cell] setUsesSingleLineMode:YES];
+    [[argumentTextField cell] setScrollable:YES];
+    [argumentTextField setDelegate:self];
+    [argumentTextField setContentHuggingPriority:1
+                                  forOrientation:NSLayoutConstraintOrientationHorizontal];
+
+    addArgumentButton = [[NSButton buttonWithImage:
+        [NSImage imageWithSystemSymbolName:@"plus" accessibilityDescription:@"Add launch option"]
+                                            target:self
+                                            action:@selector(addArgumentButtonPressed:)] retain];
+    [addArgumentButton setAccessibilityLabel:@"Add launch option"];
+    [addArgumentButton setToolTip:@"Add launch option"];
+
+    fieldRow = [self launcherStackWithViews:@[ argumentTextField, addArgumentButton ]
+                                orientation:NSUserInterfaceLayoutOrientationHorizontal
+                                    spacing:8.0f];
+
+    argumentCompletionGhostLabel = [[QSSPassthroughTextField labelWithString:@""] retain];
+    [argumentCompletionGhostLabel setFont:[argumentTextField font]];
+    [argumentCompletionGhostLabel setTextColor:[NSColor tertiaryLabelColor]];
+    [argumentCompletionGhostLabel setAccessibilityElement:NO];
+    [argumentCompletionGhostLabel setTranslatesAutoresizingMaskIntoConstraints:YES];
+    [argumentCompletionGhostLabel setHidden:YES];
+    [fieldRow addSubview:argumentCompletionGhostLabel positioned:NSWindowAbove relativeTo:nil];
+
+    helperLabel = [[self launcherLabelWithText:QSSLaunchOptionsDefaultHelperText()
+                                          font:[NSFont systemFontOfSize:11.0f]
+                                         color:[NSColor secondaryLabelColor]] retain];
+
+    body = [self launcherStackWithViews:@[]
+                            orientation:NSUserInterfaceLayoutOrientationVertical
+                                spacing:6.0f];
+    [self addLauncherRow:fieldRow toStack:body];
+    [self addLauncherRow:helperLabel toStack:body];
+    return body;
+}
+
+- (NSView *)buildLauncherButtons
+{
+    launchButton = [[NSButton buttonWithTitle:@"Launch" target:self
+                                       action:@selector(launchQuake:)] retain];
+    [launchButton setKeyEquivalent:@"\r"];
+    [launchButton setBezelColor:QSSAboutLinkColor()];
+
+    cancelButton = [[NSButton buttonWithTitle:@"Quit" target:self action:@selector(cancel:)] retain];
+    [cancelButton setKeyEquivalent:@"\033"];
+
+    for (NSButton *button in @[ cancelButton, launchButton ]) {
+        [button setControlSize:NSControlSizeLarge];
+        [[[button widthAnchor] constraintGreaterThanOrEqualToConstant:104.0f] setActive:YES];
+    }
+
+    return [self launcherStackWithViews:@[ [self launcherSpacer], cancelButton, launchButton ]
+                            orientation:NSUserInterfaceLayoutOrientationHorizontal
+                                spacing:12.0f];
+}
+
+- (void)buildLauncherUI
+{
+    NSView *contentView = [launcherWindow contentView];
+    NSView *header = [self buildLauncherHeader];
+    NSLayoutConstraint *bottom;
+
+    launcherStack = [[self launcherStackWithViews:@[]
+                                      orientation:NSUserInterfaceLayoutOrientationVertical
+                                          spacing:18.0f] retain];
+    [self addLauncherRow:header toStack:launcherStack];
+    [self addLauncherRow:[self buildLauncherCard] toStack:launcherStack];
+    [self addLauncherRow:[self buildLauncherAdvancedHeader] toStack:launcherStack];
+    advancedBody = [[self buildLauncherAdvancedBody] retain];
+    [self addLauncherRow:advancedBody toStack:launcherStack];
+    [self addLauncherRow:[self buildLauncherButtons] toStack:launcherStack];
+
+    [launcherStack setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [contentView addSubview:launcherStack];
+    /* The window is sized from the stack in sizeLauncherWindowAnimated:, so the
+       bottom edge has to give way while that animates. */
+    bottom = [[launcherStack bottomAnchor] constraintEqualToAnchor:[contentView bottomAnchor]
+                                                          constant:-QSSLauncherInset];
+    [bottom setPriority:NSLayoutPriorityDragThatCannotResizeWindow];
+    [NSLayoutConstraint activateConstraints:@[
+        [[launcherStack leadingAnchor] constraintEqualToAnchor:[contentView leadingAnchor]
+                                                      constant:QSSLauncherInset],
+        [[launcherStack trailingAnchor] constraintEqualToAnchor:[contentView trailingAnchor]
+                                                       constant:-QSSLauncherInset],
+        [[launcherStack topAnchor] constraintEqualToAnchor:[contentView topAnchor]
+                                                  constant:QSSLauncherInset],
+        bottom
+    ]];
+}
+
+- (void)configureLauncherWindow
+{
+    NSWindowStyleMask style = [launcherWindow styleMask];
+
+    style |= NSWindowStyleMaskTitled | NSWindowStyleMaskFullSizeContentView;
+    style &= ~(NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable);
+    [launcherWindow setStyleMask:style];
+    [launcherWindow setTitle:@"QSS-M"];
+    [launcherWindow setTitleVisibility:NSWindowTitleHidden];
+    [launcherWindow setTitlebarAppearsTransparent:YES];
+    [launcherWindow setMovableByWindowBackground:YES];
+    [launcherWindow setAutorecalculatesKeyViewLoop:YES];
+    [launcherWindow setContentSize:NSMakeSize(QSSLauncherWindowWidth, NSHeight([[launcherWindow contentView] frame]))];
+}
+
+/* Fits the window to its content, keeping the top edge where it is. */
+- (void)sizeLauncherWindowAnimated:(BOOL)animated
+{
+    NSRect frame = [launcherWindow frame];
+    CGFloat lowest = -CGFLOAT_MAX;
+    CGFloat height;
+
+    [[launcherWindow contentView] layoutSubtreeIfNeeded];
+    height = [launcherStack fittingSize].height + QSSLauncherInset * 2.0f;
+    /* Growing near the bottom of the screen must not push Launch off it. */
+    if (height > NSHeight(frame) && [launcherWindow screen])
+        lowest = MIN(NSMinY(frame), NSMinY([[launcherWindow screen] visibleFrame]));
+    frame.origin.y = MAX(NSMaxY(frame) - height, lowest);
+    frame.size.height = height;
+    if ([[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion])
+        animated = NO;
+    [launcherWindow setFrame:frame display:YES animate:animated];
+}
+
+- (void)gameSelectionChanged:(id)sender
+{
+    (void)sender;
+    /* The engine keeps a config per game directory. */
+    [self storePendingRawMouse];
+    [self refreshRawMouseSwitchState];
+}
+
+- (void)setAdvancedOptionsShown:(BOOL)shown animated:(BOOL)animated
+{
+    [advancedBody setHidden:!shown];
+    /* Closed, the header is followed by the buttons and needs the full gap. */
+    [launcherStack setCustomSpacing:(shown ? 8.0f : NSStackViewSpacingUseDefault)
+                          afterView:[advancedButton superview]];
+    [advancedButton setImage:[NSImage imageWithSystemSymbolName:(shown ? @"chevron.down" : @"chevron.right")
+                                       accessibilityDescription:nil]];
+    [advancedButton setAccessibilityExpanded:shown];
+    [self updateAdvancedSummary];
+    [self sizeLauncherWindowAnimated:animated];
+}
+
+- (void)updateAdvancedSummary
+{
+    BOOL shown = ![advancedBody isHidden];
+
+    [advancedSummaryLabel setStringValue:shown ? @"" : [self trimmedArgumentText]];
+}
+
+- (void)toggleAdvancedOptions:(id)sender
+{
+    BOOL show = [advancedBody isHidden];
+
+    (void)sender;
+    if (!show && [self activeArgumentFieldEditor])
+        [launcherWindow makeFirstResponder:nil];
+    [self hideArgumentCompletionGhost];
+    [self setAdvancedOptionsShown:show animated:YES];
+    if (show)
+        [launcherWindow makeFirstResponder:argumentTextField];
+}
+
+/* Moves a lone "-game x" or "+connect x" from the command line into its popup,
+   so the window shows what will really happen. */
+- (void)adoptArgument:(NSString *)name inPopUp:(NSPopUpButton *)popUp
+{
+    QuakeArgument *argument = [arguments argument:name];
+    NSString *value = [[[argument value] retain] autorelease];
+    NSUInteger occurrences = 0;
+
+    for (NSString *word in [arguments words])
+        occurrences += [word isEqualToString:name];
+    if (occurrences != 1 || [value length] == 0)
+        return;
+    [arguments removeArgument:name];
+    [self selectValue:value inPopUp:popUp];
+}
+
+/* Starts from what was launched last time, unless the command line says
+   otherwise. The server is left alone: joining one again should be a choice,
+   not something Return does by itself. */
+- (void)restoreLauncherChoices
+{
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    QuakeArguments *options = [[[QuakeArguments alloc] init] autorelease];
+    NSString *mod = [defaults stringForKey:QSSPrefLastModKey];
+
+    if ([arguments count] > 0) {
+        /* Everything else is shown in the field, which then owns it. */
+        [options appendArguments:arguments];
+        [arguments parseArguments:@""];
+        [self setAdvancedOptionsText:options];
+    } else {
+        [options parseArguments:[defaults stringForKey:FQPrefCommandLineKey]];
+        if (gameGiven)
+            [options removeArgument:@"-game"];
+        if (serverGiven)
+            [options removeArgument:@"+connect"];
+        [self setAdvancedOptionsText:options];
+    }
+
+    /* A mod named in the field was launched with the popup on Quake. */
+    if (gameGiven || [options argument:@"-game"] || [mod length] == 0)
+        return;
+    for (NSMenuItem *item in [gamePopUp itemArray]) {
+        if ([[item representedObject] isEqual:mod])
+            [gamePopUp selectItem:item];
+    }
+}
+
+- (void)setAdvancedOptionsText:(QuakeArguments *)options
+{
+    [argumentTextField setStringValue:[QuakeArguments stringFromWords:[options words]]];
+}
+
+- (void)saveLauncherChoices
+{
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSString *mod = [self selectedValueInPopUp:gamePopUp];
+    NSString *server = [self selectedValueInPopUp:serverPopUp];
+    NSString *text = [self trimmedArgumentText];
+    QuakeArguments *options = [[[QuakeArguments alloc] init] autorelease];
+
+    /* What a popup overruled is not part of what was launched. */
+    [options parseArguments:text];
+    if ((mod && [options argument:@"-game"]) || (server && [options argument:@"+connect"])) {
+        if (mod)
+            [options removeArgument:@"-game"];
+        if (server)
+            [options removeArgument:@"+connect"];
+        text = [QuakeArguments stringFromWords:[options words]];
+    }
+    [defaults setObject:text forKey:FQPrefCommandLineKey];
+    [defaults setObject:(mod ? mod : @"") forKey:QSSPrefLastModKey];
+    [defaults synchronize];
+}
+
+- (void)showLauncher
+{
+    [self configureLauncherWindow];
+    [self buildLauncherUI];
+    [self restoreLauncherChoices];
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:QSSPrefPendingRawMouseKey])
+        [self setRawMouseChoice:YES];
+    [self refreshRawMouseSwitchState];
+    [self setAdvancedOptionsShown:([[self trimmedArgumentText] length] > 0) animated:NO];
+    [launcherWindow center];
+    [launcherWindow setInitialFirstResponder:launchButton];
+    [launcherWindow makeKeyAndOrderFront:self];
+}
+
+#pragma mark - Raw mouse input
+
+/* The engine's own setting for the chosen game, defaulting to on as it does. */
+- (BOOL)rawMouseEnabledInConfig
+{
+    NSURL *gameFolderURL = QSSGameFolderURL();
+    NSString *mod = [self selectedValueInPopUp:gamePopUp];
+    NSMutableArray *folders = [NSMutableArray array];
+
+    if (mod) {
+        for (NSString *prefix in @[ @"", @"games/", @"mods/" ])
+            [folders addObject:[prefix stringByAppendingString:mod]];
+    }
+    [folders addObject:@"id1"];
+
+    /* As in COM_ConfigFilePrefersConfigsDir: one configs/config.cfg anywhere on
+       the search path rules out every config.cfg outside a configs folder. */
+    for (NSString *name in @[ @"configs/config.cfg", @"config.cfg" ]) {
+        for (NSString *folder in folders) {
+            NSString *path = [[gameFolderURL path] stringByAppendingPathComponent:
+                              [folder stringByAppendingPathComponent:name]];
+            NSData *data = [NSData dataWithContentsOfFile:path];
+            NSString *config;
+            BOOL enabled = YES;
+
+            if (!data)
+                continue;
+            /* Player names may hold any byte, so this must not fail on one. */
+            config = [[[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding] autorelease];
+            for (NSString *line in [config componentsSeparatedByCharactersInSet:
+                                    [NSCharacterSet newlineCharacterSet]]) {
+                NSArray *words = [QuakeArguments wordsFromString:line];
+
+                /* The last one wins, as it does when the engine runs the file. */
+                if ([words count] >= 2 && [[words objectAtIndex:0] isEqualToString:QSSRawMouseCvar])
+                    enabled = [[words objectAtIndex:1] floatValue] == 2.0f;
+            }
+            return enabled;
+        }
+    }
+    return YES;
+}
+
+/* A flipped switch belongs to the chosen game and to this launcher: nil when it
+   was not flipped, and forgotten on Quit. */
+- (NSNumber *)rawMouseChoice
+{
+    NSString *mod = [self selectedValueInPopUp:gamePopUp];
+
+    return [rawMouseChoices objectForKey:(mod ? mod : @"")];
+}
+
+- (void)setRawMouseChoice:(BOOL)on
+{
+    NSString *mod = [self selectedValueInPopUp:gamePopUp];
+
+    if (!rawMouseChoices)
+        rawMouseChoices = [[NSMutableDictionary alloc] init];
+    if (on == [self rawMouseEnabledInConfig])
+        [rawMouseChoices removeObjectForKey:(mod ? mod : @"")];
+    else
+        [rawMouseChoices setObject:[NSNumber numberWithBool:on] forKey:(mod ? mod : @"")];
+}
+
+/* Allowing Input Monitoring makes macOS offer to quit and reopen QSS-M. Only
+   then does the choice that asked for it have to outlive the launcher. */
+- (void)storePendingRawMouse
+{
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+
+    if ([[self rawMouseChoice] boolValue] && !QSSInputMonitoringIsGranted())
+        [defaults setBool:YES forKey:QSSPrefPendingRawMouseKey];
+    else
+        [defaults removeObjectForKey:QSSPrefPendingRawMouseKey];
+    [defaults synchronize];
+}
+
+- (void)clearPendingRawMouse
+{
+    [[NSUserDefaults standardUserDefaults] removeObjectForKey:QSSPrefPendingRawMouseKey];
+    [[NSUserDefaults standardUserDefaults] synchronize];
 }
 
 - (void)refreshRawMouseSwitchState
 {
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    BOOL granted = QSSInputMonitoringIsGranted();
-    BOOL remembered = [defaults boolForKey:QSSPrefRawMouseInputEnabledKey];
+    NSNumber *choice;
+    BOOL wanted;
+    BOOL granted;
 
-    if (granted) {
-        rawMousePermissionPending = NO;
-        remembered = YES;
-        [defaults setBool:YES forKey:QSSPrefRawMouseInputEnabledKey];
-        [defaults synchronize];
-    }
+    if (!rawMouseSwitch)
+        return;
 
-    [self setRawMouseSwitchOn:(granted || rawMousePermissionPending || remembered)];
+    choice = [self rawMouseChoice];
+    wanted = choice ? [choice boolValue] : [self rawMouseEnabledInConfig];
+    granted = QSSInputMonitoringIsGranted();
+
+    [rawMouseSwitch setState:wanted ? NSControlStateValueOn : NSControlStateValueOff];
+    [rawMouseAllowButton setHidden:(!wanted || granted)];
+    [rawMouseDetailLabel setStringValue:(wanted && !granted) ?
+        @"Off until you allow Input Monitoring." : @"Aim without macOS pointer acceleration."];
 
     if (granted)
         [self stopRawMousePermissionAssistant];
 }
 
-- (void)refreshRawMouseSwitchStateFromTimer:(NSTimer *)timer
-{
-    (void)timer;
-    if (rawMouseStartupRefreshTimer)
-    {
-        [rawMouseStartupRefreshTimer release];
-        rawMouseStartupRefreshTimer = nil;
-    }
-    [self refreshRawMouseSwitchState];
-}
-
-- (void)scheduleRawMouseStartupRefresh
-{
-    if (rawMouseStartupRefreshTimer)
-    {
-        [rawMouseStartupRefreshTimer invalidate];
-        [rawMouseStartupRefreshTimer release];
-        rawMouseStartupRefreshTimer = nil;
-    }
-
-    rawMouseStartupRefreshTimer = [[NSTimer scheduledTimerWithTimeInterval:0.35f
-                                                                    target:self
-                                                                  selector:@selector(refreshRawMouseSwitchStateFromTimer:)
-                                                                  userInfo:nil
-                                                                   repeats:NO] retain];
-}
-
-- (void)buildLaunchOptionsCard
-{
-    CGFloat cardW = NSWidth([launchOptionsCard bounds]);
-    CGFloat cardH = NSHeight([launchOptionsCard bounds]);
-    CGFloat pad = 16.0f;
-    NSRect textFrame;
-    NSRect addFrame;
-
-    launchOptionsHeaderLabel = [self createStaticLabelWithText:@"Launch options"
-                                                          font:[NSFont systemFontOfSize:13.0f weight:NSFontWeightSemibold]
-                                                         color:[NSColor labelColor]
-                                                         frame:NSMakeRect(pad, cardH - pad - 18.0f, cardW - pad * 2.0f, 18.0f)];
-    [launchOptionsCard addSubview:launchOptionsHeaderLabel];
-
-    CGFloat rowY = cardH - pad - 18.0f - 14.0f - 28.0f;
-    CGFloat addWidth = 32.0f;
-    CGFloat spacing = 8.0f;
-
-    addFrame = NSMakeRect(cardW - pad - addWidth, rowY, addWidth, 28.0f);
-    textFrame = NSMakeRect(pad, rowY, NSMinX(addFrame) - spacing - pad, 28.0f);
-
-    argumentTextField = [[NSTextField alloc] initWithFrame:textFrame];
-    [self styleTextInput:argumentTextField];
-    [argumentTextField setFont:[NSFont systemFontOfSize:13.0f]];
-    [argumentTextField setPlaceholderString:@"Example: -heapsize 256000 -game ctf"];
-    [argumentTextField setEditable:YES];
-    [argumentTextField setSelectable:YES];
-    [argumentTextField setTarget:self];
-    [argumentTextField setAction:@selector(argumentTextFieldEntered:)];
-    [argumentTextField setDelegate:self];
-    [launchOptionsCard addSubview:argumentTextField];
-
-    argumentCompletionGhostLabel = [[QSSPassthroughTextField alloc] initWithFrame:textFrame];
-    [argumentCompletionGhostLabel setCell:[[[QSSCenteredTextFieldCell alloc] initTextCell:@""] autorelease]];
-    [argumentCompletionGhostLabel setBezeled:NO];
-    [argumentCompletionGhostLabel setDrawsBackground:NO];
-    [argumentCompletionGhostLabel setEditable:NO];
-    [argumentCompletionGhostLabel setSelectable:NO];
-    [argumentCompletionGhostLabel setFont:[argumentTextField font]];
-    [argumentCompletionGhostLabel setTextColor:[[NSColor labelColor] colorWithAlphaComponent:0.32f]];
-    [argumentCompletionGhostLabel setStringValue:@""];
-    [argumentCompletionGhostLabel setHidden:YES];
-    [launchOptionsCard addSubview:argumentCompletionGhostLabel
-                       positioned:NSWindowAbove
-                       relativeTo:argumentTextField];
-
-    addArgumentButton = [[NSButton alloc] initWithFrame:addFrame];
-    [addArgumentButton setTitle:@"+"];
-    [addArgumentButton setFont:[NSFont systemFontOfSize:16.0f weight:NSFontWeightSemibold]];
-    [addArgumentButton setTarget:self];
-    [addArgumentButton setAction:@selector(addArgumentButtonPressed:)];
-    [self styleFilledButton:addArgumentButton
-            backgroundColor:QSSLauncherSurfaceColorForWindow(launcherWindow, 1.0f)
-                 titleColor:QSSAboutLinkColor()
-                borderColor:QSSSeparatorColorForWindow(launcherWindow)
-               cornerRadius:11.0f];
-    [launchOptionsCard addSubview:addArgumentButton];
-
-    CGFloat helperY = 10.0f;
-    helperLabel = [[self createStaticLabelWithText:QSSLaunchOptionsDefaultHelperText()
-                                              font:[NSFont systemFontOfSize:11.0f]
-                                             color:[NSColor secondaryLabelColor]
-                                             frame:NSMakeRect(pad, helperY, cardW - pad * 2.0f, 16.0f)] retain];
-    [launchOptionsCard addSubview:helperLabel];
-    [helperLabel release];
-
-    CGFloat chipsY = helperY + 16.0f + 6.0f;
-    CGFloat chipsH = NSMinY(textFrame) - chipsY - 6.0f;
-    if (chipsH < QSSChipHeight)
-        chipsH = QSSChipHeight;
-
-    chipsContainer = [[NSView alloc] initWithFrame:NSMakeRect(pad, chipsY, cardW - pad * 2.0f, chipsH)];
-    [chipsContainer setWantsLayer:YES];
-    [[chipsContainer layer] setBackgroundColor:[[NSColor clearColor] CGColor]];
-    [launchOptionsCard addSubview:chipsContainer];
-    [chipsContainer release];
-}
-
-- (void)buildSettingsCard
-{
-    CGFloat cardW = NSWidth([settingsCard bounds]);
-    CGFloat cardH = NSHeight([settingsCard bounds]);
-    CGFloat pad = 16.0f;
-    NSTextField *header;
-    NSTextField *titleLabel;
-    NSTextField *subtitleLabel;
-    NSRect switchFrame;
-
-    header = [self createStaticLabelWithText:@"Settings"
-                                        font:[NSFont systemFontOfSize:13.0f weight:NSFontWeightSemibold]
-                                       color:[NSColor labelColor]
-                                       frame:NSMakeRect(pad, cardH - pad - 18.0f, cardW - pad * 2.0f, 18.0f)];
-    [settingsCard addSubview:header];
-
-    rawMouseSwitch = [[self createRawMouseSwitch] retain];
-    switchFrame = [rawMouseSwitch frame];
-    switchFrame.origin.x = cardW - pad - QSSRawMouseSwitchRightInsetExtra - NSWidth(switchFrame);
-    switchFrame.origin.y = (cardH - pad - 22.0f - NSHeight(switchFrame)) / 2.0f + 4.0f;
-    [rawMouseSwitch setFrame:switchFrame];
-    [settingsCard addSubview:rawMouseSwitch];
-
-    CGFloat textMaxX = NSMinX(switchFrame) - 10.0f;
-    CGFloat textWidth = textMaxX - pad;
-    CGFloat titleY = NSMidY(switchFrame) + 2.0f;
-    CGFloat subtitleY = NSMidY(switchFrame) - 16.0f;
-
-    titleLabel = [self createStaticLabelWithText:@"RAW Mouse Input"
-                                            font:[NSFont systemFontOfSize:13.0f weight:NSFontWeightMedium]
-                                           color:[NSColor labelColor]
-                                           frame:NSMakeRect(pad, titleY, textWidth, 18.0f)];
-    [settingsCard addSubview:titleLabel];
-
-    subtitleLabel = [self createStaticLabelWithText:@"Improves input responsiveness in-game."
-                                               font:[NSFont systemFontOfSize:11.0f]
-                                              color:[NSColor secondaryLabelColor]
-                                              frame:NSMakeRect(pad, subtitleY, textWidth, 16.0f)];
-    [settingsCard addSubview:subtitleLabel];
-
-    [self refreshRawMouseSwitchState];
-}
-
-- (void)buildLauncherUI
-{
-    NSView *contentView;
-    CGFloat inset = QSSLauncherCardInset;
-    CGFloat cardsWidth;
-    CGFloat launchCardH = QSSLaunchOptionsBaseHeight;
-    CGFloat settingsCardH = QSSSettingsCardHeight;
-    CGFloat titleY;
-    CGFloat subtitleY;
-    CGFloat launchCardY;
-    CGFloat settingsCardY;
-    CGFloat buttonY = 22.0f;
-    CGFloat buttonH = 40.0f;
-
-    if (!launcherWindow)
-        return;
-
-    contentView = [launcherWindow contentView];
-    cardsWidth = QSSLauncherWindowWidth - inset * 2.0f;
-
-    titleY = QSSLauncherWindowHeight - inset - 34.0f;
-    subtitleY = titleY - 22.0f;
-    launchCardY = subtitleY - 16.0f - launchCardH;
-    settingsCardY = launchCardY - 12.0f - settingsCardH;
-
-    launcherTitleLabel = [self createStaticLabelWithText:@"Launch Quake"
-                                                    font:[NSFont systemFontOfSize:26.0f weight:NSFontWeightBold]
-                                                   color:[NSColor labelColor]
-                                                   frame:NSMakeRect(inset, titleY, cardsWidth, 34.0f)];
-    [contentView addSubview:launcherTitleLabel];
-
-    launcherSubtitleLabel = [self createStaticLabelWithText:@"Optional startup settings before launching."
-                                                       font:[NSFont systemFontOfSize:12.5f]
-                                                      color:[NSColor secondaryLabelColor]
-                                                      frame:NSMakeRect(inset, subtitleY, cardsWidth, 18.0f)];
-    [contentView addSubview:launcherSubtitleLabel];
-
-    launchOptionsCard = [[self createCardWithFrame:NSMakeRect(inset, launchCardY, cardsWidth, launchCardH)] retain];
-    [contentView addSubview:launchOptionsCard];
-    [launchOptionsCard release];
-    [self buildLaunchOptionsCard];
-
-    settingsCard = [[self createCardWithFrame:NSMakeRect(inset, settingsCardY, cardsWidth, settingsCardH)] retain];
-    [contentView addSubview:settingsCard];
-    [settingsCard release];
-    [self buildSettingsCard];
-
-    launchButton = [[NSButton alloc] initWithFrame:NSMakeRect(0.0f, buttonY, 144.0f, buttonH)];
-    [launchButton setTitle:@"Launch"];
-    [launchButton setKeyEquivalent:@"\r"];
-    [launchButton setTarget:self];
-    [launchButton setAction:@selector(launchQuake:)];
-    [self styleFilledButton:launchButton
-            backgroundColor:QSSAboutLinkColor()
-                 titleColor:[NSColor whiteColor]
-                borderColor:nil
-               cornerRadius:13.0f];
-    {
-        NSRect f = [launchButton frame];
-        f.origin.x = QSSLauncherWindowWidth - inset - NSWidth(f);
-        [launchButton setFrame:f];
-    }
-    [contentView addSubview:launchButton];
-
-    cancelButton = [[NSButton alloc] initWithFrame:NSMakeRect(0.0f, buttonY, 126.0f, buttonH)];
-    [cancelButton setTitle:@"Quit"];
-    [cancelButton setKeyEquivalent:@"\033"];
-    [cancelButton setTarget:self];
-    [cancelButton setAction:@selector(cancel:)];
-    [self styleFilledButton:cancelButton
-            backgroundColor:QSSLauncherSurfaceColorForWindow(launcherWindow, 1.0f)
-                 titleColor:[NSColor labelColor]
-                borderColor:QSSSeparatorColorForWindow(launcherWindow)
-               cornerRadius:13.0f];
-    {
-        NSRect f = [cancelButton frame];
-        f.origin.x = NSMinX([launchButton frame]) - 16.0f - NSWidth(f);
-        [cancelButton setFrame:f];
-    }
-    [contentView addSubview:cancelButton];
-
-    [self reflowChips];
-    [self refreshLauncherAppearance];
-}
-
-- (void)configureLauncherWindow
-{
-    NSView *contentView;
-    NSWindowStyleMask style;
-
-    if (!launcherWindow)
-        return;
-
-    [launcherWindow setTitle:@"QSS-M"];
-    [launcherWindow setContentSize:NSMakeSize(QSSLauncherWindowWidth, QSSLauncherWindowHeight)];
-
-    style = [launcherWindow styleMask];
-    style |= NSWindowStyleMaskTitled;
-    style |= NSWindowStyleMaskFullSizeContentView;
-    style &= ~NSWindowStyleMaskClosable;
-    style &= ~NSWindowStyleMaskMiniaturizable;
-    style &= ~NSWindowStyleMaskResizable;
-    [launcherWindow setStyleMask:style];
-
-    [launcherWindow setTitleVisibility:NSWindowTitleHidden];
-    [launcherWindow setTitlebarAppearsTransparent:YES];
-    [launcherWindow setMovableByWindowBackground:YES];
-    [launcherWindow setBackgroundColor:[NSColor clearColor]];
-    [launcherWindow setOpaque:NO];
-
-    contentView = [launcherWindow contentView];
-    if (![contentView isKindOfClass:[QSSAppearanceView class]]) {
-        QSSAppearanceView *appearanceView = [[[QSSAppearanceView alloc] initWithFrame:[contentView frame]] autorelease];
-        [appearanceView setAutoresizingMask:[contentView autoresizingMask]];
-        [launcherWindow setContentView:appearanceView];
-        contentView = appearanceView;
-    }
-    [(QSSAppearanceView *)contentView setAppearanceOwner:self action:@selector(launcherAppearanceDidChange:)];
-
-    [contentView setWantsLayer:YES];
-    [[contentView layer] setCornerRadius:18.0f];
-    [[contentView layer] setMasksToBounds:YES];
-    [[contentView layer] setBorderWidth:1.0f];
-    [[contentView layer] setBackgroundColor:[QSSLauncherWindowBackgroundColorForWindow(launcherWindow) CGColor]];
-    [[contentView layer] setBorderColor:[QSSSeparatorColorForWindow(launcherWindow) CGColor]];
-}
-
-- (void)launcherAppearanceDidChange:(id)sender
-{
-    (void)sender;
-    [self refreshLauncherAppearance];
-}
-
-- (void)refreshLauncherAppearance
-{
-    NSWindow *window = launcherWindow;
-    NSView *contentView = [launcherWindow contentView];
-
-    if (contentView && [contentView layer]) {
-        [[contentView layer] setBackgroundColor:[QSSLauncherWindowBackgroundColorForWindow(window) CGColor]];
-        [[contentView layer] setBorderColor:[QSSSeparatorColorForWindow(window) CGColor]];
-    }
-
-    if (launchOptionsCard && [launchOptionsCard layer]) {
-        [[launchOptionsCard layer] setBackgroundColor:[QSSLauncherSurfaceColorForWindow(window, 0.88f) CGColor]];
-        [[launchOptionsCard layer] setBorderColor:[QSSSeparatorColorForWindow(window) CGColor]];
-    }
-
-    if (settingsCard && [settingsCard layer]) {
-        [[settingsCard layer] setBackgroundColor:[QSSLauncherSurfaceColorForWindow(window, 0.88f) CGColor]];
-        [[settingsCard layer] setBorderColor:[QSSSeparatorColorForWindow(window) CGColor]];
-    }
-
-    if (argumentTextField && [argumentTextField layer]) {
-        [argumentTextField setTextColor:[NSColor labelColor]];
-        [[argumentTextField layer] setBackgroundColor:[QSSLauncherTextInputColorForWindow(window, 0.96f) CGColor]];
-        [[argumentTextField layer] setBorderColor:[QSSSeparatorColorForWindow(window) CGColor]];
-    }
-
-    if (argumentCompletionGhostLabel)
-        [argumentCompletionGhostLabel setTextColor:[[NSColor labelColor] colorWithAlphaComponent:0.32f]];
-
-    if (launcherTitleLabel)
-        [launcherTitleLabel setTextColor:[NSColor labelColor]];
-    if (launcherSubtitleLabel)
-        [launcherSubtitleLabel setTextColor:[NSColor secondaryLabelColor]];
-    if (launchOptionsHeaderLabel)
-        [launchOptionsHeaderLabel setTextColor:[NSColor labelColor]];
-    if (helperLabel)
-        [helperLabel setTextColor:[NSColor secondaryLabelColor]];
-
-    if (addArgumentButton) {
-        [self styleFilledButton:addArgumentButton
-                backgroundColor:QSSLauncherSurfaceColorForWindow(window, 1.0f)
-                     titleColor:QSSAboutLinkColor()
-                    borderColor:QSSSeparatorColorForWindow(window)
-                   cornerRadius:11.0f];
-    }
-
-    if (launchButton) {
-        [self styleFilledButton:launchButton
-                backgroundColor:QSSAboutLinkColor()
-                     titleColor:[NSColor whiteColor]
-                    borderColor:nil
-                   cornerRadius:13.0f];
-    }
-
-    if (cancelButton) {
-        [self styleFilledButton:cancelButton
-                backgroundColor:QSSLauncherSurfaceColorForWindow(window, 1.0f)
-                     titleColor:[NSColor labelColor]
-                    borderColor:QSSSeparatorColorForWindow(window)
-                   cornerRadius:13.0f];
-    }
-
-    for (QSSArgumentChipView *chip in argumentChips)
-        [chip refreshAppearance];
-}
-
-- (void)layoutLauncherWindowForChipRows:(NSUInteger)rows chipContainerHeight:(CGFloat)containerH
-{
-    CGFloat inset = QSSLauncherCardInset;
-    CGFloat titleHeight = 34.0f;
-    CGFloat subtitleHeight = 18.0f;
-    CGFloat subtitleGap = 4.0f;
-    CGFloat buttonHeight = 40.0f;
-    CGFloat buttonGap = 12.0f;
-    CGFloat bottomInset = 18.0f;
-    CGFloat cardsWidth = QSSLauncherWindowWidth - inset * 2.0f;
-    CGFloat launchCardHeight = QSSLaunchOptionsBaseHeight + (rows > 0 ? containerH + 10.0f : 0.0f);
-    CGFloat contentHeight = inset + titleHeight + subtitleGap + subtitleHeight + 16.0f +
-        launchCardHeight + 12.0f + QSSSettingsCardHeight + buttonGap + buttonHeight + bottomInset;
-    CGFloat titleY;
-    CGFloat subtitleY;
-    CGFloat launchCardY;
-    CGFloat settingsCardY;
-    CGFloat buttonY;
-    NSRect windowFrame;
-    NSRect contentFrame;
-    NSRect newWindowFrame;
-    CGFloat pad = 16.0f;
-    CGFloat addWidth = 32.0f;
-    CGFloat spacing = 8.0f;
-    CGFloat rowY;
-    NSRect headerFrame;
-    NSRect addFrame;
-    NSRect textFieldFrame;
-    NSRect helperFrame;
-    NSRect chipsFrame;
-    NSRect settingsFrame;
-    NSRect launchButtonFrame;
-    NSRect cancelButtonFrame;
-
-    if (!launcherWindow || !launchOptionsCard || !settingsCard || !launchButton || !cancelButton ||
-        !launcherTitleLabel || !launcherSubtitleLabel || !launchOptionsHeaderLabel ||
-        !argumentTextField || !addArgumentButton || !helperLabel || !chipsContainer)
-        return;
-
-    windowFrame = [launcherWindow frame];
-    contentFrame = [launcherWindow contentRectForFrameRect:windowFrame];
-    if (fabs(NSHeight(contentFrame) - contentHeight) > 0.5f) {
-        newWindowFrame = [launcherWindow frameRectForContentRect:
-                          NSMakeRect(0.0f, 0.0f, QSSLauncherWindowWidth, contentHeight)];
-        newWindowFrame.origin.x = windowFrame.origin.x;
-        newWindowFrame.origin.y = NSMaxY(windowFrame) - NSHeight(newWindowFrame);
-        [launcherWindow setFrame:newWindowFrame display:YES];
-    }
-
-    titleY = contentHeight - inset - titleHeight;
-    subtitleY = titleY - subtitleGap - subtitleHeight;
-    launchCardY = subtitleY - 16.0f - launchCardHeight;
-    settingsCardY = launchCardY - 12.0f - QSSSettingsCardHeight;
-    buttonY = settingsCardY - buttonGap - buttonHeight;
-
-    [launcherTitleLabel setFrame:NSMakeRect(inset, titleY, cardsWidth, titleHeight)];
-    [launcherSubtitleLabel setFrame:NSMakeRect(inset, subtitleY, cardsWidth, subtitleHeight)];
-    [launchOptionsCard setFrame:NSMakeRect(inset, launchCardY, cardsWidth, launchCardHeight)];
-
-    headerFrame = NSMakeRect(pad, launchCardHeight - pad - 18.0f, cardsWidth - pad * 2.0f, 18.0f);
-    [launchOptionsHeaderLabel setFrame:headerFrame];
-
-    rowY = launchCardHeight - pad - 18.0f - 14.0f - 28.0f;
-    addFrame = NSMakeRect(cardsWidth - pad - addWidth, rowY, addWidth, 28.0f);
-    textFieldFrame = NSMakeRect(pad, rowY, NSMinX(addFrame) - spacing - pad, 28.0f);
-    [argumentTextField setFrame:textFieldFrame];
-    [addArgumentButton setFrame:addFrame];
-
-    helperFrame = NSMakeRect(pad, 10.0f, cardsWidth - pad * 2.0f, 16.0f);
-    [helperLabel setFrame:helperFrame];
-
-    chipsFrame = NSMakeRect(pad, NSMaxY(helperFrame) + 10.0f, cardsWidth - pad * 2.0f, containerH);
-    [chipsContainer setFrame:chipsFrame];
-    [chipsContainer setHidden:(rows == 0)];
-
-    settingsFrame = [settingsCard frame];
-    settingsFrame.origin.x = inset;
-    settingsFrame.origin.y = settingsCardY;
-    settingsFrame.size.width = cardsWidth;
-    settingsFrame.size.height = QSSSettingsCardHeight;
-    [settingsCard setFrame:settingsFrame];
-
-    launchButtonFrame = [launchButton frame];
-    launchButtonFrame.origin.y = buttonY;
-    launchButtonFrame.origin.x = QSSLauncherWindowWidth - inset - NSWidth(launchButtonFrame);
-    [launchButton setFrame:launchButtonFrame];
-
-    cancelButtonFrame = [cancelButton frame];
-    cancelButtonFrame.origin.y = buttonY;
-    cancelButtonFrame.origin.x = NSMinX(launchButtonFrame) - 16.0f - NSWidth(cancelButtonFrame);
-    [cancelButton setFrame:cancelButtonFrame];
-}
-
-#pragma mark - Chip management
-
-- (void)reflowChips
-{
-    CGFloat spacingX = 6.0f;
-    CGFloat spacingY = 6.0f;
-    CGFloat maxW;
-    CGFloat cursorX = 0.0f;
-    CGFloat lineY;
-    CGFloat containerH = 0.0f;
-    NSUInteger rows = 0;
-    CGFloat rowTopY;
-    NSRect chipsFrame;
-
-    if (!chipsContainer || !helperLabel || !argumentTextField || !launchOptionsCard)
-        return;
-
-    maxW = NSWidth([chipsContainer bounds]);
-
-    for (QSSArgumentChipView *chip in argumentChips) {
-        NSRect f = [chip frame];
-        if (rows == 0) {
-            rows = 1;
-        } else if (cursorX > 0.0f && cursorX + NSWidth(f) > maxW) {
-            cursorX = 0.0f;
-            rows++;
-        }
-        cursorX += NSWidth(f) + spacingX;
-    }
-
-    if (rows > 0)
-        containerH = (rows * QSSChipHeight) + ((rows - 1) * spacingY);
-
-    [self layoutLauncherWindowForChipRows:rows chipContainerHeight:containerH];
-
-    chipsFrame = [chipsContainer frame];
-    maxW = NSWidth(chipsFrame);
-
-    cursorX = 0.0f;
-    rowTopY = containerH - QSSChipHeight;
-    lineY = rowTopY;
-
-    for (QSSArgumentChipView *chip in argumentChips) {
-        NSRect f = [chip frame];
-        if (cursorX > 0.0f && cursorX + NSWidth(f) > maxW) {
-            cursorX = 0.0f;
-            lineY -= (QSSChipHeight + spacingY);
-            rows++;
-        }
-        f.origin.x = cursorX;
-        f.origin.y = lineY;
-        [chip setFrame:f];
-        cursorX += NSWidth(f) + spacingX;
-    }
-}
-
-- (void)addChipWithString:(NSString *)str
-{
-    QSSArgumentChipView *chip;
-    NSString *trimmed;
-
-    if (!str)
-        return;
-    trimmed = [str stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if ([trimmed length] == 0)
-        return;
-
-    chip = [[[QSSArgumentChipView alloc] initWithArgument:trimmed
-                                                    owner:self
-                                             removeAction:@selector(chipRemoveRequested:)] autorelease];
-    [argumentChips addObject:chip];
-    [chipsContainer addSubview:chip];
-    [self reflowChips];
-    [self syncArgumentTextFieldFromChips];
-}
-
-- (void)removeAllChips
-{
-    for (QSSArgumentChipView *chip in argumentChips)
-        [chip removeFromSuperview];
-    [argumentChips removeAllObjects];
-}
-
-- (void)syncArgumentTextFieldFromChips
-{
-    NSString *joined;
-    NSText *editor;
-
-    if (!argumentTextField || suppressArgumentTextSync)
-        return;
-
-    joined = [self joinedArgumentString];
-    [argumentTextField setStringValue:joined];
-
-    editor = [self activeArgumentFieldEditor];
-    if (editor) {
-        [editor setString:joined];
-        [editor setSelectedRange:NSMakeRange([joined length], 0)];
-    }
-
-    [self updateArgumentCompletionHint];
-}
-
-- (void)rebuildChipsFromString:(NSString *)line syncTextField:(BOOL)syncTextField
-{
-    NSArray *strings;
-    BOOL oldSuppressArgumentTextSync = suppressArgumentTextSync;
-
-    suppressArgumentTextSync = !syncTextField;
-    [self removeAllChips];
-    strings = [self chipStringsFromCommandLine:line];
-    for (NSString *s in strings)
-        [self addChipWithString:s];
-    suppressArgumentTextSync = oldSuppressArgumentTextSync;
-
-    [self reflowChips];
-    if (syncTextField)
-        [self syncArgumentTextFieldFromChips];
-}
-
-- (void)rebuildChipsFromString:(NSString *)line
-{
-    [self rebuildChipsFromString:line syncTextField:YES];
-}
-
-- (void)chipRemoveRequested:(QSSArgumentChipView *)chip
-{
-    if (!chip)
-        return;
-    [chip removeFromSuperview];
-    [argumentChips removeObject:chip];
-    [self reflowChips];
-    [self syncArgumentTextFieldFromChips];
-}
-
-#pragma mark - Text field / add actions
-
-- (void)argumentTextFieldEntered:(id)sender
-{
-    NSString *value;
-
-    (void)sender;
-    if (!argumentTextField)
-        return;
-    value = [[self currentArgumentText] stringByTrimmingCharactersInSet:
-             [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-
-    if ([value length] == 0) {
-        [self removeAllChips];
-        [self reflowChips];
-        [self syncArgumentTextFieldFromChips];
-        [self updateArgumentCompletionHint];
-        return;
-    }
-
-    [self rebuildChipsFromString:value];
-    [self updateArgumentCompletionHint];
-}
+#pragma mark - Launch options field
 
 - (NSText *)activeArgumentFieldEditor
 {
-    NSWindow *window;
-    NSText *editor;
-
-    if (!argumentTextField)
-        return nil;
-
-    window = [argumentTextField window];
-    if (!window)
-        return nil;
-
-    editor = [window fieldEditor:NO forObject:argumentTextField];
-    if (editor && [window firstResponder] == editor)
-        return editor;
-
-    return nil;
+    return [argumentTextField currentEditor];
 }
 
 - (NSString *)currentArgumentText
 {
     NSText *editor = [self activeArgumentFieldEditor];
-    NSString *text;
+    NSString *text = editor ? [editor string] : [argumentTextField stringValue];
 
-    if (editor) {
-        text = [editor string];
-        return text ? text : @"";
-    }
+    return text ? [[text copy] autorelease] : @"";
+}
 
-    text = [argumentTextField stringValue];
-    return text ? text : @"";
+- (NSString *)trimmedArgumentText
+{
+    return [[self currentArgumentText] stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+/* Goes through the editor like typing does, so that Undo can take it back. */
+- (void)replaceArgumentTextInRange:(NSRange)range withString:(NSString *)string
+{
+    NSTextView *editor;
+
+    if (![self activeArgumentFieldEditor])
+        [launcherWindow makeFirstResponder:argumentTextField];
+    editor = (NSTextView *)[self activeArgumentFieldEditor];
+    if (![editor isKindOfClass:[NSTextView class]] || NSMaxRange(range) > [[editor string] length])
+        return;
+    [editor breakUndoCoalescing];
+    [editor insertText:string replacementRange:range];
+    [editor breakUndoCoalescing];
 }
 
 - (NSRange)argumentCompletionTokenRangeForText:(NSString *)text cursor:(NSUInteger)cursor
@@ -3238,6 +2818,8 @@ void PL_CommandQEvent(int down)
     editor = [self activeArgumentFieldEditor];
     if (editor)
         selectedRange = [editor selectedRange];
+    if (selectedRange.length > 0)
+        return nil;
 
     tokenRange = [self argumentCompletionTokenRangeForText:text cursor:selectedRange.location];
     if (tokenRangeOut)
@@ -3296,144 +2878,74 @@ void PL_CommandQEvent(int down)
                                    completion:(NSString *)completion
                                    tokenRange:(NSRange)tokenRange
 {
-    static const CGFloat textInset = 8.0f;
-    NSText *editor;
-    NSRange selectedRange;
-    NSString *partial;
+    NSText *editor = [self activeArgumentFieldEditor];
+    NSRange selectedRange = [editor selectedRange];
     NSString *suffix;
-    NSString *trailingText;
-    NSCharacterSet *ws;
-    NSFont *font;
-    NSDictionary *attributes;
-    CGFloat prefixWidth;
+    NSRect caret;
     NSRect fieldFrame;
-    CGFloat hintX;
+    NSRect ghostFrame;
     CGFloat maxX;
 
-    if (!argumentCompletionGhostLabel || !argumentTextField || !text || !completion) {
-        [self hideArgumentCompletionGhost];
+    [self hideArgumentCompletionGhost];
+
+    /* Only a completion that would extend the very end of the text can be
+       drawn in place; elsewhere it would cover what follows. */
+    if (!completion || ![editor isKindOfClass:[NSTextView class]] || selectedRange.length != 0 ||
+        selectedRange.location != [text length] || NSMaxRange(tokenRange) != [text length] ||
+        [completion length] <= tokenRange.length)
         return;
-    }
 
-    editor = [self activeArgumentFieldEditor];
-    if (!editor) {
-        [self hideArgumentCompletionGhost];
+    suffix = [[completion substringFromIndex:tokenRange.length] stringByTrimmingCharactersInSet:
+              [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([suffix length] == 0)
         return;
-    }
 
-    selectedRange = [editor selectedRange];
-    if (selectedRange.length != 0 ||
-        tokenRange.location == NSNotFound ||
-        NSMaxRange(tokenRange) > [text length] ||
-        selectedRange.location != NSMaxRange(tokenRange))
-    {
-        [self hideArgumentCompletionGhost];
-        return;
-    }
-
-    ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
-    trailingText = [text substringFromIndex:selectedRange.location];
-    if ([[trailingText stringByTrimmingCharactersInSet:ws] length] != 0) {
-        [self hideArgumentCompletionGhost];
-        return;
-    }
-
-    partial = [text substringWithRange:tokenRange];
-    if ([completion length] <= [partial length]) {
-        [self hideArgumentCompletionGhost];
-        return;
-    }
-
-    suffix = [completion substringFromIndex:[partial length]];
-    if ([[suffix stringByTrimmingCharactersInSet:ws] length] == 0) {
-        [self hideArgumentCompletionGhost];
-        return;
-    }
-
-    font = [argumentTextField font];
-    if (!font)
-        font = [NSFont systemFontOfSize:13.0f];
-
-    attributes = @{ NSFontAttributeName: font };
-    prefixWidth = ceilf([[text substringToIndex:NSMaxRange(tokenRange)] sizeWithAttributes:attributes].width);
+    caret = [(NSTextView *)editor firstRectForCharacterRange:selectedRange actualRange:NULL];
+    caret = [launcherWindow convertRectFromScreen:caret];
+    caret = [[argumentCompletionGhostLabel superview] convertRect:caret fromView:nil];
     fieldFrame = [argumentTextField frame];
-    hintX = NSMinX(fieldFrame) + textInset + prefixWidth;
-    maxX = NSMaxX(fieldFrame) - textInset;
+    maxX = NSMaxX(fieldFrame) - 8.0f;
 
-    if (hintX >= maxX) {
-        [self hideArgumentCompletionGhost];
-        return;
-    }
-
-    [argumentCompletionGhostLabel setFont:font];
     [argumentCompletionGhostLabel setStringValue:suffix];
-    [argumentCompletionGhostLabel setFrame:NSMakeRect(hintX - textInset,
-                                                      NSMinY(fieldFrame),
-                                                      maxX - hintX + textInset,
-                                                      NSHeight(fieldFrame))];
-    [[argumentCompletionGhostLabel superview] addSubview:argumentCompletionGhostLabel
-                                              positioned:NSWindowAbove
-                                              relativeTo:nil];
+    ghostFrame.size = [argumentCompletionGhostLabel fittingSize];
+    ghostFrame.origin.x = NSMinX(caret) - 2.0f; /* a label pads its text by 2 */
+    ghostFrame.origin.y = NSMidY(caret) - ghostFrame.size.height * 0.5f;
+    if (NSMinX(ghostFrame) >= maxX)
+        return;
+    ghostFrame.size.width = MIN(ghostFrame.size.width, maxX - NSMinX(ghostFrame));
+    [argumentCompletionGhostLabel setFrame:ghostFrame];
     [argumentCompletionGhostLabel setHidden:NO];
 }
 
 - (void)updateArgumentCompletionHint
 {
-    NSString *completion;
+    NSString *text = [self currentArgumentText];
     NSString *display;
-    NSString *hint;
-    NSString *text;
     NSRange tokenRange = NSMakeRange(NSNotFound, 0);
+    NSString *completion = [self argumentCompletionForText:text tokenRange:&tokenRange];
 
-    if (!helperLabel || !argumentTextField)
-        return;
-
-    text = [self currentArgumentText];
-    completion = [self argumentCompletionForText:text tokenRange:&tokenRange];
+    argumentCompletionDismissed = NO;
+    [self updateArgumentCompletionGhostWithText:text completion:completion tokenRange:tokenRange];
     if (!completion) {
-        [self hideArgumentCompletionGhost];
         [helperLabel setStringValue:QSSLaunchOptionsDefaultHelperText()];
         return;
     }
 
-    [self updateArgumentCompletionGhostWithText:text completion:completion tokenRange:tokenRange];
-
     display = [completion stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    hint = [completion hasSuffix:@" "]
-        ? [NSString stringWithFormat:@"Tab completes %@; type a value after it.", display]
-        : [NSString stringWithFormat:@"Tab completes %@.", display];
-    [helperLabel setStringValue:hint];
+    [helperLabel setStringValue:[NSString stringWithFormat:
+        [completion hasSuffix:@" "] ? @"Tab completes %@. It needs a value." : @"Tab completes %@.", display]];
 }
 
 - (BOOL)acceptArgumentCompletion
 {
-    NSString *text;
-    NSString *completion;
-    NSMutableString *newText;
+    NSString *text = [self currentArgumentText];
     NSRange tokenRange;
-    NSUInteger cursor;
-    NSText *editor;
+    NSString *completion = [self argumentCompletionForText:text tokenRange:&tokenRange];
 
-    if (!argumentTextField)
+    if (!completion || argumentCompletionDismissed)
         return NO;
 
-    text = [self currentArgumentText];
-    completion = [self argumentCompletionForText:text tokenRange:&tokenRange];
-    if (!completion)
-        return NO;
-
-    newText = [[text mutableCopy] autorelease];
-    [newText replaceCharactersInRange:tokenRange withString:completion];
-    cursor = tokenRange.location + [completion length];
-
-    [argumentTextField setStringValue:newText];
-    [[argumentTextField window] makeFirstResponder:argumentTextField];
-    editor = [[argumentTextField window] fieldEditor:YES forObject:argumentTextField];
-    [editor setString:newText];
-    [editor setSelectedRange:NSMakeRange(cursor, 0)];
-
-    [self rebuildChipsFromString:newText syncTextField:NO];
-    [self updateArgumentCompletionHint];
+    [self replaceArgumentTextInRange:tokenRange withString:completion];
     return YES;
 }
 
@@ -3441,21 +2953,28 @@ void PL_CommandQEvent(int down)
        textView:(NSTextView *)textView
 doCommandBySelector:(SEL)commandSelector
 {
-    if (control == argumentTextField && commandSelector == @selector(insertTab:))
-        return [self acceptArgumentCompletion];
-
     (void)textView;
 
-    if (control == argumentTextField &&
-        (commandSelector == @selector(insertNewline:) ||
-         commandSelector == @selector(insertNewlineIgnoringFieldEditor:)))
-    {
-        NSString *value = [[self currentArgumentText] stringByTrimmingCharactersInSet:
-                           [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if ([value length] == 0)
-            return NO;
+    if (control != argumentTextField)
+        return NO;
 
-        [self argumentTextFieldEntered:argumentTextField];
+    if (commandSelector == @selector(insertTab:))
+        return [self acceptArgumentCompletion];
+
+    /* The field would keep Return to itself, but it belongs to Launch. */
+    if (commandSelector == @selector(insertNewline:)) {
+        [launchButton performClick:nil];
+        return YES;
+    }
+
+    /* Escape backs out one step at a time instead of quitting mid-word. */
+    if (commandSelector == @selector(cancelOperation:)) {
+        if (!argumentCompletionDismissed && [self argumentCompletionForText:nil tokenRange:NULL]) {
+            [self hideArgumentCompletionGhost];
+            [helperLabel setStringValue:QSSLaunchOptionsDefaultHelperText()];
+            argumentCompletionDismissed = YES;
+        } else
+            [launcherWindow makeFirstResponder:launchButton];
         return YES;
     }
 
@@ -3464,58 +2983,47 @@ doCommandBySelector:(SEL)commandSelector
 
 - (void)controlTextDidEndEditing:(NSNotification *)notification
 {
-    NSString *value;
-    NSString *current;
-
     if ([notification object] != argumentTextField)
         return;
 
-    value = [[self currentArgumentText] stringByTrimmingCharactersInSet:
-             [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    current = [self joinedArgumentString];
+    [self hideArgumentCompletionGhost];
+    [helperLabel setStringValue:QSSLaunchOptionsDefaultHelperText()];
+}
 
-    if (![value isEqualToString:current])
-        [self argumentTextFieldEntered:argumentTextField];
-    else
-        [self syncArgumentTextFieldFromChips];
-    [self updateArgumentCompletionHint];
+- (void)launchOptionsSelectionDidChange
+{
+    if ([self activeArgumentFieldEditor])
+        [self updateArgumentCompletionHint];
 }
 
 - (void)controlTextDidChange:(NSNotification *)notification
 {
-    NSString *value;
-
-    if ([notification object] == keyboardShortcutsSearchField) {
+    if ([notification object] == keyboardShortcutsSearchField)
         [self filterKeyboardShortcuts];
-        return;
-    }
-
-    if ([notification object] != argumentTextField)
-        return;
-
-    value = [self currentArgumentText];
-    [self rebuildChipsFromString:value syncTextField:NO];
-    [self updateArgumentCompletionHint];
+    else if ([notification object] == argumentTextField)
+        [self updateArgumentCompletionHint];
 }
 
 - (NSMenu *)buildPresetArgumentsMenu
 {
     NSMenu *menu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
-    [menu setAutoenablesItems:NO];
+    NSMenu *submenu = nil;
 
     for (size_t i = 0; i < sizeof(QSSPresetArgumentEntries) / sizeof(QSSPresetArgumentEntries[0]); i++) {
-        NSMenuItem *item;
-        if (!QSSPresetArgumentEntries[i].title) {
-            [menu addItem:[NSMenuItem separatorItem]];
+        NSMenuItem *item = [[[NSMenuItem alloc] initWithTitle:QSSPresetArgumentEntries[i].title
+                                                       action:NULL
+                                                keyEquivalent:@""] autorelease];
+
+        if (!QSSPresetArgumentEntries[i].insert) {
+            submenu = [[[NSMenu alloc] initWithTitle:@""] autorelease];
+            [item setSubmenu:submenu];
+            [menu addItem:item];
             continue;
         }
-        item = [[[NSMenuItem alloc] initWithTitle:QSSPresetArgumentEntries[i].title
-                                           action:@selector(presetMenuSelected:)
-                                    keyEquivalent:@""] autorelease];
         [item setTarget:self];
+        [item setAction:@selector(presetMenuSelected:)];
         [item setRepresentedObject:QSSPresetArgumentEntries[i].insert];
-        [item setEnabled:YES];
-        [menu addItem:item];
+        [submenu addItem:item];
     }
 
     return menu;
@@ -3523,65 +3031,41 @@ doCommandBySelector:(SEL)commandSelector
 
 - (void)presetMenuSelected:(id)sender
 {
-    NSMenuItem *item;
-    NSString *insert;
-    NSString *trimmed;
+    NSString *insert = [sender representedObject];
+    NSString *text = [self currentArgumentText];
+    NSCharacterSet *whitespace = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    QuakeArguments *options = [[[QuakeArguments alloc] init] autorelease];
+    NSArray *words = [QuakeArguments wordsFromString:insert];
+    QuakeArgument *present;
+    NSUInteger end = [text length];
 
-    if (![sender isKindOfClass:[NSMenuItem class]])
+    /* Adding what is already there does nothing. One that still needs its
+       value is always added. */
+    [options parseArguments:text];
+    present = [options argument:[words objectAtIndex:0]];
+    if (present && ![insert hasSuffix:@" "] &&
+        ([words count] == 1 || [[words objectAtIndex:1] isEqual:[present value]]))
         return;
 
-    item = (NSMenuItem *)sender;
-    insert = [item representedObject];
-    if (!insert)
-        return;
-
-    trimmed = [insert stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if ([insert hasSuffix:@" "] && ![trimmed isEqualToString:insert]) {
-        NSString *current = [[self currentArgumentText] stringByTrimmingCharactersInSet:
-                             [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        NSString *newText = ([current length] > 0)
-            ? [NSString stringWithFormat:@"%@ %@", current, insert]
-            : insert;
-
-        // Preset expects a value; drop it into the text field so user can type one.
-        [argumentTextField setStringValue:newText];
-        [self rebuildChipsFromString:newText syncTextField:NO];
-        [self updateArgumentCompletionHint];
-        [[argumentTextField window] makeFirstResponder:argumentTextField];
-        NSText *editor = [[argumentTextField window] fieldEditor:YES forObject:argumentTextField];
-        [editor setString:newText];
-        [editor setSelectedRange:NSMakeRange([newText length], 0)];
-        return;
-    }
-
-    [self addChipWithString:trimmed];
+    while (end > 0 && [whitespace characterIsMember:[text characterAtIndex:end - 1]])
+        end--;
+    if (end > 0)
+        insert = [@" " stringByAppendingString:insert];
+    [self replaceArgumentTextInRange:NSMakeRange(end, [text length] - end) withString:insert];
 }
 
 - (void)addArgumentButtonPressed:(id)sender
 {
-    NSString *typed;
-    NSString *current;
     (void)sender;
 
-    typed = [[self currentArgumentText] stringByTrimmingCharactersInSet:
-             [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    current = [self joinedArgumentString];
-
-    if ([typed length] > 0 && ![typed isEqualToString:current]) {
-        [self argumentTextFieldEntered:argumentTextField];
-        return;
-    }
-
-    {
-        NSRect f = [addArgumentButton frame];
-        NSPoint loc = NSMakePoint(0.0f, NSMinY(f) - 2.0f);
-        if (!presetArgumentsMenu)
-            presetArgumentsMenu = [[self buildPresetArgumentsMenu] retain];
-        [presetArgumentsMenu popUpMenuPositioningItem:nil atLocation:loc inView:addArgumentButton];
-    }
+    if (!presetArgumentsMenu)
+        presetArgumentsMenu = [[self buildPresetArgumentsMenu] retain];
+    [presetArgumentsMenu popUpMenuPositioningItem:nil
+                                       atLocation:NSMakePoint(0.0f, NSMaxY([addArgumentButton bounds]) + 4.0f)
+                                           inView:addArgumentButton];
 }
 
-#pragma mark - Help assistant / overlay
+#pragma mark - Input Monitoring assistant
 
 - (BOOL)openMacOSInstructionsPage
 {
@@ -3595,9 +3079,7 @@ doCommandBySelector:(SEL)commandSelector
 
 - (BOOL)rawMouseOverlayShouldShowDragSource
 {
-    if (!QSSSupportsInputMonitoring() || QSSInputMonitoringIsGranted())
-        return NO;
-    return !rawMouseDragCompleted;
+    return !QSSInputMonitoringIsGranted() && !rawMouseDragCompleted;
 }
 
 - (void)refreshRawMouseOverlayContent
@@ -3614,7 +3096,7 @@ doCommandBySelector:(SEL)commandSelector
         [rawMouseOverlayTitleField setFrame:NSMakeRect(66.0f, 68.0f, 438.0f, 22.0f)];
         [rawMouseOverlayTitleField setFont:[NSFont systemFontOfSize:14.0f weight:NSFontWeightMedium]];
         [rawMouseOverlayTitleField setStringValue:[NSString stringWithFormat:
-            @"Drag %@ to the list above to allow RAW Mouse Input", QSSHostAppDisplayName()]];
+            @"Drag %@ to the list above to allow raw mouse input", QSSHostAppDisplayName()]];
         [rawMouseOverlayArrowField setFrame:NSMakeRect(28.0f, 62.0f, 36.0f, 36.0f)];
         [rawMouseOverlayDragSourceView setHidden:NO];
     }
@@ -3631,9 +3113,6 @@ doCommandBySelector:(SEL)commandSelector
 - (void)rawMousePermissionDragDidComplete
 {
     rawMouseDragCompleted = YES;
-    rawMousePermissionPending = YES;
-    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:QSSPrefRawMouseInputEnabledKey];
-    [[NSUserDefaults standardUserDefaults] synchronize];
     [self refreshRawMouseSwitchState];
     if (rawMouseOverlayWindow)
         [rawMouseOverlayWindow orderOut:nil];
@@ -3852,85 +3331,41 @@ doCommandBySelector:(SEL)commandSelector
 
 - (void)startPermissionFlow
 {
-    BOOL openedSettings = NO;
-
-    if (!QSSSupportsInputMonitoring())
-    {
-        [self openMacOSInstructionsPage];
-        return;
-    }
-
-    if (QSSInputMonitoringIsGranted())
-    {
+    if (QSSInputMonitoringIsGranted()) {
         [self refreshRawMouseSwitchState];
         return;
     }
 
-    rawMousePermissionPending = YES;
-    [[NSUserDefaults standardUserDefaults] setBool:YES forKey:QSSPrefRawMouseInputEnabledKey];
-    [[NSUserDefaults standardUserDefaults] synchronize];
-    [self setRawMouseSwitchOn:YES];
     rawMouseDragCompleted = NO;
+    (void)IOHIDRequestAccess(kIOHIDRequestTypeListenEvent);
 
-    if (@available(macOS 10.15, *))
-        (void)IOHIDRequestAccess(kIOHIDRequestTypeListenEvent);
-
-    openedSettings = QSSOpenInputMonitoringSettings();
-
-    if (openedSettings)
+    if (QSSOpenInputMonitoringSettings())
         [self startRawMousePermissionAssistant];
     else
-    {
-        rawMousePermissionPending = NO;
-        [[NSUserDefaults standardUserDefaults] setBool:NO forKey:QSSPrefRawMouseInputEnabledKey];
-        [[NSUserDefaults standardUserDefaults] synchronize];
-        [self setRawMouseSwitchOn:NO];
         [self openMacOSInstructionsPage];
-    }
+}
+
+- (void)allowRawMousePressed:(id)sender
+{
+    (void)sender;
+    [self startPermissionFlow];
 }
 
 - (void)rawMouseSwitchToggled:(id)sender
 {
-    BOOL userWantsOn = [self rawMouseSwitchIsOn];
-    BOOL granted = QSSInputMonitoringIsGranted();
+    BOOL on = [rawMouseSwitch state] == NSControlStateValueOn;
 
     (void)sender;
-
-    if (userWantsOn && !granted) {
+    [self setRawMouseChoice:on];
+    [self storePendingRawMouse];
+    [self refreshRawMouseSwitchState];
+    if (on)
         [self startPermissionFlow];
-    } else if (userWantsOn) {
-        [[NSUserDefaults standardUserDefaults] setBool:YES forKey:QSSPrefRawMouseInputEnabledKey];
-        [[NSUserDefaults standardUserDefaults] synchronize];
-        [self refreshRawMouseSwitchState];
-    } else if (!userWantsOn) {
-        rawMousePermissionPending = NO;
-        [[NSUserDefaults standardUserDefaults] setBool:NO forKey:QSSPrefRawMouseInputEnabledKey];
-        [[NSUserDefaults standardUserDefaults] synchronize];
+    else
         [self stopRawMousePermissionAssistant];
-        [self setRawMouseSwitchOn:NO];
-
-        if (QSSSupportsInputMonitoring() && !QSSOpenInputMonitoringSettings())
-            [self openMacOSInstructionsPage];
-    }
 }
 
 #pragma mark - App lifecycle
-
-- (void)awakeFromNib {
-}
-
-- (void)populateInitialChips
-{
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-
-    [self removeAllChips];
-    if (argumentTextField)
-        [argumentTextField setStringValue:@""];
-
-    // Launch options are session-only UI state. Clear any older persisted values.
-    [defaults removeObjectForKey:FQPrefCommandLineKey];
-    [defaults synchronize];
-}
 
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification {
     NSUInteger flags;
@@ -3961,22 +3396,15 @@ doCommandBySelector:(SEL)commandSelector
         [self launchQuake:self];
     } else {
         // Build the optional launcher only when it will be shown.
-        if (launcherWindow) {
-            [self configureLauncherWindow];
-            [self buildLauncherUI];
-            [self populateInitialChips];
-        }
-        [self refreshRawMouseSwitchState];
-        [launcherWindow center];
-        [launcherWindow makeKeyAndOrderFront:self];
-        [self scheduleRawMouseStartupRefresh];
+        [self showLauncher];
     }
 }
 
 - (void)applicationDidBecomeActive:(NSNotification *)notification {
     (void)notification;
-    [self refreshLauncherAppearance];
-    [self refreshRawMouseSwitchState];
+    /* The launcher is gone once the game runs in this process. */
+    if (SDL_WasInit(0) == 0)
+        [self refreshRawMouseSwitchState];
 }
 
 - (NSMenu *)applicationDockMenu:(NSApplication *)sender
@@ -4045,7 +3473,6 @@ doCommandBySelector:(SEL)commandSelector
     if (SDL_WasInit(0) != 0 || !launcherWindow)
         return;
 
-    [launcherWindow center];
     [launcherWindow makeKeyAndOrderFront:self];
     [NSApp activateIgnoringOtherApps:YES];
 }
@@ -4062,7 +3489,10 @@ doCommandBySelector:(SEL)commandSelector
     if (SDL_WasInit(0) == 0) {
         /* Replace, so a saved "+connect other" cannot make the game connect
            somewhere else first and then here. */
-        [arguments setArgument:@"+connect" withValue:server];
+        if (serverPopUp)
+            [self selectValue:server inPopUp:serverPopUp];
+        else
+            [arguments setArgument:@"+connect" withValue:server];
         [self launchQuake:self];
     } else {
         /* The game runs in this process, and this action is dispatched from
@@ -4085,7 +3515,20 @@ doCommandBySelector:(SEL)commandSelector
     if (SDL_WasInit(0) == 0) {
         /* Replace: COM_InitFilesystem stacks a gamedir for every -game it
            finds, so appending to a saved "-game other" would launch both. */
-        [arguments setArgument:@"-game" withValue:mod];
+        if (gamePopUp) {
+            QuakeArguments *options = [[[QuakeArguments alloc] init] autorelease];
+
+            /* Quake adds no -game of its own to overrule a typed one. */
+            [options parseArguments:[self trimmedArgumentText]];
+            if ([options argument:@"-game"]) {
+                [options removeArgument:@"-game"];
+                [launcherWindow makeFirstResponder:nil];
+                [self setAdvancedOptionsText:options];
+            }
+            [self selectValue:mod inPopUp:gamePopUp];
+            [self gameSelectionChanged:nil];
+        } else
+            [arguments setArgument:@"-game" withValue:mod];
         [self launchQuake:self];
     } else {
         /* COM_Game_f disconnects and reloads the game directory itself. */
@@ -4094,92 +3537,156 @@ doCommandBySelector:(SEL)commandSelector
     }
 }
 
-- (void)launchDedicatedServerWithParsedArguments
+- (void)showLaunchFailure:(NSString *)reason
+{
+    NSAlert *alert = [[[NSAlert alloc] init] autorelease];
+
+    NSLog(@"QSS-M: unable to launch: %@", reason);
+    [alert setMessageText:@"Quake couldn’t start"];
+    [alert setInformativeText:reason];
+    [alert runModal];
+}
+
+/* A dedicated server needs a console. Terminal opens a .command file like any
+   document; scripting Terminal instead would need Automation permission. It is
+   asked for by name because an editor may have claimed shell scripts. */
+- (void)launchDedicatedServerWithArguments:(QuakeArguments *)launchArguments
 {
     NSString *executablePath = QSSHostAppExecutablePath();
-    if (!executablePath)
+    NSURL *terminalURL = [[NSWorkspace sharedWorkspace]
+        URLForApplicationWithBundleIdentifier:@"com.apple.Terminal"];
+    NSString *scriptPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"QSS-M Server %@.command", [[NSUUID UUID] UUIDString]]];
+    NSMutableString *script = [NSMutableString stringWithString:@"#!/bin/sh\nrm -f \"$0\"\nexec"];
+    NSMutableArray *words = [NSMutableArray array];
+    NSError *error = nil;
+
+    if (!executablePath) {
+        [self showLaunchFailure:@"The QSS-M application can’t be found. It may have been moved."];
         return;
-
-    NSString *executableDir = [executablePath stringByDeletingLastPathComponent];
-    NSString *argsString = [self sanitizeCommandLine:[self joinedArgumentString]];
-    BOOL hasMemOrHeap = NO;
-
-    if ([argsString rangeOfString:@"-mem "].location != NSNotFound ||
-        [argsString rangeOfString:@"-heapsize "].location != NSNotFound)
-        hasMemOrHeap = YES;
-
-    NSMutableString *command = [NSMutableString stringWithFormat:@"cd '%@' && ./QSS-M -nolauncher", executableDir];
-
-    if ([argsString length] > 0) {
-        [command appendString:@" "];
-        [command appendString:argsString];
     }
 
-    if (!hasMemOrHeap) {
-        [command appendString:@" -mem 128"];
+    [words addObject:executablePath];
+    [words addObject:@"-nolauncher"];
+    [words addObjectsFromArray:[launchArguments words]];
+    if (![launchArguments argument:@"-mem"] && ![launchArguments argument:@"-heapsize"])
+        [words addObjectsFromArray:@[ @"-mem", @"128" ]];
+    for (NSString *word in words)
+        [script appendFormat:@" '%@'", [word stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
+    [script appendString:@"\n"];
+
+    if (![script writeToFile:scriptPath atomically:YES encoding:NSUTF8StringEncoding error:&error] ||
+        ![[NSFileManager defaultManager] setAttributes:@{ NSFilePosixPermissions: @0700 }
+                                          ofItemAtPath:scriptPath error:&error]) {
+        [[NSFileManager defaultManager] removeItemAtPath:scriptPath error:NULL];
+        [self showLaunchFailure:[error localizedDescription]];
+        return;
+    }
+    if (!terminalURL) {
+        [[NSFileManager defaultManager] removeItemAtPath:scriptPath error:NULL];
+        [self showLaunchFailure:@"The dedicated server needs Terminal, which can’t be found."];
+        return;
     }
 
-    NSString *terminalPath = [[NSWorkspace sharedWorkspace] fullPathForApplication:@"Terminal"];
-    if (!terminalPath)
-        terminalPath = @"/Applications/Utilities/Terminal.app";
+    /* Wait for the answer: quitting sooner would hide a failure. */
+    [launchButton setEnabled:NO];
+    [[NSWorkspace sharedWorkspace] openURLs:@[ [NSURL fileURLWithPath:scriptPath] ]
+                       withApplicationAtURL:terminalURL
+                              configuration:[NSWorkspaceOpenConfiguration configuration]
+                          completionHandler:^(NSRunningApplication *app, NSError *openError) {
+        (void)app;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!openError) {
+                [self stopRawMousePermissionAssistant];
+                exit(0);
+            }
+            [[NSFileManager defaultManager] removeItemAtPath:scriptPath error:NULL];
+            [launchButton setEnabled:YES];
+            [self showLaunchFailure:[openError localizedDescription]];
+        });
+    }];
+}
 
-    NSTask *task = [[NSTask alloc] init];
-    [task setLaunchPath:@"/usr/bin/osascript"];
+- (QuakeArguments *)launchArgumentsFromLauncher
+{
+    QuakeArguments *launchArguments = [[[QuakeArguments alloc] init] autorelease];
+    QuakeArguments *options = [[[QuakeArguments alloc] init] autorelease];
+    NSString *mod = [self selectedValueInPopUp:gamePopUp];
+    NSString *server = [self selectedValueInPopUp:serverPopUp];
 
-    NSString *appleScript = [NSString stringWithFormat:
-                             @"tell application \"Terminal\" to do script \"%@\"",
-                             [command stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""]];
+    [options parseArguments:[self trimmedArgumentText]];
+    [options removeArgument:@"-nolauncher"];
+    [options removeArgument:@"-launcher"];
 
-    [task setArguments:@[ @"-e", appleScript ]];
-    [task launch];
-    [task release];
-
-    [self stopRawMousePermissionAssistant];
-    exit(0);
+    /* What the popups show wins. The engine stacks every -game it finds and
+       runs every +connect, so typed ones have to go rather than be outvoted. */
+    if (mod) {
+        [options removeArgument:@"-game"];
+        [launchArguments addArgument:@"-game" withValue:mod];
+    }
+    if (server)
+        [options removeArgument:@"+connect"];
+    [launchArguments appendArguments:options];
+    if (server)
+        [launchArguments addArgument:@"+connect" withValue:server];
+    return launchArguments;
 }
 
 - (IBAction)launchQuake:(id)sender {
-    BOOL hadInitialArgs = ([arguments count] > 0);
+    BOOL fromLauncher = (argumentTextField != nil);
     const char *executableFileSystemPath;
-    NSString *launchOptions;
-    NSString *effectiveCommandLine;
     NSString *executablePath;
     NSString *path;
+    NSNumber *rawMouse;
     QuakeArguments *launchArguments;
     int argc;
 
     (void)sender;
 
-    // If the user has text pending in the argument text field, add it before launch.
-    if (argumentTextField) {
-        NSString *pending = [[self currentArgumentText] stringByTrimmingCharactersInSet:
-                             [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if ([pending length] > 0)
-            [self argumentTextFieldEntered:argumentTextField];
-    }
+    launchArguments = [(fromLauncher ? [self launchArgumentsFromLauncher] : arguments) retain];
 
-    launchOptions = [self joinedArgumentString];
-    effectiveCommandLine = [self effectiveCommandLineWithLaunchOptions:launchOptions];
-    launchArguments = [[QuakeArguments alloc] init];
-    [launchArguments parseArguments:effectiveCommandLine];
-
-    if (!hadInitialArgs && [launchArguments argument:@"-dedicated"] != nil) {
-        [launchArguments release];
-        [self launchDedicatedServerWithParsedArguments];
-        return;
+    if (fromLauncher) {
+        [self saveLauncherChoices];
+        if ([launchArguments argument:@"-dedicated"] != nil) {
+            [self launchDedicatedServerWithArguments:launchArguments];
+            [launchArguments release];
+            return;
+        }
     }
 
     executablePath = QSSHostAppExecutablePath();
-    executableFileSystemPath = executablePath ?
-        [executablePath fileSystemRepresentation] : NULL;
+    executableFileSystemPath = [executablePath fileSystemRepresentation];
     path = [QSSGameFolderURL() path];
     if (!executableFileSystemPath || !path ||
         ![[NSFileManager defaultManager] changeCurrentDirectoryPath:path]) {
-        NSLog(@"QSS-M: unable to launch from executable %@ with game folder %@",
-              executablePath ? executablePath : @"(unknown)", path ? path : @"(unknown)");
         [launchArguments release];
-        NSBeep();
+        [self showLaunchFailure:[NSString stringWithFormat:
+            @"The game folder can’t be opened:\n%@\n\nKeep QSS-M in your Quake folder, next to id1.",
+            path ? path : @"(unknown)"]];
+        /* Without the launcher there is no window to go back to. */
+        if (!fromLauncher)
+            exit(1);
         return;
+    }
+
+    if (fromLauncher)
+        rawMouse = [self rawMouseChoice];
+    else
+        rawMouse = [[NSUserDefaults standardUserDefaults] boolForKey:QSSPrefPendingRawMouseKey] ?
+            [NSNumber numberWithBool:YES] : nil;
+    if ([launchArguments argument:@"-dedicated"] != nil)
+        rawMouse = nil;
+    else
+        [self clearPendingRawMouse];
+    if (rawMouse) {
+        /* First, so that anything the player asked for runs after it. */
+        QuakeArguments *withRawMouse = [[QuakeArguments alloc] init];
+
+        [withRawMouse addArgument:[@"+" stringByAppendingString:QSSRawMouseCvar]
+                        withValue:[rawMouse boolValue] ? @"2" : @"0"];
+        [withRawMouse appendArguments:launchArguments];
+        [launchArguments release];
+        launchArguments = withRawMouse;
     }
 
     argc = [launchArguments count] + 1;
@@ -4218,6 +3725,9 @@ doCommandBySelector:(SEL)commandSelector
             return;
     }
 
+    /* Quit cancels. macOS quits us through terminate: instead, which keeps it. */
+    if (launcherStack)
+        [self clearPendingRawMouse];
     [self stopRawMousePermissionAssistant];
     exit(0);
 }
@@ -4266,13 +3776,19 @@ doCommandBySelector:(SEL)commandSelector
 }
 
 - (IBAction)showAboutPanel:(id)sender {
+    if (aboutWindow) {
+        [aboutWindow makeKeyAndOrderFront:self];
+        [NSApp activateIgnoringOtherApps:YES];
+        return;
+    }
+
     NSString *githubDisplay = @"github.com/timbergeron/QSS-M";
     NSString *versionString = [[[NSBundle mainBundle] infoDictionary] objectForKey:@"CFBundleShortVersionString"];
     if (!versionString)
         versionString = @"";
 
     NSRect frame = NSMakeRect(0, 0, 480, 260);
-    NSWindow *aboutWindow = [[NSWindow alloc] initWithContentRect:frame
+    aboutWindow = [[NSWindow alloc] initWithContentRect:frame
                                                         styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
                                                           backing:NSBackingStoreBuffered
                                                             defer:NO];
@@ -4400,17 +3916,23 @@ doCommandBySelector:(SEL)commandSelector
     [rawMouseOverlayArrowField release];
     [rawMouseOverlayTitleField release];
     [rawMouseOverlayDragSourceView release];
-    if (rawMouseStartupRefreshTimer)
-        [rawMouseStartupRefreshTimer invalidate];
-    [rawMouseStartupRefreshTimer release];
+    [gamePopUp release];
+    [serverPopUp release];
     [rawMouseSwitch release];
-    [launchOptionsCard release];
-    [settingsCard release];
+    [rawMouseChoices release];
+    [rawMouseDetailLabel release];
+    [rawMouseAllowButton release];
+    [advancedButton release];
+    [advancedSummaryLabel release];
+    [advancedBody release];
+    [launcherStack release];
     [argumentTextField release];
     [argumentCompletionGhostLabel release];
     [addArgumentButton release];
+    [helperLabel release];
     [presetArgumentsMenu release];
-    [argumentChips release];
+    [aboutWindow release];
+    [arguments release];
     [keyboardShortcutsWindow setDelegate:nil];
     [keyboardShortcutsWindow release];
     [keyboardShortcutsSearchField release];

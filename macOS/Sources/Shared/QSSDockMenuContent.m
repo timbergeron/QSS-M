@@ -312,6 +312,14 @@ static NSString *QSSEntryDetailLabel(NSDictionary *entry)
     return nil;
 }
 
+NSString *QSSServerMenuTitle(NSDictionary *entry)
+{
+    NSString *primary = QSSEntryPrimaryLabel(entry);
+    NSString *detail = QSSEntryDetailLabel(entry);
+
+    return detail ? [NSString stringWithFormat:@"%@ — %@", primary, detail] : primary;
+}
+
 BOOL QSSValidModName(NSString *name)
 {
     if (!name || ![name isKindOfClass:[NSString class]] ||
@@ -448,12 +456,7 @@ static NSMenu *QSSFullListSubmenu(NSArray *entries, id target, SEL action)
 
     [menu setAutoenablesItems:NO];
     for (NSDictionary *entry in entries) {
-        NSString *primary = QSSEntryPrimaryLabel(entry);
-        NSString *detail = QSSEntryDetailLabel(entry);
-        NSString *title = detail ?
-            [NSString stringWithFormat:@"%@ — %@", primary, detail] : primary;
-
-        [menu addItem:QSSConnectItem(entry, title, target, action)];
+        [menu addItem:QSSConnectItem(entry, QSSServerMenuTitle(entry), target, action)];
     }
     return menu;
 }

@@ -52,6 +52,9 @@ NSArray *QSSRecentServersForGameFolder(NSURL *gameFolderURL);
    they take the section's visible slots, each group in file order. */
 NSArray *QSSBookmarksForGameFolder(NSURL *gameFolderURL);
 
+/* One-line title for an entry: its alias or address, then what tells it apart. */
+NSString *QSSServerMenuTitle(NSDictionary *entry);
+
 /* Appends a section -- separator, greyed heading, the first
    QSSServerSectionLimit entries, and a "More" submenu holding every entry
    when there are more than that. Does nothing when entries is empty. Each

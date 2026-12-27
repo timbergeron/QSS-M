@@ -32,107 +32,127 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
     return self;
 }
 
+/* Decode as UTF-8, which is what the shell, Finder and the engine use. Bytes
+   that are not valid UTF-8 still have to become something, so map them 1:1. */
+static NSString *QuakeStringFromArgument(const char *arg) {
+    NSString *string = [NSString stringWithUTF8String:arg];
+
+    if (string == nil)
+        string = [NSString stringWithCString:arg encoding:NSISOLatin1StringEncoding];
+    return string != nil ? string : @"";
+}
+
+- (void)addWords:(NSArray *)words {
+    NSUInteger i;
+
+    for (i = 0; i < [words count]; i++) {
+        NSString *current = [words objectAtIndex:i];
+        NSString *next = (i + 1 < [words count]) ? [words objectAtIndex:i + 1] : nil;
+
+        /* An empty word is a value too: +hostname "" */
+        if (next != nil && ![next hasPrefix:@"-"] && ![next hasPrefix:@"+"]) {
+            [self addArgument:current withValue:next];
+            i++;
+        } else {
+            [self addArgument:current];
+        }
+    }
+}
+
 - (id)initWithArguments:(char **)argv count:(int)argc {
+    NSMutableArray *words;
     int i;
-    NSString *next;
-    NSString *current;
-    QuakeArgument *argument;
 
     self = [self init];
     if (!self)
         return nil;
-    
-    if (argc > 0) {
-        for (i = 0; argv[i]; i++) {
-            current = [NSString stringWithCString:argv[i] encoding:NSASCIIStringEncoding];
-            if (i < argc-1) {
-                next = [NSString stringWithCString:argv[i+1] encoding:NSASCIIStringEncoding];
-            } else {
-                next = nil;
-            }
-        
-            if (next != nil && [next characterAtIndex:0] != '-' && [next characterAtIndex:0]  != '+') {
-                argument = [[QuakeArgument alloc] initWithArgument:current andValue:next];
-                i++;
-            } else {
-                argument = [[QuakeArgument alloc] initWithArgument:current];
-            }
-            [quakeArgs addObject:argument];
-            [argument release];
-        }
-    }
-    
+
+    words = [NSMutableArray array];
+    for (i = 0; i < argc && argv[i]; i++)
+        [words addObject:QuakeStringFromArgument(argv[i])];
+    [self addWords:words];
+
     return self;
 }
 
-- (void)parseArguments:(NSString *)args {
-    int i;
++ (NSArray *)wordsFromString:(NSString *)args {
+    NSCharacterSet *whitespace = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSMutableArray *words = [NSMutableArray array];
     NSMutableString *word = nil;
-    NSMutableArray *words = [[NSMutableArray alloc] init];
-    BOOL quoted = FALSE;
+    BOOL quoted = NO;
+    NSUInteger i;
 
-    [quakeArgs removeAllObjects];
-    
     for (i = 0; i < [args length]; i++) {
         const unichar c = [args characterAtIndex:i];
 
-        if (c == ' '  && !quoted) {
-            // complete the current word, if any.
-            if (word != nil) {
+        if (!quoted && [whitespace characterIsMember:c]) {
+            if (word != nil)
                 [words addObject:word];
-                [word release];
-                word = nil;
-            }
-            
-            // ignore the space
+            word = nil;
             continue;
         }
-        
-        if (c == '"') {
-            quoted = !quoted;
-            continue;
-        }
-        
-        // other characters just get inserted.
-        
-        // start a word if needed
-        if (word == nil) {
-            word = [[NSMutableString alloc] init];
-        }
-        [word appendFormat:@"%C", c];
-    }
-    
-    // complete the current word, if any
-    if (word != nil) {
-        [words addObject:word];
-        [word release];
-        word = nil;
-    }
-    
-    NSString *current;
-    NSString *next;
-    QuakeArgument *argument = nil;
 
-    for (i = 0; i < [words count];) {
-        current = [words objectAtIndex:i++];
-        if (i < [words count]) {
-            next = [words objectAtIndex:i++];
-            unichar c = [next characterAtIndex:0];
-            if (c != '-' && c != '+')
-                argument = [[QuakeArgument alloc] initWithArgument:current andValue:next];
-            else
-                i--;
-            
-        }
-        
-        if (argument == nil) {
-            argument = [[QuakeArgument alloc] initWithArgument:current];
-        }
-        
-        [quakeArgs addObject:argument];
-        [argument release];
-        argument = nil;
+        // A quote starts a word even when nothing follows it, so "" survives.
+        if (word == nil)
+            word = [NSMutableString string];
+
+        if (c == '\\' && i + 1 < [args length] && [args characterAtIndex:i + 1] == '"') {
+            [word appendString:@"\""];
+            i++;
+        } else if (c == '"')
+            quoted = !quoted;
+        else
+            [word appendString:[NSString stringWithCharacters:&c length:1]];
     }
+    if (word != nil)
+        [words addObject:word];
+
+    return words;
+}
+
+/* The reverse of wordsFromString:, quoting only the words that need it. */
++ (NSString *)stringFromWords:(NSArray *)words {
+    NSCharacterSet *whitespace = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSMutableArray *quoted = [NSMutableArray array];
+
+    for (NSString *word in words) {
+        NSString *escaped = [word stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
+
+        if ([word length] == 0 || [word rangeOfCharacterFromSet:whitespace].location != NSNotFound)
+        {
+            /* A backslash right before the closing quote would escape it, so
+               trailing ones go after it. */
+            NSUInteger end = [escaped length];
+
+            while (end > 0 && [escaped characterAtIndex:end - 1] == '\\')
+                end--;
+            escaped = [NSString stringWithFormat:@"\"%@\"%@", [escaped substringToIndex:end],
+                       [escaped substringFromIndex:end]];
+        }
+        [quoted addObject:escaped];
+    }
+    return [quoted componentsJoinedByString:@" "];
+}
+
+- (void)parseArguments:(NSString *)args {
+    [quakeArgs removeAllObjects];
+    [self addWords:[QuakeArguments wordsFromString:args]];
+}
+
+- (void)appendArguments:(QuakeArguments *)other {
+    if (other != nil)
+        [quakeArgs addObjectsFromArray:other->quakeArgs];
+}
+
+- (NSArray *)words {
+    NSMutableArray *words = [NSMutableArray array];
+
+    for (QuakeArgument *argument in quakeArgs) {
+        [words addObject:[argument name]];
+        if ([argument hasValue])
+            [words addObject:[argument value]];
+    }
+    return words;
 }
 
 - (void)addArgument:(NSString *)name {
@@ -176,52 +196,18 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 }
 
 - (int)count {
-    int c = 0;
-
-    NSEnumerator *enumerator = [quakeArgs objectEnumerator];
-    QuakeArgument *argument;
-    
-    while ((argument = [enumerator nextObject])) {
-        c++;
-        if ([argument hasValue])
-            c++;
-    }
-    
-    return c;
+    return (int)[[self words] count];
 }
 
 - (void)setArguments:(char **)args {
     int i = 0;
-    
-    NSEnumerator *enumerator = [quakeArgs objectEnumerator];
-    QuakeArgument *argument;
-    
-    while ((argument = [enumerator nextObject])) {
-        args[i++] = (char *)[[argument name] cStringUsingEncoding:NSASCIIStringEncoding];
 
-        if ([argument hasValue])
-            args[i++] = (char *)[[argument value] cStringUsingEncoding:NSASCIIStringEncoding];
-    }
+    for (NSString *word in [self words])
+        args[i++] = (char *)[word UTF8String];
 }
 
 - (NSString *)description {
-    int i;
-    NSMutableString *buffer = [[NSMutableString alloc] init];
-
-    for (i = 0; i < [quakeArgs count]; i++) {
-        if (i > 0)
-            [buffer appendString:@" "];
-        
-        QuakeArgument *argument = [quakeArgs objectAtIndex:i];
-        [buffer appendString:[argument name]];
-        
-        if ([argument hasValue]) {
-            [buffer appendString:@" "];
-            [buffer appendString:[argument value]];
-        }
-    }
-    
-    return buffer;
+    return [[self words] componentsJoinedByString:@" "];
 }
 
 - (void) dealloc {

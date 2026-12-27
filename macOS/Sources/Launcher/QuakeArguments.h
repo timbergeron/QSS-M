@@ -27,7 +27,13 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 }
 
 - (id)initWithArguments:(char **)argv count:(int)argc;
+/* Splits on whitespace; double quotes group words and are dropped. */
++ (NSArray *)wordsFromString:(NSString *)args;
++ (NSString *)stringFromWords:(NSArray *)words;
 - (void)parseArguments:(NSString *)args;
+- (void)appendArguments:(QuakeArguments *)other;
+/* Every name and value in order, exactly as the engine will receive them. */
+- (NSArray *)words;
 
 - (void)addArgument:(NSString *)arg;
 - (void)addArgument:(NSString *)arg withValue:(NSString *)value;

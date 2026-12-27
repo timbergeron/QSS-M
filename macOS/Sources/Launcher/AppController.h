@@ -27,33 +27,36 @@ extern NSString *FQPrefCommandLineKey;
 @interface AppController : NSObject <NSTextFieldDelegate, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate> {
     IBOutlet NSWindow *launcherWindow;
 
-    NSTextField *launcherTitleLabel;
-    NSTextField *launcherSubtitleLabel;
-    NSView *launchOptionsCard;
-    NSTextField *launchOptionsHeaderLabel;
-    NSView *settingsCard;
+    NSStackView *launcherStack;
+    NSPopUpButton *gamePopUp;
+    NSPopUpButton *serverPopUp;
+    NSSwitch *rawMouseSwitch;
+    NSTextField *rawMouseDetailLabel;
+    NSButton *rawMouseAllowButton;
+    NSButton *advancedButton;
+    NSTextField *advancedSummaryLabel;
+    BOOL argumentCompletionDismissed;
+    BOOL gameGiven; /* on the command line */
+    BOOL serverGiven;
+    NSMutableDictionary *rawMouseChoices; /* NSNumber by mod, @"" for Quake */
+    NSStackView *advancedBody;
     NSTextField *argumentTextField;
     NSTextField *argumentCompletionGhostLabel;
     NSButton *addArgumentButton;
     NSMenu *presetArgumentsMenu;
-    NSView *chipsContainer;
-    NSMutableArray *argumentChips;
-    BOOL suppressArgumentTextSync;
     NSTextField *helperLabel;
-    NSControl *rawMouseSwitch;
     NSButton *cancelButton;
     NSButton *launchButton;
+    NSWindow *aboutWindow;
 
     NSWindow *rawMouseOverlayWindow;
     NSTextField *rawMouseOverlayArrowField;
     NSTextField *rawMouseOverlayTitleField;
     NSView *rawMouseOverlayDragSourceView;
     NSTimer *rawMouseOverlayTimer;
-    NSTimer *rawMouseStartupRefreshTimer;
     id rawMouseActivationObserver;
     BOOL rawMouseOverlayPresented;
     BOOL rawMouseDragCompleted;
-    BOOL rawMousePermissionPending;
 
     NSWindow *keyboardShortcutsWindow;
     NSSearchField *keyboardShortcutsSearchField;
