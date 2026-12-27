@@ -1329,6 +1329,13 @@ qboolean CL_DemoSeekFastPump(void)
 
 	if (CL_DemoSeekBackwardActive())
 		msgs += CL_DemoSeekFastRewind(deadline);
+
+	// Once a backward time seek has passed its target, the rest is a forward
+	// catch-up that can land up to one demo frame late. Finish it as a forward
+	// seek, or sparse demos would rewind and catch up forever.
+	if (is_time_seeking && demo_time_seek_direction < 0 && CL_DemoSeekForwardActive())
+		demo_time_seek_direction = 1;
+
 	if (CL_DemoSeekForwardActive())
 		msgs += CL_DemoSeekFastForward(deadline);
 
