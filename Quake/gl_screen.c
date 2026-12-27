@@ -1461,6 +1461,12 @@ static float scr_demobar_prevbasespeed = 1.0f;
 static float scr_demobar_showtime = 1.0f;
 static double scr_demobar_force_until = 0.0; // woods #democontrols -- realtime deadline for forced-visible bar
 
+#define DEMOSEEK_SHOWTIME 1.0f
+static float scr_demoseek_total = 0.0f; // signed seconds covered by the current run of seeks
+static float scr_demoseek_showtime = 0.0f; // counts down only on drawn frames, so long seeks can't eat it
+
+static void SCR_DrawPositiveDiffString (int x, int y, const char *str);
+
 static qboolean SCR_DemoBarEligible(void)
 {
 	return cls.demoplayback;
@@ -1578,6 +1584,28 @@ void SCR_ShowDemoBarFor (float seconds)
 
 /*
 ==============
+SCR_AddDemoSeek
+
+Seeks in the same direction add up while the number is still on screen;
+changing direction starts a new count.
+==============
+*/
+void SCR_AddDemoSeek (int direction, float seconds)
+{
+	if (scr_demoseek_showtime <= 0.f || scr_demoseek_total * direction < 0.f)
+		scr_demoseek_total = 0.f;
+	scr_demoseek_total += direction * seconds;
+	scr_demoseek_showtime = DEMOSEEK_SHOWTIME;
+}
+
+void SCR_ClearDemoSeek (void)
+{
+	scr_demoseek_total = 0.f;
+	scr_demoseek_showtime = 0.f;
+}
+
+/*
+==============
 SCR_DrawDemoControls
 ==============
 */
@@ -1598,6 +1626,9 @@ void SCR_DrawDemoControls(void)
 
 	canvasleft = 0;
 	canvasright = 320;
+
+	if (scr_demoseek_showtime > 0.f)
+		scr_demoseek_showtime -= smoothedFrameTime;
 
 	if (!SCR_UpdateDemoBarVisibility(smoothedFrameTime))
 		return;
@@ -1714,6 +1745,15 @@ void SCR_DrawDemoControls(void)
 	M_DrawTextBox(x - DEMOBAR_CHAR_W - (len & 1) * DEMOBAR_CHAR_W / 2, y - DEMOBAR_CHAR_W, len + (len & 1), 1);
 //	GL_SetCanvasColor(1.f, 1.f, 1.f, 1.f);
 	Draw_String(x, y, str);
+
+	// Seconds skipped by the arrow or J/L keys, in gold above the current time
+	if (scr_demoseek_showtime > 0.f && Q_rint(scr_demoseek_total) != 0)
+	{
+		x += len * DEMOBAR_CHAR_W / 2;
+		y -= 14;
+		str = va("%+i", Q_rint(scr_demoseek_total));
+		SCR_DrawPositiveDiffString(x - (int)strlen(str) * DEMOBAR_CHAR_W / 2, y, str);
+	}
 
 	// Label the bar when demo eyecam is enabled so the viewer can tell
 	// whether the current camera is being overridden or just eligible.

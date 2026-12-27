@@ -160,6 +160,8 @@ typedef struct {
 
 void SCR_ShowDemoBar (void); // woods #democontrols -- force the demo bar to appear briefly
 void SCR_ShowDemoBarFor (float seconds); // woods #democontrols -- force the demo bar for a specific duration
+void SCR_AddDemoSeek (int direction, float seconds); // woods #democontrols -- add to the +/- seconds shown on the demo bar
+void SCR_ClearDemoSeek (void); // woods #democontrols
 qboolean SCR_GetDemoBarRect(scr_demobar_rect_t *out);
 qboolean SCR_GetCRMod7CountupTime(int *elapsed_time); // woods #varmatchclock
 

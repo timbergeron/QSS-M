@@ -360,6 +360,8 @@ static qboolean demo_jump_back_was_down = false; // woods -- edge detector for J
 static qboolean demo_jump_forward_was_down = false; // woods -- edge detector for L key
 static qboolean demo_jump_home_was_down = false; // woods -- edge detector for 0/Home
 static qboolean demo_jump_end_was_down = false; // woods -- edge detector for End
+static int demo_arrow_seek_direction = 0; // woods -- arrow seek applied by the last speed update (-1, 0 or +1)
+static double demo_arrow_seek_time = 0.0; // woods -- cl.time when that update ran
 static int demo_total_frame_count = 0; // woods #demoframes -- playable frames after signon
 static qboolean initialized = false; // woods (iw) #democontrols
 static qboolean demo_seek_frame_activity = false; // woods -- true if this host frame did seek-speed parsing
@@ -1463,6 +1465,17 @@ static void CL_UpdateDemoSpeed(void)
 	demo_jump_home_was_down = jump_home_down;
 	demo_jump_end_was_down = jump_end_down;
 
+	// Report how far the arrow keys really moved the demo since the last update.
+	// Steps against the seek direction are clock resets (level change), not seeking.
+	if (demo_arrow_seek_direction)
+	{
+		const float moved = (float)(cl.time - demo_arrow_seek_time) * demo_arrow_seek_direction;
+
+		if (cls.signon == SIGNONS)
+			SCR_AddDemoSeek(demo_arrow_seek_direction, q_max(0.f, moved));
+		demo_arrow_seek_direction = 0;
+	}
+
 	const int dynamic_threshold = CL_DemoSeekOffsetThreshold(); // 3% of the demo file length, with a minimum of 100 for very small files
 	const float seeking_speed = 256;
 	const float seek_time_step = 10.f;
@@ -1482,6 +1495,7 @@ static void CL_UpdateDemoSpeed(void)
 		demo_time_seek_target = q_max(0.f, base_time + jump_delta);
 		if (demo_start_server_time_valid && demo_time_seek_target < demo_start_server_time)
 			demo_time_seek_target = demo_start_server_time;
+		SCR_AddDemoSeek(jump_forward_pressed ? 1 : -1, fabsf(demo_time_seek_target - base_time));
 		demo_time_seek_direction = (demo_time_seek_target >= current_demo_time) ? 1 : -1;
 
 		if (fabsf(demo_time_seek_target - current_demo_time) > seek_time_threshold)
@@ -1615,6 +1629,8 @@ static void CL_UpdateDemoSpeed(void)
 
 	if (adjust)
 	{
+		demo_arrow_seek_direction = adjust;
+		demo_arrow_seek_time = cl.time;
 		cls.demospeed = adjust * 60.f;
 		if (cls.basedemospeed)
 			cls.demospeed *= cls.basedemospeed;
@@ -3451,6 +3467,9 @@ static qboolean CL_StartDemoPlayback(const fshandle_t *demofile, qofs_t demo_siz
 	demo_start_server_time = 0.f;
 	demo_start_server_time_valid = false;
 	demo_total_frame_count = 0;
+	demo_arrow_seek_direction = 0;
+	if (!restarting) // jumping back to the start restarts the demo; keep showing that jump
+		SCR_ClearDemoSeek();
 	initialized = false;
 	// Only change basedemospeed if it hasn't been initialized,
 	// otherwise preserve the existing value
