@@ -130,17 +130,24 @@ def validate_request(raw: bytes):
     return request
 
 
-# Narrow game tokens, not a regex that treats ordinary uppercase prose as tokens.
-PROTECTED = re.compile(
-    r"(?<![\w])(?:dm[1-6]|e[1-4]m[1-8]|aerowalk|ztndm[1-6]|"
-    r"RL|LG|RA|YA|GA|MH|GL|SG|SSG|NG|SNG|\d+v\d+)(?![\w])"
+# Map identifiers, NvN, and slash/bang commands keep their exact spelling/case.
+PROTECTED_EXACT = re.compile(
+    r"(?<![\w])(?:dm[1-6]|e[1-4]m[1-8]|aerowalk|ztndm[1-6]|\d+v\d+)(?![\w])"
     r"|(?<!\S)[/!][A-Za-z][A-Za-z0-9_]*", re.IGNORECASE)
+# Unambiguous Quake weapon/item tokens that do not collide with ordinary words
+# in supported languages; preserved regardless of input/output capitalization.
+PROTECTED_WEAPONS = re.compile(r"(?<![\w])(?:RL|LG|SSG|SNG|MH)(?![\w])", re.IGNORECASE)
+# Short uppercase-only acronyms that collide with common words in lowercase
+# (e.g. Spanish "ya", Filipino "ng", Dutch/Indonesian "ga", Vietnamese "ra")
+# or in all-caps prose (e.g. "YA VUELVO").
+PROTECTED_UPPER = re.compile(r"(?<![\w])(?:RA|YA|GA|GL|SG|NG)(?![\w])")
+
+_CONSOLE_TRANS = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"',
+                                "–": "-", "—": "-", "…": "...", "¿": "?", "¡": "!"})
 
 
 def console_normalized(text):
-    text = text.translate(str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"',
-                                        "–": "-", "—": "-", "…": "...", "¿": "?", "¡": "!"}))
-    text = unicodedata.normalize("NFKD", text)
+    text = unicodedata.normalize("NFKD", text.translate(_CONSOLE_TRANS))
     return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
 
 
@@ -167,9 +174,22 @@ def validate_output(request, answer):
     if not any(c.isalpha() for c in text):
         return skipped
     current = request["message"]["text"]
-    before, after = Counter(PROTECTED.findall(current)), Counter(PROTECTED.findall(text))
+    before, after = Counter(PROTECTED_EXACT.findall(current)), Counter(PROTECTED_EXACT.findall(text))
     if any(after[token] < count for token, count in before.items()):
         return skipped
+    before_w = Counter(t.upper() for t in PROTECTED_WEAPONS.findall(current))
+    after_w = Counter(t.upper() for t in PROTECTED_WEAPONS.findall(text))
+    if any(after_w[token] < count for token, count in before_w.items()):
+        return skipped
+    upper_tokens = PROTECTED_UPPER.findall(current)
+    if upper_tokens:
+        # Strip known tokens first so "RA DM6" or "YA 2V2" aren't mistaken for
+        # all-caps prose, and lowercase tokens like "dm2" don't break "YA VUELVO dm2".
+        rest = PROTECTED_UPPER.sub("", PROTECTED_WEAPONS.sub("", PROTECTED_EXACT.sub("", current)))
+        if not rest.isupper():
+            before_u, after_u = Counter(upper_tokens), Counter(PROTECTED_UPPER.findall(text))
+            if any(after_u[token] < count for token, count in before_u.items()):
+                return skipped
     if console_normalized(text) == console_normalized(current):
         return {**base, "status": "unchanged"}
     return {**base, "status": "translated", "text": text}

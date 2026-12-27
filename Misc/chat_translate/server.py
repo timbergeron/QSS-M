@@ -70,7 +70,10 @@ class OpenRouterProvider:
                 result = strict_json(bytes(body))
                 if type(result) is not dict:
                     return ProviderAnswer({})
-                if result.get("error"):
+                error = result.get("error")
+                if error:
+                    if type(error) is dict and error.get("code") == 429:
+                        raise ServiceError(503, "upstream_rate_limit", 60)
                     raise ServiceError(503, "upstream_failure", 5)
                 choices = result.get("choices")
                 if type(choices) is not list or len(choices) != 1:

@@ -39,6 +39,7 @@ const char *CL_Translate_UnavailableReason (void);
 int CL_Translate_MenuPlayers (cl_translate_player_t *players, int capacity);
 /* Active watches plus saved names, including while disconnected. */
 int CL_Translate_MenuSelections (cl_translate_player_t *players, int capacity);
+int CL_Translate_MenuSelectionsEx (cl_translate_player_t *players, int capacity, qboolean *can_add);
 int CL_Translate_ReadLanguage (void);
 int CL_Translate_WriteLanguage (void);
 int CL_Translate_LanguageCount (void);

@@ -107,6 +107,48 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(validate_output(current, bad)["reason"], "invalid_output")
         ordinary = request(message={"speaker": "p1", "text": "GOOD"})
         self.assertEqual(validate_output(ordinary, {"status": "translated", "text": "Bueno"})["status"], "translated")
+        # Lowercase and all-caps ordinary prose must not collide with ambiguous Quake acronyms.
+        for source, translation in (
+            ("ya vuelvo", "I'll be right back"),
+            ("YA VUELVO", "I'll be right back"),
+            ("YA VUELVO dm2", "I'll be right back dm2"),
+            ("laro tayo ng dm2", "Let's play dm2"),
+            ("LARO TAYO NG DM2", "Let's play DM2"),
+            ("ik ga nu", "I am leaving now"),
+            ("ra ngoai", "go outside"),
+            ("tengo rl", "I have RL"),
+        ):
+            with self.subTest(source=source):
+                req = request(message={"speaker": "p1", "text": source})
+                self.assertEqual(validate_output(req, {"status": "translated", "text": translation})["status"], "translated")
+        # Unambiguous lowercase weapon tokens remain protected even if dropped or mistranslated.
+        lg_req = request(message={"speaker": "p1", "text": "dame el lg"})
+        self.assertEqual(validate_output(lg_req, {"status": "translated", "text": "give me the light"})["reason"], "invalid_output")
+        self.assertEqual(validate_output(lg_req, {"status": "translated", "text": "give me the LG"})["status"], "translated")
+        # Uppercase Quake armor tokens remain protected in mixed-case and bare callouts,
+        # including alongside alphanumeric map/mode/weapon/command tokens.
+        for source, bad_out, good_out, expected_status in (
+            ("YA en 10", "yellow armor in 10", "YA in 10", "translated"),
+            ("YA 15", "yellow armor 15", "YA 15", "unchanged"),
+            ("RA DM6", "red armor DM6", "RA DM6", "unchanged"),
+            ("YA 2V2", "already 2V2", "YA 2V2", "unchanged"),
+            ("YA rl", "already RL", "YA RL", "translated"),
+            ("YA /ready", "already /ready", "YA /ready", "unchanged"),
+        ):
+            with self.subTest(source=source):
+                ya_req = request(message={"speaker": "p1", "text": source})
+                self.assertEqual(validate_output(ya_req, {"status": "translated", "text": bad_out})["reason"], "invalid_output")
+                self.assertEqual(validate_output(ya_req, {"status": "translated", "text": good_out})["status"], expected_status)
+
+    def test_all_translated_corpus_entries_pass_validation(self):
+        corpus = json.loads((Path(__file__).resolve().parent / "corpus.json").read_text(encoding="utf-8"))
+        for entry in corpus:
+            if entry["status"] == "translated":
+                req = request(id=entry["id"], target=entry["target"],
+                              message={"speaker": "p1", "text": entry["text"]})
+                with self.subTest(id=entry["id"], text=entry["text"]):
+                    result = validate_output(req, {"status": "translated", "text": entry["translation"]})
+                    self.assertEqual(result["status"], "translated")
 
 
 class CounterTests(unittest.TestCase):
@@ -401,6 +443,11 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ServiceError) as result:
             await provider.translate(request())
         self.assertEqual(str(result.exception), "upstream_failure")
+        payload = b'{"error":{"code":429,"message":"PRIVATE_SECRET"}}'
+        with self.assertRaises(ServiceError) as result:
+            await provider.translate(request())
+        self.assertEqual(result.exception.code, "upstream_rate_limit")
+        self.assertEqual(result.exception.retry_after, 60)
         payload = b"x" * 65537
         with self.assertRaises(ServiceError):
             await provider.translate(request())

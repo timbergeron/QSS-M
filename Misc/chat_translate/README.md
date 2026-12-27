@@ -126,8 +126,10 @@ Missing players and ambiguous matches produce distinct errors and never become o
 own name, ignored players, ambiguous names and unsupported chat formats. Later
 arrivals are not selected automatically; repeat the command to include them.
 Tab offers `@everyone`, and `translate off @everyone` is equivalent to
-`translate off`. To select a player literally named everyone, quote the name:
-`translate @"everyone"`.
+`translate off`. `translate off @player` also removes saved rules while offline
+or when that player is absent (preferring an exact saved name over a partial live
+match), and Tab completes those saved names. To select a player literally named
+everyone, quote the name: `translate @"everyone"`.
 Quotes are optional around the entire player name. Repeating a watch command
 keeps it enabled without repeating catch-up; use `translate off` to stop.
 
@@ -162,8 +164,10 @@ engine's tested Unicode-to-Quake fallback; accents become readable approximation
 Labels use the uppercase target code: `[EN]`, `[PT]`, etc. for new chat,
 `[EN earlier]` for catch-up. Only the tag uses the console's masked gold text;
 the player name and translation stay unmasked. Outgoing messages appear through the normal server
-echo, with no extra console confirmation. Progress and success feedback stay in
-the menu; unchanged repeat-watch commands stay quiet.
+echo, with no extra console confirmation. Short universal tokens and numbers
+(such as `gg`, `glhf`, `2v2`, map names, or scores) are sent directly as typed
+without calling the service. Progress and success feedback stay in the menu;
+unchanged repeat-watch commands stay quiet.
 Oversized outgoing translations are refused instead of silently truncated.
 Failures do not send the original automatically. The typed command remains in
 console history for retry, according to the player's existing history setting.

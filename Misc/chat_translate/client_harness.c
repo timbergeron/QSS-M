@@ -135,11 +135,22 @@ plcolour_t CL_PLColours_Parse (const char *text)
 void M_PrintRGBA (int x, int y, const char *text, plcolour_t color, float alpha, qboolean mask)
 {
 	(void)color;
+	if (!mask && y == 192 && (alpha == 0.6f || alpha == 0.6f * 0.5f))
+	{
+		if (alpha == 0.6f * 0.5f && !strcmp(text, "a:add")) dimmed_add++;
+		M_Print(x, y, text);
+		return;
+	}
+	if (!mask && alpha == 0.6f)
+	{
+		M_Print(x, y, text);
+		return;
+	}
 	assert(alpha == .375f);
 	if (!mask && !strcmp(text, " (translate all players)")) assert(x == 104);
 	else if (!mask) { assert(y == 88 && !strcmp(text, "Type your message")); dimmed_placeholder++; }
 	else if (!strcmp(text, "@everyone")) dimmed_everyone++;
-	else if (!strcmp(text, "Add Translated Player(s)") || !strcmp(text, "a:add")) dimmed_add++;
+	else if (!strcmp(text, "Add Translated Player(s)")) dimmed_add++;
 	else if (!strcmp(text, "Send Translated Message")) dimmed_compose++;
 	M_Print(x, y, text);
 }
@@ -312,6 +323,10 @@ static void unit_tests (void)
 	assert(TR_Classify("\001(Rasta): hola", 14, &body) < 0);
 	scores[3].name[0] = 0;
 	assert(TR_Trivial("gg") && TR_Trivial("dm2") && !TR_Trivial("dale") && !TR_Trivial("RA en 10"));
+	/* Pure numbers, scores, and unambiguous Quake tokens skip locally; real
+	 * short words in supported languages (Spanish "ya", Dutch "ga", Filipino "ng") do not. */
+	assert(TR_Trivial("123") && TR_Trivial("15-12") && TR_Trivial(":3") && TR_Trivial("glhf") && TR_Trivial("e1m2") && TR_Trivial("2v2") && TR_Trivial("RL"));
+	assert(!TR_Trivial("ya") && !TR_Trivial("ga") && !TR_Trivial("ra") && !TR_Trivial("ng") && !TR_Trivial("ok"));
 	assert(TR_FindPlayer("rAs ") == 1 && TR_FindPlayer("\"Other Player\" ") == 2);
 	assert(!strcmp(CL_Translate_CompletionStart("translate @"), "@"));
 	assert(!strcmp(CL_Translate_CompletionStart(" \ttranslate\t@Other Pl"), "@Other Pl"));
@@ -556,6 +571,14 @@ static void integration_tests (void)
 	cls.message.cursize = 0;
 	CL_Translate_Console("translate english nice shot"); ctrlpressed = true; settle();
 	assert(!strcmp((char *)sent + 1, "say nice shot"));
+	/* Unchanged outgoing send counts as unchanged, not also translated. */
+	{
+		unsigned int before_t = tr_translated, before_u = tr_unchanged;
+		cls.message.cursize = 0; ctrlpressed = false;
+		CL_Translate_Console("translate english nice shot"); settle();
+		assert(!strcmp((char *)sent + 1, "say nice shot"));
+		assert(tr_unchanged == before_u + 1 && tr_translated == before_t);
+	}
 	cls.message.cursize = 0; output[0] = 0;
 	CL_Translate_Console("translate spanish unlisted input"); ctrlpressed = false; settle();
 	assert(!cls.message.cursize && strstr(output, "Your message was not sent"));
@@ -1458,6 +1481,134 @@ static void persistence_tests (void)
 	M_Translate_Leave(); CL_Translate_Shutdown();
 }
 
+static void polish_tests (void)
+{
+	unsigned int identity;
+	memset(scores, 0, sizeof(scores)); world(); ignored = false; cl_contentfilter.value = 0;
+	CL_Translate_Init(); CL_Translate_Reset(); identity = tr_id;
+	/* Saving an already-watched player announces the save; repeat stays quiet. */
+	CL_Translate_Console("translate english @Rasta");
+	output[0] = 0;
+	CL_Translate_Console("translate save @Rasta");
+	assert(tr_rule_count == 1 && strstr(output, "Saved Rasta for translation to English."));
+	output[0] = 0;
+	CL_Translate_Console("translate save @Rasta");
+	assert(!output[0] && tr_id == identity);
+	/* Status lists both watched saved players and absent saved rules. */
+	CL_Translate_Console("translate spanish save @AbsentFriend");
+	output[0] = 0; CL_Translate_Console("translate");
+	assert(strstr(output, "@Rasta -> English (saved)") &&
+		strstr(output, "@AbsentFriend -> Spanish (saved, not here)") &&
+		strstr(output, "2 saved"));
+	/* translate off @saved works for absent players while online and while offline,
+	 * and Tab completes absent/offline saved names for translate off @. */
+	argc_stub = 3; argv_stub[1] = "off"; argv_stub[2] = "@"; suggestions[0] = 0;
+	command.completion("@");
+	assert(strstr(suggestions, "@Rasta\n") && strstr(suggestions, "@AbsentFriend\n"));
+	output[0] = 0; CL_Translate_Console("translate off @AbsentFriend");
+	assert(tr_rule_count == 1 && TR_ExactRuleName("AbsentFriend") < 0 && strstr(output, "removed"));
+	cls.state = ca_disconnected; CL_Translate_Reset();
+	argc_stub = 3; argv_stub[1] = "off"; argv_stub[2] = "@"; suggestions[0] = 0;
+	command.completion("@");
+	assert(strstr(suggestions, "@everyone\n") && strstr(suggestions, "@Rasta\n"));
+	output[0] = 0; CL_Translate_Console("translate off @Rasta");
+	assert(!tr_rule_count && strstr(output, "removed"));
+	/* Saving a new rule online after translate off re-enables rule restoration. */
+	world(); CL_Translate_Reset();
+	CL_Translate_Console("translate off");
+	assert(tr_rules_paused);
+	CL_Translate_Console("translate spanish save @Rasta");
+	assert(!tr_rules_paused && tr_watch[1] == 2);
+	CL_Translate_MapChanged();
+	scores[1].name[0] = 0; CL_Translate_PlayerChanged(1, "");
+	q_strlcpy(scores[3].name, "Rasta", sizeof(scores[3].name));
+	CL_Translate_PlayerChanged(3, scores[3].name);
+	CL_Translate_Frame();
+	assert(tr_watch[3] == 2 && !tr_watch[1]);
+	/* Empty-after-color-stripping names are marked unreadable, not ambiguous. */
+	q_strlcpy(scores[4].name, "^1", sizeof(scores[4].name));
+	{
+		cl_translate_player_t list[MAX_SCOREBOARD];
+		int n = CL_Translate_MenuPlayers(list, MAX_SCOREBOARD), found = 0;
+		for (int i = 0; i < n; i++)
+			if (list[i].slot == 4)
+			{
+				found = 1;
+				assert(!list[i].selectable && !strcmp(list[i].reason, "name") &&
+					!strcmp(list[i].display, "Unreadable player name"));
+			}
+		assert(found);
+	}
+	scores[4].name[0] = 0; CL_Translate_PlayerChanged(4, "");
+	/* Exact saved rule beats partial live match in translate off @name. */
+	CL_Translate_MenuStopAll();
+	CL_Translate_Console("translate french save @Bob");
+	q_strlcpy(scores[4].name, "Bobby", sizeof(scores[4].name));
+	CL_Translate_PlayerChanged(4, scores[4].name);
+	CL_Translate_Console("translate spanish save @Bobby");
+	assert(tr_watch[4] == 2 && TR_ExactRuleName("Bobby") >= 0 && TR_ExactRuleName("Bob") >= 0);
+	CL_Translate_Console("translate off @Bob");
+	assert(TR_ExactRuleName("Bob") < 0 && tr_watch[4] == 2 && TR_ExactRuleName("Bobby") >= 0);
+	/* Even with multiple partial live matches, an exact saved rule still resolves. */
+	assert(TR_SaveNamedRule("Bob", 3, NULL));
+	q_strlcpy(scores[5].name, "Bobcat", sizeof(scores[5].name));
+	CL_Translate_PlayerChanged(5, scores[5].name);
+	assert(TR_ExactRuleName("Bob") >= 0);
+	CL_Translate_Console("translate off @Bob");
+	assert(TR_ExactRuleName("Bob") < 0 && tr_watch[4] == 2 && TR_ExactRuleName("Bobby") >= 0);
+	/* Partial live off still works when no exact saved rule exists. */
+	CL_Translate_Console("translate off @Bobb");
+	assert(!tr_watch[4] && TR_ExactRuleName("Bobby") < 0);
+	scores[4].name[0] = scores[5].name[0] = 0;
+	CL_Translate_PlayerChanged(4, ""); CL_Translate_PlayerChanged(5, "");
+	/* Trivial outgoing messages (gg, glhf, 2v2, scores, weapon/map tokens) send
+	 * directly as typed without calling the service, including during backoff,
+	 * while empty/color-only/unreadable inputs remain rejected. */
+	{
+		const char *direct[] = {"gg", "glhf", "2v2", "123", "15-12", ":3", "wp", "rl", "e1m2"};
+		tr_backoff_until = SDL_GetTicks() + 60000;
+		for (size_t i = 0; i < countof(direct); i++)
+		{
+			char cmd[64], expected[64];
+			cls.message.cursize = 0; output[0] = 0;
+			q_snprintf(cmd, sizeof(cmd), "translate spanish %s", direct[i]);
+			q_snprintf(expected, sizeof(expected), "say %s", direct[i]);
+			CL_Translate_Console(cmd);
+			assert(cls.message.cursize > 1 && !strcmp((char *)sent + 1, expected));
+			assert(tr_id == identity && !tr_thread && !tr_outgoing && !output[0]);
+		}
+		cls.message.cursize = 0; ctrlpressed = true;
+		CL_Translate_Console("translate spanish glhf");
+		ctrlpressed = false;
+		assert(!strcmp((char *)sent + 1, "say_team glhf") && !strcmp(tr_send_notice, "Sent to team as typed."));
+		/* Caret escaping still protects direct sends from markup injection. */
+		cls.message.cursize = 0;
+		CL_Translate_Console("translate spanish ^^1");
+		assert(!strcmp((char *)sent + 1, "say ^^1"));
+		/* Menu composer clears immediately on direct send and retains on invalid input. */
+		M_Menu_Translate_f();
+		M_Translate_OpenComposer();
+		q_strlcpy(translatemenu.draft, "glhf", sizeof(translatemenu.draft));
+		M_TextField_Init(&translatemenu.field, translatemenu.draft, sizeof(translatemenu.draft) - 1, false);
+		cls.message.cursize = 0;
+		M_Translate_Key(K_ENTER);
+		assert(!strcmp((char *)sent + 1, "say glhf") && !translatemenu.draft[0] &&
+			!translatemenu.awaiting_send && translatemenu.editing);
+		/* Empty, whitespace-only, color-only, and unreadable messages stay refused. */
+		const char *rejected[] = {"   ", "^1", "^[bad^]"};
+		for (size_t i = 0; i < countof(rejected); i++)
+		{
+			cls.message.cursize = 0;
+			assert(!CL_Translate_MenuSend(1, rejected[i]));
+			assert(!cls.message.cursize);
+		}
+		tr_backoff_until = 0;
+		M_Translate_Leave();
+	}
+	assert(tr_id == identity && !tr_thread && !tr_outgoing);
+	argc_stub = 1; CL_Translate_MenuStopAll(); CL_Translate_Shutdown();
+}
+
 int main (void)
 {
 	quakeparms_t parameters = {0};
@@ -1483,7 +1634,7 @@ int main (void)
 	}
 	world(); CL_Translate_Init();
 	assert(Cmd_FindCommand("translate") && command.completion);
-	unit_tests(); everyone_tests(); integration_tests(); menu_tests(); menu_card_tests(); menu_name_tests(); saved_name_case_tests(); saved_name_formatting_tests(); offline_menu_tests(); offline_console_save_tests(); absent_console_save_tests(); console_save_tests(); persistence_tests();
+	unit_tests(); everyone_tests(); integration_tests(); menu_tests(); menu_card_tests(); menu_name_tests(); saved_name_case_tests(); saved_name_formatting_tests(); offline_menu_tests(); offline_console_save_tests(); absent_console_save_tests(); console_save_tests(); persistence_tests(); polish_tests();
 	curl_global_cleanup(); SDL_Quit();
 	puts("Translation client and menu: opt-in, identity, navigation, drafts, send and lifecycle checks passed.");
 	return 0;

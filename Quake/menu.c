@@ -24671,18 +24671,19 @@ static void M_Translate_RefreshPlayers (void)
 	qboolean clear = !translatemenu.adding && translatemenu.count > 0 &&
 		translatemenu.list.cursor == translatemenu.count + TRANSLATE_PLAYERS_ROW + 1;
 	if (selected >= 0) previous = translatemenu.players[selected];
-	translatemenu.count = CL_Translate_MenuPlayers(translatemenu.players, CL_TRANSLATE_MAX_SELECTIONS);
 	translatemenu.can_add = false;
 	translatemenu.can_compose = !CL_Translate_UnavailableReason();
-	for (i = 0; i < translatemenu.count; i++)
+	if (translatemenu.adding)
 	{
-		if (translatemenu.players[i].language < 0 && translatemenu.players[i].selectable)
-			translatemenu.can_add = true;
-		if (translatemenu.adding ? translatemenu.players[i].language < 0 && translatemenu.players[i].selectable :
-			translatemenu.players[i].language >= 0)
-			translatemenu.players[count++] = translatemenu.players[i];
+		int live_count = CL_Translate_MenuPlayers(translatemenu.players, CL_TRANSLATE_MAX_SELECTIONS);
+		for (i = 0; i < live_count; i++)
+			if (translatemenu.players[i].language < 0 && translatemenu.players[i].selectable)
+				translatemenu.players[count++] = translatemenu.players[i];
+		translatemenu.count = count;
+		translatemenu.can_add = count > 0;
 	}
-	translatemenu.count = translatemenu.adding ? count : CL_Translate_MenuSelections(translatemenu.players, CL_TRANSLATE_MAX_SELECTIONS);
+	else
+		translatemenu.count = CL_Translate_MenuSelectionsEx(translatemenu.players, CL_TRANSLATE_MAX_SELECTIONS, &translatemenu.can_add);
 	if (selected >= 0)
 	{
 		for (i = 0; i < translatemenu.count; i++)
@@ -24786,10 +24787,11 @@ static void M_Translate_Send (void)
 	char message[160];
 	if (CL_Translate_MenuSend(CL_Translate_WriteLanguage(), translatemenu.draft))
 	{
-		CL_Translate_SendState(&translatemenu.send_id, message, sizeof(message));
+		cl_translate_send_state_t state = CL_Translate_SendState(&translatemenu.send_id, message, sizeof(message));
 		translatemenu.awaiting_send = true;
 		translatemenu.editing = false;
 		translatemenu.compose_cursor = 2;
+		if (state != TRANSLATE_SEND_PENDING) M_Translate_RefreshSend();
 	}
 	else
 	{
@@ -25027,7 +25029,7 @@ static void M_Translate_DrawShortcuts (void)
 	int x = M_Translate_ShortcutX();
 	M_Translate_PrintShortcut(x, KEY_SHORTCUT_MODIFIER_NAME_LOWER "+ ", true);
 	x += ((int)strlen(KEY_SHORTCUT_MODIFIER_NAME_LOWER) + 2) * 8;
-	M_Translate_PrintShortcut(x, "a:add", translatemenu.can_add);
+	M_Translate_PrintShortcut(x, "a:add", !translatemenu.adding && translatemenu.can_add);
 	M_Translate_PrintShortcut(x + 56, "e:edit", translatemenu.adding || M_Translate_PlayerIndex() >= 0);
 	M_Translate_PrintShortcut(x + 120, "backspace:remove", !translatemenu.adding && M_Translate_PlayerIndex() >= 0);
 }
@@ -25041,7 +25043,6 @@ static void M_Translate_Draw (void)
 	const char *unavailable = CL_Translate_UnavailableReason();
 	M_TextField_CheckMouseRelease();
 	if (translatemenu.player_edit) { M_Translate_DrawPlayerCard(); return; }
-	M_Translate_RefreshPlayers();
 	M_Translate_RefreshSend();
 	if (translatemenu.compose)
 	{
@@ -25073,6 +25074,7 @@ static void M_Translate_Draw (void)
 		M_DrawCharacter(8, y, 12 + ((int)(realtime * 4) & 1));
 		return;
 	}
+	M_Translate_RefreshPlayers();
 	if (!translatemenu.adding)
 		M_DrawCountHeader(TRANSLATE_LIST_X, m_top + 4, TRANSLATE_LIST_COLS, title,
 			translatemenu.count, "Player", "Players");
@@ -25157,7 +25159,7 @@ static void M_Translate_Back (void)
 	M_TextField_ClearSelection(&translatemenu.field);
 	translatemenu.editing = false;
 	if (translatemenu.player_edit) { translatemenu.player_edit = false; return; }
-	if (translatemenu.compose) { translatemenu.compose = false; return; }
+	if (translatemenu.compose) { translatemenu.compose = false; M_Translate_RefreshPlayers(); return; }
 	if (translatemenu.adding)
 	{
 		M_Translate_ShowPlayers(false);
@@ -25170,6 +25172,7 @@ static void M_Translate_Shortcut (int key)
 {
 	if (key == 'a' || key == 'A')
 	{
+		if (translatemenu.adding) return;
 		M_Translate_RefreshPlayers();
 		if (translatemenu.can_add) M_Translate_ShowPlayers(true);
 	}
@@ -25218,21 +25221,25 @@ static void M_Translate_Key (int key)
 		}
 		if (key == K_MOUSE1)
 		{
-			if (m_mousex < 16 || m_mousex >= 304) return;
-			if (m_mousey >= 80 && m_mousey < 104)
+			if (m_mousex < 8 || m_mousex >= 304) return;
+			if (m_mousey >= 80 && m_mousey < 104 && m_mousex >= 16)
 			{
 				if (translatemenu.awaiting_send) return;
 				translatemenu.compose_cursor = 1; translatemenu.editing = true;
 				M_TextField_MouseClick(&translatemenu.field, m_mousex, 24 - M_Translate_FieldViewStart() * 8);
 				return;
 			}
-			if (m_mousey >= 40 && m_mousey < 48) translatemenu.compose_cursor = 0;
+			if (m_mousey >= 40 && m_mousey < 48 && m_mousex >= 16) translatemenu.compose_cursor = 0;
 			else if (m_mousey >= 128 && m_mousey < 152 && m_mousex < 56) translatemenu.compose_cursor = 2;
 			else return;
 			translatemenu.editing = false;
 		}
-		if ((key == K_LEFTARROW || key == K_RIGHTARROW) && translatemenu.compose_cursor == 0)
-		{ CL_Translate_MenuWriteLanguage(M_Translate_NextLanguage(CL_Translate_WriteLanguage(), key == K_LEFTARROW ? -1 : 1)); return; }
+		if ((key == K_LEFTARROW || key == K_RIGHTARROW || key == K_SPACE) && translatemenu.compose_cursor == 0)
+		{
+			CL_Translate_MenuWriteLanguage(M_Translate_NextLanguage(CL_Translate_WriteLanguage(), key == K_LEFTARROW ? -1 : 1));
+			S_LocalSound("misc/menu3.wav");
+			return;
+		}
 		if (key == K_ENTER || key == K_KP_ENTER || key == K_ABUTTON || key == K_MOUSE1)
 		{
 			m_entersound = true;

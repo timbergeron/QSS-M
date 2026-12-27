@@ -43,7 +43,13 @@ typedef char tr_language_table_check[(countof(tr_codes) == countof(tr_languages)
 static int tr_read_language, tr_write_language = 1;
 static char tr_menu_notice[160], tr_send_notice[160];
 static cl_translate_send_state_t tr_send_state;
-static unsigned int tr_send_id;
+static unsigned int tr_send_id, tr_send_seq;
+
+static unsigned int TR_NextSendId (void)
+{
+	if (++tr_send_seq == 0) tr_send_seq = 1;
+	return tr_send_seq;
+}
 
 static int TR_Language (const char *text)
 {
@@ -156,9 +162,17 @@ static qboolean TR_UTF8 (const char *s)
 	return true;
 }
 
+static int TR_HexValue (char c)
+{
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+
 static qboolean TR_Hex (char c)
 {
-	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+	return TR_HexValue(c) >= 0;
 }
 
 /* Decode known Quake formatting before clearing its high-bit color. Unknown
@@ -243,23 +257,30 @@ static qboolean TR_FilteredBody (char *out, const char *body, size_t length)
 	return TR_Readable(out, TR_TEXT + 1, raw, length);
 }
 
+static qboolean TR_EscapeLiteral (char *out, size_t size, const char *src)
+{
+	size_t i, used = 0;
+	if (!size) return false;
+	out[0] = 0;
+	for (i = 0; src[i]; i++)
+	{
+		if (used + (src[i] == '^' ? 2 : 1) >= size) return false;
+		if (src[i] == '^') out[used++] = '^';
+		out[used++] = src[i];
+		out[used] = 0;
+	}
+	return true;
+}
+
 static qboolean TR_Name (char *out, size_t size, const char *raw)
 {
 	char readable[MAX_SCOREBOARDNAME + 1], filtered[MAX_SCOREBOARDNAME + 1];
-	size_t i, used = 0;
 	if (!size) return false;
 	out[0] = 0;
 	if (!TR_Readable(readable, sizeof(readable), raw, strlen(raw))) return false;
 	if (cl_contentfilter.value == 2 && WordFilter_Check(readable, filtered, sizeof(filtered)))
 		q_strlcpy(readable, filtered, sizeof(readable));
-	for (i = 0; readable[i]; i++)
-	{
-		if (used + (readable[i] == '^' ? 2 : 1) >= size) return false;
-		if (readable[i] == '^') out[used++] = '^';
-		out[used++] = readable[i];
-		out[used] = 0;
-	}
-	return true;
+	return TR_EscapeLiteral(out, size, readable);
 }
 
 static qboolean TR_Ignored (int slot, const char *name)
@@ -298,12 +319,23 @@ static int TR_Classify (const char *line, size_t length, size_t *body)
 
 static qboolean TR_Trivial (const char *text)
 {
+	/* Unambiguous Quake tokens that are not ordinary words in any supported language. */
+	static const char *const tokens[] = {
+		"gg", "gl", "hf", "glhf", "wp", "ggwp", "ggs",
+		"aerowalk", "rl", "lg", "ssg", "sng", "mh"
+	};
 	size_t n = strlen(text), i;
 	qboolean letters = false;
-	if (!*text || !q_strcasecmp(text, "gg") || !q_strcasecmp(text, "gl")) return true;
+	if (!n) return true;
+	for (i = 0; i < countof(tokens); i++)
+		if (!q_strcasecmp(text, tokens[i])) return true;
 	if (n == 3 && !q_strncasecmp(text, "dm", 2) && text[2] >= '1' && text[2] <= '6') return true;
+	if (n == 3 && isdigit((unsigned char)text[0]) && (text[1] == 'v' || text[1] == 'V') && isdigit((unsigned char)text[2])) return true;
+	if (n == 4 && (text[0] == 'e' || text[0] == 'E') && text[1] >= '1' && text[1] <= '4' &&
+		(text[2] == 'm' || text[2] == 'M') && text[3] >= '1' && text[3] <= '8') return true;
+	if (n == 6 && !q_strncasecmp(text, "ztndm", 5) && text[5] >= '1' && text[5] <= '6') return true;
 	for (i = 0; i < n; i++)
-		if (isalnum((unsigned char)text[i])) letters = true;
+		if (isalpha((unsigned char)text[i])) { letters = true; break; }
 	return !letters;
 }
 
@@ -404,9 +436,11 @@ static qboolean TR_DecodeRuleName (char *out, size_t size, const char *hex, qboo
 	if (!bytes || (bytes & 1) || bytes / 2 >= size) return false;
 	for (i = 0; i < bytes / 2; i++)
 	{
+		int hi = TR_HexValue(hex[i*2]), lo = TR_HexValue(hex[i*2+1]);
 		unsigned int c;
-		if (!TR_Hex(hex[i*2]) || !TR_Hex(hex[i*2+1]) || sscanf(hex + i*2, "%2x", &c) != 1 ||
-			!c || (readable && (c < 32 || c > 126))) return false;
+		if (hi < 0 || lo < 0) return false;
+		c = ((unsigned int)hi << 4) | (unsigned int)lo;
+		if (!c || (readable && (c < 32 || c > 126))) return false;
 		out[i] = (char)c;
 	}
 	out[bytes / 2] = 0;
@@ -534,7 +568,12 @@ static qboolean TR_SaveNamedRule (const char *name, int language, const char *fo
 	tr_rule_t previous[TR_RULES];
 	int count = tr_rule_count;
 	memcpy(previous, tr_rules, sizeof(previous));
-	if (TR_UpdateNamedRule(name, language, formatted) && TR_WriteRules()) { tr_rules_dirty = true; return true; }
+	if (TR_UpdateNamedRule(name, language, formatted) && TR_WriteRules())
+	{
+		tr_rules_dirty = true;
+		if (language >= 0) tr_rules_paused = false;
+		return true;
+	}
 	memcpy(tr_rules, previous, sizeof(previous)); tr_rule_count = count;
 	return false;
 }
@@ -545,31 +584,39 @@ static qboolean TR_SaveRule (const char *raw, int language)
 	return raw && TR_Readable(name, sizeof(name), raw, strlen(raw)) && TR_SaveNamedRule(name, language, raw);
 }
 
-static qboolean TR_Append (char *out, size_t size, const char *text)
+static qboolean TR_Append (char *out, size_t size, size_t *used, const char *text)
 {
-	return q_strlcat(out, text, size) < size;
+	size_t n = strlen(text);
+	if (n >= size - *used) return false;
+	memcpy(out + *used, text, n + 1);
+	*used += n;
+	return true;
 }
 
-static qboolean TR_Quote (char *out, size_t size, const char *text)
+static qboolean TR_Quote (char *out, size_t size, size_t *used, const char *text)
 {
-	if (!TR_Append(out, size, "\"")) return false;
+	if (!TR_Append(out, size, used, "\"")) return false;
 	while (*text)
 	{
 		char piece[7];
+		size_t n;
 		unsigned char c = (unsigned char)*text++;
-		if (c == '"' || c == '\\') { piece[0] = '\\'; piece[1] = c; piece[2] = 0; }
-		else if (c < 32) q_snprintf(piece, sizeof(piece), "\\u%04x", c);
-		else { piece[0] = c; piece[1] = 0; }
-		if (!TR_Append(out, size, piece)) return false;
+		if (c == '"' || c == '\\') { piece[0] = '\\'; piece[1] = (char)c; n = 2; }
+		else if (c < 32) n = (size_t)q_snprintf(piece, sizeof(piece), "\\u%04x", c);
+		else { piece[0] = (char)c; n = 1; }
+		if (n >= size - *used) return false;
+		memcpy(out + *used, piece, n);
+		*used += n;
+		out[*used] = 0;
 	}
-	return TR_Append(out, size, "\"");
+	return TR_Append(out, size, used, "\"");
 }
 
 static qboolean TR_Request (tr_job_t *job, const tr_history_t *current)
 {
 	tr_history_t *ring = job->slot >= 0 ? tr_history[job->slot] : NULL;
 	int count = job->slot >= 0 ? tr_history_count[job->slot] : 0;
-	int start, end = 0, i, used;
+	int start, end = 0, i, used_ctx;
 	char prefix[192];
 	/* Catch-up messages can be older than the ring's newest entry. Their context
 	 * must be the three preceding lines, never a window anchored at the tail. */
@@ -577,26 +624,28 @@ static qboolean TR_Request (tr_job_t *job, const tr_history_t *current)
 	/* Retry serialization only, removing oldest context; never retry an API call. */
 	for (start = q_max(0, end - 3); start <= end; start++)
 	{
+		size_t used = 0;
 		q_snprintf(prefix, sizeof(prefix),
 			"{\"version\":1,\"id\":%u,\"target\":\"%s\",\"mode\":\"%s\",\"channel\":\"%s\",\"context\":[",
 			(unsigned int)job->id, tr_codes[job->language], job->outgoing ? "outgoing" : "incoming",
 			job->team ? "team" : "public");
-		q_strlcpy(job->request, prefix, sizeof(job->request));
-		used = 0;
+		job->request[0] = 0;
+		if (!TR_Append(job->request, sizeof(job->request), &used, prefix)) return false;
+		used_ctx = 0;
 		for (i = start; i < end; i++)
 		{
 			if (!current || ring[i].serial >= current->serial ||
 				current->time < ring[i].time || current->time - ring[i].time > TR_CONTEXT_AGE) continue;
-			if (used == 3) continue;
-			if (used++ && !TR_Append(job->request, sizeof(job->request), ",")) break;
-			if (!TR_Append(job->request, sizeof(job->request), "{\"speaker\":\"p1\",\"text\":") ||
-				!TR_Quote(job->request, sizeof(job->request), ring[i].text) ||
-				!TR_Append(job->request, sizeof(job->request), "}")) break;
+			if (used_ctx == 3) continue;
+			if (used_ctx++ && !TR_Append(job->request, sizeof(job->request), &used, ",")) break;
+			if (!TR_Append(job->request, sizeof(job->request), &used, "{\"speaker\":\"p1\",\"text\":") ||
+				!TR_Quote(job->request, sizeof(job->request), &used, ring[i].text) ||
+				!TR_Append(job->request, sizeof(job->request), &used, "}")) break;
 		}
 		if (i < end) continue;
-		if (TR_Append(job->request, sizeof(job->request), "],\"message\":{\"speaker\":\"p1\",\"text\":") &&
-			TR_Quote(job->request, sizeof(job->request), job->original) &&
-			TR_Append(job->request, sizeof(job->request), "}}")) return true;
+		if (TR_Append(job->request, sizeof(job->request), &used, "],\"message\":{\"speaker\":\"p1\",\"text\":") &&
+			TR_Quote(job->request, sizeof(job->request), &used, job->original) &&
+			TR_Append(job->request, sizeof(job->request), &used, "}}")) return true;
 	}
 	return false;
 }
@@ -653,13 +702,6 @@ static CURLcode TR_Perform (CURL *curl, CURLM *multi, const tr_job_t *job)
 	int running, remaining;
 	CURLMsg *message;
 	if (!multi) return CURLE_OUT_OF_MEMORY;
-#ifdef QSSM_APPIMAGE
-	{
-		const char *cabundle = Sys_GetCABundle();
-		if (cabundle)
-			curl_easy_setopt(curl, CURLOPT_CAINFO, cabundle);
-	}
-#endif
 	status = curl_multi_add_handle(multi, curl);
 	if (status != CURLM_OK) goto finish;
 	while (!TR_Cancelled(job))
@@ -698,6 +740,41 @@ static int TR_Worker (void *unused)
 	struct curl_slist *headers = NULL;
 	(void)unused;
 	headers = curl_slist_append(headers, "Content-Type: application/json");
+	if (curl && multi && headers)
+	{
+		curl_easy_setopt(curl, CURLOPT_URL, tr_endpoint);
+		curl_easy_setopt(curl, CURLOPT_POST, 1L);
+		curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, TR_Write);
+		curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, TR_Header);
+		curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+		curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+		curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, TR_Progress);
+		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+		curl_easy_setopt(curl, CURLOPT_USERAGENT, "QSS-M chat translation/1");
+#ifdef QSSM_APPIMAGE
+		{
+			const char *cabundle = Sys_GetCABundle();
+			if (cabundle)
+				curl_easy_setopt(curl, CURLOPT_CAINFO, cabundle);
+		}
+#endif
+#if CURL_AT_LEAST_VERSION(7, 85, 0)
+#ifdef QSSM_TRANSLATE_TEST
+		curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https,http");
+#else
+		curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+#endif
+#else
+#ifdef QSSM_TRANSLATE_TEST
+		curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS | CURLPROTO_HTTP);
+#else
+		curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
+#endif
+#endif
+	}
 	for (;;)
 	{
 		tr_completion_t done;
@@ -716,38 +793,13 @@ static int TR_Worker (void *unused)
 		if (!TR_Cancelled(&done.job) && remaining >= 1000 && curl && multi && headers)
 		{
 			long timeout = (long)q_min(remaining, (Uint64)4000);
-			curl_easy_setopt(curl, CURLOPT_URL, tr_endpoint);
-			curl_easy_setopt(curl, CURLOPT_POST, 1L);
 			curl_easy_setopt(curl, CURLOPT_POSTFIELDS, done.job.request);
 			curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)strlen(done.job.request));
-			curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-			curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, TR_Write);
 			curl_easy_setopt(curl, CURLOPT_WRITEDATA, &done);
-			curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, TR_Header);
 			curl_easy_setopt(curl, CURLOPT_HEADERDATA, &done);
 			curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout);
 			curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, q_min(timeout, 1500L));
-			curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-			curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-			curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, TR_Progress);
 			curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &done.job);
-			curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
-			curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
-			curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
-			curl_easy_setopt(curl, CURLOPT_USERAGENT, "QSS-M chat translation/1");
-#if CURL_AT_LEAST_VERSION(7, 85, 0)
-#ifdef QSSM_TRANSLATE_TEST
-			curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https,http");
-#else
-			curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
-#endif
-#else
-#ifdef QSSM_TRANSLATE_TEST
-			curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS | CURLPROTO_HTTP);
-#else
-			curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
-#endif
-#endif
 			done.result = TR_Perform(curl, multi, &done.job);
 			curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &done.http);
 		}
@@ -841,7 +893,12 @@ static tr_submit_result_t TR_Submit (int slot, tr_history_t *history, qboolean e
 	job.deadline = (earlier ? SDL_GetTicks() : history->time) + TR_LIFETIME;
 	q_strlcpy(job.name, tr_names[slot], sizeof(job.name));
 	q_strlcpy(job.original, history->text, sizeof(job.original));
-	if (!TR_Enqueue(&job, history, evicted_id)) { tr_dropped++; return TR_SUBMIT_DROPPED; }
+	unsigned int skipped_before = tr_skipped;
+	if (!TR_Enqueue(&job, history, evicted_id))
+	{
+		if (tr_skipped == skipped_before) { tr_dropped++; return TR_SUBMIT_DROPPED; }
+		return TR_SUBMIT_SKIPPED;
+	}
 	return TR_SUBMIT_QUEUED;
 }
 
@@ -859,7 +916,7 @@ void CL_Translate_Observe (const char *original, const char *visible)
 		if (!end || !visible_end) break; /* no fragmented print assembly */
 		length = (size_t)(end - raw);
 		slot = TR_Classify(raw, length, &body);
-		if (slot >= 0 && length < sizeof(line) && length >= body)
+		if (slot >= 0 && slot != TR_LocalSlot() && length < sizeof(line) && length >= body)
 		{
 			memcpy(line, raw, length); line[length] = 0;
 			if (!CL_ShouldIgnoreChatPrint(line) && TR_FilteredBody(text, raw + body, length - body) && *text)
@@ -891,14 +948,6 @@ void CL_Translate_Observe (const char *original, const char *visible)
 static void TR_Space (const char **p)
 {
 	while (**p == ' ' || **p == '\n' || **p == '\r' || **p == '\t') (*p)++;
-}
-
-static int TR_HexValue (char c)
-{
-	if (c >= '0' && c <= '9') return c - '0';
-	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-	return -1;
 }
 
 static qboolean TR_CodePoint (const char **p, unsigned int *cp)
@@ -1054,6 +1103,8 @@ static void TR_Failure (tr_completion_t *done, const tr_reply_t *reply)
 	if (reply && !strcmp(reply->error, "daily_limit")) message = "daily service allowance reached.";
 	else if (reply && !strcmp(reply->error, "rate_limit")) message = "request limit for this connection reached.";
 	else if (reply && !strcmp(reply->error, "upstream_rate_limit")) message = "translation provider is rate limited.";
+	else if (reply && !strcmp(reply->error, "capacity")) message = "service is busy.";
+	else if (reply && !strcmp(reply->error, "upstream_timeout")) message = "translation timed out.";
 	else if (reply && !strcmp(reply->error, "unsupported_version")) message = "client update required.";
 	else if (reply && !strcmp(reply->error, "disabled")) message = "service temporarily disabled.";
 	if ((done->http == 429 || done->http == 503) && seconds)
@@ -1100,6 +1151,27 @@ static qboolean TR_Send (const char *command)
 	return true;
 }
 
+static qboolean TR_SendChat (int language, qboolean team, const char *text, qboolean direct)
+{
+	char command[MAXCMDLINE];
+	const char *say = team ? "say_team" : "say";
+	size_t limit = (cl.modtype == 1 || cl.modtype == 4) ? MAX_CHAT_SIZE_EX : MAX_CHAT_SIZE;
+	/* Send a literal stringcmd, bypassing Cbuf, aliases, QC console hooks,
+	 * percent macros and any modifier changes since this job was submitted.
+	 * The server receives one say command, never an executable client line. */
+	if (strlen(text) >= limit || strlen(text) + strlen(say) + 2 > sizeof(command))
+	{ TR_Notice(direct ? "message exceeds the server chat limit." : "translated message exceeds the server chat limit.", true); return false; }
+	q_snprintf(command, sizeof(command), "%s %s", say, text);
+	if (!TR_Send(command)) { TR_Notice("chat send buffer is full.", true); return false; }
+	tr_send_state = TRANSLATE_SEND_SENT;
+	if (direct)
+		q_strlcpy(tr_send_notice, team ? "Sent to team as typed." : "Sent publicly as typed.", sizeof(tr_send_notice));
+	else
+		q_snprintf(tr_send_notice, sizeof(tr_send_notice), team ? "Sent to team in %s." : "Sent publicly in %s.", tr_languages[language]);
+	/* The server echo displays the message; success feedback stays in the menu. */
+	return true;
+}
+
 static void TR_Complete (tr_completion_t *done)
 {
 	tr_reply_t reply;
@@ -1108,7 +1180,11 @@ static void TR_Complete (tr_completion_t *done)
 	qboolean parsed;
 	if (job->generation != SDL_GetAtomicInt(&tr_generation)) return;
 	if (job->outgoing) tr_outgoing = false;
-	if (!TR_Live()) return;
+	if (!TR_Live())
+	{
+		if (job->outgoing) TR_Notice("disconnected before sending.", true);
+		return;
+	}
 	if (SDL_GetTicks() >= job->deadline)
 	{
 		tr_dropped++;
@@ -1164,29 +1240,18 @@ static void TR_Complete (tr_completion_t *done)
 		q_strlcpy(text, filtered, sizeof(text));
 	if (job->outgoing)
 	{
-		char command[MAXCMDLINE];
-		const char *say = job->team ? "say_team" : "say";
-		size_t limit = (cl.modtype == 1 || cl.modtype == 4) ? MAX_CHAT_SIZE_EX : MAX_CHAT_SIZE;
-		/* Send a literal stringcmd, bypassing Cbuf, aliases, QC console hooks,
-		 * percent macros and any modifier changes since this job was submitted.
-		 * The server receives one say command, never an executable client line. */
-		if (strlen(text) >= limit || strlen(text) + strlen(say) + 2 > sizeof(command))
-		{ TR_Notice("translated message exceeds the server chat limit.", true); return; }
-		q_snprintf(command, sizeof(command), "%s %s", say, text);
-		if (!TR_Send(command)) { TR_Notice("chat send buffer is full.", true); return; }
-		tr_send_state = TRANSLATE_SEND_SENT;
-		q_snprintf(tr_send_notice, sizeof(tr_send_notice), job->team ? "Sent to team in %s." : "Sent publicly in %s.", tr_languages[job->language]);
-		/* The server echo displays the message; success feedback stays in the menu. */
+		if (!TR_SendChat(job->language, job->team, text, false)) return;
 	}
 	else
 	{
-		if (!strcmp(reply.status, "unchanged") || !strcmp(text, job->original)) return;
+		if (!strcmp(reply.status, "unchanged")) return;
+		if (!strcmp(text, job->original)) { tr_unchanged++; return; }
 		if (!TR_Name(name, sizeof(name), job->name)) return;
 		char label[4];
 		TR_LanguageLabel(label, job->language);
 		Con_Printf("^m[%s%s]^m %s: %s\n", label, job->earlier ? " earlier" : "", name, text);
 	}
-	tr_translated++;
+	if (strcmp(reply.status, "unchanged")) tr_translated++;
 }
 
 void CL_Translate_Frame (void)
@@ -1236,22 +1301,36 @@ static void TR_Status (void)
 	int i, watched = 0, queued = 0;
 	unsigned int completion_drops = 0;
 	qboolean busy = false;
+	qboolean shown[TR_RULES] = {0};
 	Uint64 now = SDL_GetTicks();
 	for (i = 0; i < MAX_SCOREBOARD; i++)
 		if (tr_watch[i])
 		{
 			char name[MAX_SCOREBOARDNAME * 2 + 1];
+			int rule = TR_RuleForName(tr_names[i]);
+			if (rule >= 0) shown[rule] = true;
 			if (!TR_Name(name, sizeof(name), tr_names[i])) q_strlcpy(name, "?", sizeof(name));
-			Con_Printf("  @%s -> %s\n", name, tr_languages[tr_watch[i]-1]);
+			Con_Printf("  @%s -> %s%s\n", name, tr_languages[tr_watch[i]-1], rule >= 0 ? " (saved)" : "");
 			watched++;
+		}
+	for (i = 0; i < tr_rule_count; i++)
+		if (!shown[i])
+		{
+			char name[MAX_SCOREBOARDNAME * 2 + 1];
+			if (!TR_EscapeLiteral(name, sizeof(name), tr_rules[i].name)) q_strlcpy(name, "?", sizeof(name));
+			Con_Printf("  @%s -> %s (saved, not here)\n", name, tr_languages[tr_rules[i].language]);
 		}
 	if (tr_mutex)
 	{
 		SDL_LockMutex(tr_mutex); queued = tr_pending_count; busy = tr_busy;
 		completion_drops = tr_completion_drops; SDL_UnlockMutex(tr_mutex);
 	}
-	Con_Printf("Translation: %d watched, %d waiting, %d active, last latency %u ms.\n",
-		watched, queued, busy, (unsigned int)tr_last_latency);
+	if (tr_rule_count)
+		Con_Printf("Translation: %d watched, %d saved, %d waiting, %d active, last latency %u ms.\n",
+			watched, tr_rule_count, queued, busy, (unsigned int)tr_last_latency);
+	else
+		Con_Printf("Translation: %d watched, %d waiting, %d active, last latency %u ms.\n",
+			watched, queued, busy, (unsigned int)tr_last_latency);
 	if (tr_worker_failed) Con_Printf("Translation worker unavailable; restart to retry.\n");
 	if (now < tr_backoff_until) Con_Printf("Service paused for %u more seconds.\n", (unsigned int)((tr_backoff_until-now+999)/1000));
 	Con_Printf("Results: %u translated, %u unchanged, %u skipped, %u dropped, %u errors.\n",
@@ -1292,10 +1371,11 @@ static qboolean TR_Everyone (const char *target)
 	return length == 8 && !q_strncasecmp(target, "everyone", length);
 }
 
-static int TR_FindPlayer (const char *target)
+static int TR_FindPlayerEx (const char *target, qboolean *exact_match)
 {
 	char wanted[MAX_SCOREBOARDNAME + 1];
 	int i, exact = -1, exact_count = 0, partial = -1, partial_count = 0;
+	if (exact_match) *exact_match = false;
 	if (!TR_PlayerQuery(wanted, sizeof(wanted), target)) return TR_PLAYER_NOT_FOUND;
 	for (i = 0; i < cl.maxclients; i++)
 	{
@@ -1304,8 +1384,17 @@ static int TR_FindPlayer (const char *target)
 		if (!q_strcasecmp(name, wanted)) { exact = i; exact_count++; }
 		if (q_strcasestr(name, wanted)) { partial = i; partial_count++; }
 	}
-	if (exact_count) return exact_count == 1 ? exact : TR_PLAYER_AMBIGUOUS;
+	if (exact_count)
+	{
+		if (exact_match) *exact_match = true;
+		return exact_count == 1 ? exact : TR_PLAYER_AMBIGUOUS;
+	}
 	return partial_count > 1 ? TR_PLAYER_AMBIGUOUS : partial;
+}
+
+static int TR_FindPlayer (const char *target)
+{
+	return TR_FindPlayerEx(target, NULL);
 }
 
 static void TR_PlayerMatchError (const char *target, int match)
@@ -1354,31 +1443,53 @@ static void TR_MenuNotice (const char *message)
 
 const char *CL_Translate_MenuNotice (void) { return tr_menu_notice; }
 
+static int TR_FindPlayerPrecomputed (const char *target,
+	char readable[][MAX_SCOREBOARDNAME + 1], const qboolean *readable_ok)
+{
+	char wanted[MAX_SCOREBOARDNAME + 1];
+	int i, exact = -1, exact_count = 0, partial = -1, partial_count = 0;
+	if (!TR_PlayerQuery(wanted, sizeof(wanted), target)) return TR_PLAYER_NOT_FOUND;
+	for (i = 0; i < cl.maxclients; i++)
+	{
+		if (!readable_ok[i]) continue;
+		if (!q_strcasecmp(readable[i], wanted)) { exact = i; exact_count++; }
+		if (q_strcasestr(readable[i], wanted)) { partial = i; partial_count++; }
+	}
+	if (exact_count) return exact_count == 1 ? exact : TR_PLAYER_AMBIGUOUS;
+	return partial_count > 1 ? TR_PLAYER_AMBIGUOUS : partial;
+}
+
 int CL_Translate_MenuPlayers (cl_translate_player_t *players, int capacity)
 {
-	int i, count = 0;
+	char readable[MAX_SCOREBOARD][MAX_SCOREBOARDNAME + 1];
+	qboolean readable_ok[MAX_SCOREBOARD] = {0};
+	int i, count = 0, local_slot;
 	if (!TR_Live() || !players || capacity <= 0) return 0;
+	local_slot = TR_LocalSlot();
+	for (i = 0; i < cl.maxclients; i++)
+	{
+		if (!cl.scores[i].name[0]) continue;
+		readable_ok[i] = TR_Readable(readable[i], sizeof(readable[i]), cl.scores[i].name, strlen(cl.scores[i].name));
+	}
 	for (i = 0; i < cl.maxclients && count < capacity; i++)
 	{
 		cl_translate_player_t *player;
-		char readable[MAX_SCOREBOARDNAME + 1] = {0};
-		if (!cl.scores[i].name[0] || i == TR_LocalSlot()) continue;
+		if (!cl.scores[i].name[0] || i == local_slot) continue;
 		player = &players[count++];
 		memset(player, 0, sizeof(*player));
 		player->slot = i;
 		q_strlcpy(player->name, cl.scores[i].name, sizeof(player->name));
 		q_strlcpy(player->formatted, player->name, sizeof(player->formatted));
 		player->language = !strcmp(tr_names[i], player->name) ? tr_watch[i] - 1 : -1;
-		player->remembered = TR_RuleForName(player->name) >= 0;
+		player->remembered = readable_ok[i] && TR_ExactRuleName(readable[i]) >= 0;
 		player->reason = "";
-		if (!TR_Name(player->display, sizeof(player->display), player->name) ||
-			!TR_Readable(readable, sizeof(readable), player->name, strlen(player->name)))
+		if (!readable_ok[i] || !readable[i][0])
 		{
 			q_strlcpy(player->display, "Unreadable player name", sizeof(player->display));
 			player->reason = "name";
 		}
 		else if (TR_Ignored(i, player->name)) player->reason = "ignored";
-		else if (TR_FindPlayer(readable) != i) player->reason = "ambiguous";
+		else if (TR_FindPlayerPrecomputed(readable[i], readable, readable_ok) != i) player->reason = "ambiguous";
 		else
 		{
 			char line[MAX_SCOREBOARDNAME + 8];
@@ -1387,25 +1498,29 @@ int CL_Translate_MenuPlayers (cl_translate_player_t *players, int capacity)
 			if (TR_Classify(line, strlen(line), &body) != i) player->reason = "ambiguous";
 		}
 		player->selectable = !*player->reason;
-		if (*readable) q_strlcpy(player->display, readable, sizeof(player->display));
+		if (readable_ok[i] && readable[i][0]) q_strlcpy(player->display, readable[i], sizeof(player->display));
 	}
 	return count;
 }
 
-int CL_Translate_MenuSelections (cl_translate_player_t *players, int capacity)
+int CL_Translate_MenuSelectionsEx (cl_translate_player_t *players, int capacity, qboolean *can_add)
 {
 	cl_translate_player_t live[MAX_SCOREBOARD];
 	qboolean shown[TR_RULES] = {0};
 	int i, count = 0, live_count;
+	if (can_add) *can_add = false;
 	if (!players || capacity <= 0) return 0;
 	live_count = CL_Translate_MenuPlayers(live, MAX_SCOREBOARD);
-	for (i = 0; i < live_count && count < capacity; i++)
-		if (live[i].language >= 0)
+	for (i = 0; i < live_count; i++)
+	{
+		if (can_add && live[i].language < 0 && live[i].selectable) *can_add = true;
+		if (live[i].language >= 0 && count < capacity)
 		{
-			int rule = TR_RuleForName(live[i].name);
+			int rule = live[i].remembered ? TR_ExactRuleName(live[i].display) : -1;
 			if (rule >= 0) shown[rule] = true;
 			players[count++] = live[i];
 		}
+	}
 	for (i = 0; i < tr_rule_count && count < capacity; i++)
 		if (!shown[i])
 		{
@@ -1418,6 +1533,11 @@ int CL_Translate_MenuSelections (cl_translate_player_t *players, int capacity)
 			q_strlcpy(player->formatted, tr_rules[i].formatted, sizeof(player->formatted));
 		}
 	return count;
+}
+
+int CL_Translate_MenuSelections (cl_translate_player_t *players, int capacity)
+{
+	return CL_Translate_MenuSelectionsEx(players, capacity, NULL);
 }
 
 int CL_Translate_ReadLanguage (void) { return tr_read_language; }
@@ -1513,6 +1633,7 @@ qboolean CL_Translate_MenuWatchSaved (int slot, const char *expected_name, int l
 {
 	cl_translate_player_t players[MAX_SCOREBOARD];
 	int i, count, rule;
+	qboolean was_saved;
 	if (language < 0 || language >= (int)countof(tr_codes)) return false;
 	count = CL_Translate_MenuPlayers(players, MAX_SCOREBOARD);
 	for (i = 0; i < count; i++)
@@ -1520,9 +1641,18 @@ qboolean CL_Translate_MenuWatchSaved (int slot, const char *expected_name, int l
 	if (i == count)
 	{ TR_MenuNotice("That player's chat cannot be selected."); return false; }
 	rule = TR_RuleForName(expected_name);
-	if ((rule < 0 || tr_rules[rule].language != language || strcmp(tr_rules[rule].formatted, expected_name)) &&
+	was_saved = rule >= 0;
+	if ((!was_saved || tr_rules[rule].language != language || strcmp(tr_rules[rule].formatted, expected_name)) &&
 		!TR_SaveRule(expected_name, language))
 	{ TR_MenuNotice("Could not save the translation rule."); return false; }
+	if (!was_saved && !strcmp(tr_names[slot], expected_name) && tr_watch[slot] == language + 1)
+	{
+		char name[MAX_SCOREBOARDNAME * 2 + 1], message[160];
+		if (!TR_Name(name, sizeof(name), expected_name)) q_strlcpy(name, "player", sizeof(name));
+		q_snprintf(message, sizeof(message), "Saved %s for translation to %s.", name, tr_languages[language]);
+		TR_MenuNotice(message);
+		return true;
+	}
 	return TR_SetWatch(slot, expected_name, language, false);
 }
 
@@ -1572,25 +1702,43 @@ qboolean CL_Translate_MenuRemovePlayer (int slot, const char *expected_name)
 static void TR_ApplyRules (void)
 {
 	cl_translate_player_t players[MAX_SCOREBOARD];
+	tr_rule_t previous[TR_RULES];
 	char notice[sizeof(tr_menu_notice)];
-	int i, count = CL_Translate_MenuPlayers(players, MAX_SCOREBOARD);
+	int i, count, prev_count;
+	qboolean formatting_changed = false;
+	if (!tr_rule_count) { tr_rules_dirty = false; return; }
+	count = CL_Translate_MenuPlayers(players, MAX_SCOREBOARD);
 	q_strlcpy(notice, tr_menu_notice, sizeof(notice));
 	/* Synchronize identities before any catch-up is queued, just as @everyone
 	 * does, so a later stale slot cannot cancel earlier restored watches. */
 	for (i = 0; i < count; i++)
-		if (TR_RuleForName(players[i].name) >= 0 && players[i].selectable)
+		if (players[i].selectable && players[i].remembered)
 			CL_Translate_PlayerChanged(players[i].slot, players[i].name);
+	/* Batch cosmetic styling/case refreshes into a single atomic disk write. */
+	memcpy(previous, tr_rules, sizeof(previous));
+	prev_count = tr_rule_count;
 	for (i = 0; i < count; i++)
 	{
-		int rule = TR_RuleForName(players[i].name);
-		/* Refresh legacy/plain styling from the eligible player's actual name.
-		 * Failure to write cosmetic data must not disable an existing rule. */
-		if (rule >= 0 && players[i].selectable &&
+		int rule;
+		if (!players[i].selectable || !players[i].remembered) continue;
+		rule = TR_ExactRuleName(players[i].display);
+		if (rule >= 0 &&
 			(strcmp(tr_rules[rule].formatted, players[i].name) || strcmp(tr_rules[rule].name, players[i].display)) &&
-			!TR_SaveRule(players[i].name, tr_rules[rule].language))
-			Con_Printf("Could not update saved player formatting.\n");
-		if (rule >= 0 && players[i].selectable && players[i].language < 0)
-			TR_SetWatch(players[i].slot, players[i].name, tr_rules[rule].language, true);
+			TR_UpdateRule(players[i].name, tr_rules[rule].language))
+			formatting_changed = true;
+	}
+	if (formatting_changed && !TR_WriteRules())
+	{
+		memcpy(tr_rules, previous, sizeof(previous));
+		tr_rule_count = prev_count;
+		Con_Printf("Could not update saved player formatting.\n");
+	}
+	for (i = 0; i < count; i++)
+	{
+		int rule;
+		if (!players[i].selectable || !players[i].remembered || players[i].language >= 0) continue;
+		rule = TR_ExactRuleName(players[i].display);
+		if (rule >= 0) TR_SetWatch(players[i].slot, players[i].name, tr_rules[rule].language, true);
 	}
 	q_strlcpy(tr_menu_notice, notice, sizeof(tr_menu_notice));
 	tr_rules_dirty = false;
@@ -1666,6 +1814,7 @@ static qboolean TR_SaveEveryone (int language, qboolean only_new)
 		memcpy(tr_rules, previous, sizeof(previous)); tr_rule_count = saved;
 		TR_MenuNotice("Could not save the translation rules."); return false;
 	}
+	if (added) tr_rules_paused = false;
 	tr_rules_dirty = true;
 	return TR_WatchEveryone(language, only_new);
 }
@@ -1713,15 +1862,26 @@ static qboolean TR_QueueSend (int language, const char *text, qboolean team)
 	if (unavailable) { TR_Notice(unavailable, true); return false; }
 	if (language < 0 || language >= (int)countof(tr_codes) || !text) return false;
 	if (tr_outgoing) { TR_MenuNotice("A translated message is already pending."); return false; }
-	if (SDL_GetTicks() < tr_backoff_until) { TR_Notice("service is temporarily paused.", true); return false; }
+	while (*text == ' ' || *text == '\t') text++;
 	memset(&job, 0, sizeof(job));
 	job.slot = -1; job.language = language; job.outgoing = true; job.team = team; job.priority = 2;
 	job.deadline = SDL_GetTicks() + TR_LIFETIME;
-	if (!TR_FilteredBody(job.original, text, strlen(text)) || TR_Trivial(job.original))
+	if (!TR_FilteredBody(job.original, text, strlen(text)) || !*job.original)
 	{ TR_Notice("enter a readable message of at most 512 characters.", true); return false; }
+	if (TR_Trivial(job.original))
+	{
+		char escaped[TR_TEXT * 2 + 1];
+		if (!TR_EscapeLiteral(escaped, sizeof(escaped), job.original))
+		{ TR_Notice("message exceeds the server chat limit.", true); return false; }
+		if (!TR_SendChat(language, team, escaped, true)) return false;
+		tr_send_id = TR_NextSendId();
+		tr_unchanged++;
+		return true;
+	}
+	if (SDL_GetTicks() < tr_backoff_until) { TR_Notice("service is temporarily paused.", true); return false; }
 	tr_outgoing = TR_Enqueue(&job, NULL, NULL);
 	if (!tr_outgoing) { TR_Notice("could not queue your message.", true); return false; }
-	tr_send_id = job.id;
+	tr_send_id = TR_NextSendId();
 	tr_send_state = TRANSLATE_SEND_PENDING;
 	q_snprintf(tr_send_notice, sizeof(tr_send_notice), team ? "Translating to %s for team..." : "Translating to %s...", tr_languages[language]);
 	return true;
@@ -1760,16 +1920,33 @@ qboolean CL_Translate_Console (const char *line)
 		}
 		if (!q_strcasecmp(language, "off"))
 		{
+			char wanted[MAX_SCOREBOARDNAME + 1];
+			int rule;
 			if (!*p || (*p == '@' && TR_Everyone(p + 1)))
 			{
 				CL_Translate_MenuStopAll(); return true;
 			}
 			if (*p != '@')
 			{ Con_Printf("Use translate off @player, or translate off.\n"); return true; }
-			if (!TR_Live()) { Con_Printf("%s\n", CL_Translate_UnavailableReason()); return true; }
-			slot = TR_FindPlayer(p+1);
-			if (slot < 0) { TR_PlayerMatchError(p+1, slot); return true; }
-			CL_Translate_MenuWatch(slot, cl.scores[slot].name, -1); return true;
+			if (TR_Live())
+			{
+				qboolean exact_match = false;
+				slot = TR_FindPlayerEx(p + 1, &exact_match);
+				if (exact_match)
+				{
+					if (slot >= 0) CL_Translate_MenuWatch(slot, cl.scores[slot].name, -1);
+					else TR_PlayerMatchError(p + 1, slot);
+					return true;
+				}
+				/* An exact saved rule wins over a partial live match (e.g. saved Bob vs live Bobby). */
+				if (TR_PlayerQuery(wanted, sizeof(wanted), p + 1) && (rule = TR_ExactRuleName(wanted)) >= 0)
+				{ CL_Translate_MenuRemovePlayer(-1, tr_rules[rule].name); return true; }
+				if (slot >= 0) { CL_Translate_MenuWatch(slot, cl.scores[slot].name, -1); return true; }
+				TR_PlayerMatchError(p + 1, slot); return true;
+			}
+			if (TR_PlayerQuery(wanted, sizeof(wanted), p + 1) && (rule = TR_ExactRuleName(wanted)) >= 0)
+			{ CL_Translate_MenuRemovePlayer(-1, tr_rules[rule].name); return true; }
+			Con_Printf("%s\n", CL_Translate_UnavailableReason()); return true;
 		}
 		if (!q_strcasecmp(language, "save")) { save = true; target = 0; }
 		else target = TR_Language(language);
@@ -1849,9 +2026,11 @@ static void TR_Completion (const char *partial)
 {
 	cl_translate_player_t players[MAX_SCOREBOARD];
 	char readable_partial[MAXCMDLINE];
-	int i, count;
+	int i, count = 0;
 	int player_arg = 2;
 	qboolean shorthand = Cmd_Argc() >= 2 && Cmd_Argv(1)[0] == '@';
+	qboolean is_off = !shorthand && Cmd_Argc() >= 2 && !q_strcasecmp(Cmd_Argv(1), "off");
+	qboolean has_any = false;
 	if (Cmd_Argc() == 2 && !shorthand)
 	{
 		for (i = 0; i < (int)countof(tr_languages); i++)
@@ -1872,22 +2051,37 @@ static void TR_Completion (const char *partial)
 		if (Cmd_Argc() == 3) Con_AddToTabList("save", partial, NULL, NULL);
 		if (!q_strcasecmp(Cmd_Argv(2), "save")) player_arg = 3;
 	}
-	if (!TR_Live() || (!shorthand && (Cmd_Argc() <= player_arg ||
+	if ((!TR_Live() && !(is_off && tr_rule_count)) || (!shorthand && (Cmd_Argc() <= player_arg ||
 		(Cmd_Argv(player_arg)[0] && Cmd_Argv(player_arg)[0] != '@')))) return;
 	/* The @ prefix is inserted with the name. Existing completion takes the
 	 * entire match, so multiword names need no hand-entered quoting. Use the same
 	 * eligibility as menu activation; completion must never offer a dead end. */
-	count = CL_Translate_MenuPlayers(players, MAX_SCOREBOARD);
+	if (TR_Live()) count = CL_Translate_MenuPlayers(players, MAX_SCOREBOARD);
 	/* Keep @, spaces and digits literal in the shared console Tab matcher. */
 	if (!TR_Readable(readable_partial, sizeof(readable_partial), partial, strlen(partial))) return;
 	for (i = 0; i < count; i++)
-		if (players[i].selectable) { Con_AddToTabList("@everyone", readable_partial, NULL, NULL); break; }
+		if (players[i].selectable) { has_any = true; break; }
+	if (has_any || (is_off && tr_rule_count))
+		Con_AddToTabList("@everyone", readable_partial, NULL, NULL);
 	for (i = 0; i < count; i++)
 	{
 		char name[MAX_SCOREBOARDNAME + 4];
 		if (!players[i].selectable) continue;
 		q_snprintf(name, sizeof(name), q_strcasecmp(players[i].display, "everyone") ? "@%s" : "@\"%s\"", players[i].display);
 		Con_AddToTabList(name, readable_partial, NULL, NULL);
+	}
+	if (is_off && tr_rule_count)
+	{
+		for (i = 0; i < tr_rule_count; i++)
+		{
+			char name[MAX_SCOREBOARDNAME + 4];
+			int j;
+			for (j = 0; j < count; j++)
+				if (players[j].selectable && !q_strcasecmp(players[j].display, tr_rules[i].name)) break;
+			if (j < count) continue;
+			q_snprintf(name, sizeof(name), q_strcasecmp(tr_rules[i].name, "everyone") ? "@%s" : "@\"%s\"", tr_rules[i].name);
+			Con_AddToTabList(name, readable_partial, NULL, NULL);
+		}
 	}
 }
 
