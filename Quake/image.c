@@ -1365,8 +1365,9 @@ qboolean Image_WriteTGA (const char *name, byte *data, int width, int height, in
 {
 	char	pathname[MAX_OSPATH];
 
-	Sys_mkdir (com_gamedir); //if we've switched to a nonexistant gamedir, create it now so we don't crash
-	q_snprintf (pathname, sizeof(pathname), "%s/%s", com_gamedir, name);
+	if ((size_t)q_snprintf (pathname, sizeof(pathname), "%s/%s", com_gamedir, name) >= sizeof(pathname))
+		return false;
+	COM_TryCreatePath (pathname);
 	return Image_WriteTGA_OSPath (pathname, data, width, height, bpp, upsidedown);
 }
 
@@ -2033,8 +2034,9 @@ qboolean Image_WriteJPG (const char *name, byte *data, int width, int height, in
 {
 	char	pathname[MAX_OSPATH];
 
-	Sys_mkdir (com_gamedir); //if we've switched to a nonexistant gamedir, create it now so we don't crash
-	q_snprintf (pathname, sizeof(pathname), "%s/%s", com_gamedir, name);
+	if ((size_t)q_snprintf (pathname, sizeof(pathname), "%s/%s", com_gamedir, name) >= sizeof(pathname))
+		return false;
+	COM_TryCreatePath (pathname);
 	return Image_WriteJPG_OSPath (pathname, data, width, height, bpp, quality, upsidedown);
 }
 
@@ -2088,8 +2090,9 @@ qboolean Image_WritePNG (const char *name, byte *data, int width, int height, in
 {
 	char	pathname[MAX_OSPATH];
 
-	Sys_mkdir (com_gamedir); //if we've switched to a nonexistant gamedir, create it now so we don't crash
-	q_snprintf (pathname, sizeof(pathname), "%s/%s", com_gamedir, name);
+	if ((size_t)q_snprintf (pathname, sizeof(pathname), "%s/%s", com_gamedir, name) >= sizeof(pathname))
+		return false;
+	COM_TryCreatePath (pathname);
 	return Image_WritePNG_OSPath (pathname, data, width, height, bpp, upsidedown,
 		NULL, 0);
 }

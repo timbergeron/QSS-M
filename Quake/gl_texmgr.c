@@ -965,6 +965,7 @@ static void TexMgr_Imagedump_f (void)
 	int bytes;
 	int bpp;
 	qboolean dir_created = false;
+	qboolean failed = false;
 	qboolean want_lmp;
 	time_t systime;
 	struct tm loct;
@@ -1070,33 +1071,45 @@ static void TexMgr_Imagedump_f (void)
 		//lazy-create the dump folder so an empty filter doesn't leave a stamped orphan
 		if (!dir_created)
 		{
-			Sys_mkdir (com_gamedir);
-			Sys_mkdir (dirname);
+			q_snprintf (fullpath, sizeof(fullpath), "%s/", dirname);
+			COM_TryCreatePath (fullpath);
+			if (!(Sys_FileType (dirname) & FS_ENT_DIRECTORY))
+			{
+				Con_Printf ("couldn't create %s\n", subdir);
+				free (buffer);
+				return;
+			}
 			dir_created = true;
 		}
-		q_snprintf (fullpath, sizeof(fullpath), "%s/%s", com_gamedir, imagename);
-		COM_CreatePath (fullpath);
 
 		if (want_lmp)
 		{
 			if (Image_WriteLMP (imagename, buffer, glt->source_width, glt->source_height))
 				count++;
 			else
+			{
 				Con_Printf ("TexMgr_Imagedump_f: Couldn't create %s\n", imagename);
+				failed = true;
+			}
 		}
 		else
 		{
 			if (TexMgr_WriteImageDump (imagename, buffer, glt->width, glt->height, bpp, ext))
 				count++; // woods add filter (ironwail)
 			else
+			{
 				Con_Printf ("TexMgr_Imagedump_f: Couldn't create %s\n", imagename);
+				failed = true;
+			}
 		}
 		free (buffer);
 	}
 
 	if (count == 0)
 	{
-		if (filter)
+		if (failed)
+			Con_Printf ("couldn't dump any textures\n");
+		else if (filter)
 			Con_Printf ("no textures matched '%s'\n", filter);
 		else
 			Con_Printf ("no textures to dump\n");

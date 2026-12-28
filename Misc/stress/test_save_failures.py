@@ -36,6 +36,7 @@ source = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -58,9 +59,17 @@ static char com_gamedir[MAX_OSPATH], console[4096];
 static locdata_t loc = { {1, 2, 3}, "quad", NULL }, *locdata = &loc;
 static int loc_count = 1, reloads;
 static struct { char mapname[64]; } cl = { "dm3" };
+static struct { int state; } cls = { 1 };
+static struct { float value; } cl_contentfilter;
+enum { ca_disconnected, FS_ENT_FILE = 1, FS_ENT_DIRECTORY = 2 };
+#define q_strcasecmp strcasecmp
+#define q_strcasestr strcasestr
+#define TARGAHEADERSIZE 18
+#define Q_memset memset
 static const char *arg = "dm3";
-static int Cmd_Argc(void) { return 2; }
-static const char *Cmd_Argv(int i) { (void)i; return arg; }
+static const char *arg2;
+static int Cmd_Argc(void) { return arg2 ? 3 : 2; }
+static const char *Cmd_Argv(int i) { return i == 2 ? arg2 : arg; }
 static void LOC_LoadLocations(void) { reloads++; }
 static void Con_Printf(const char *fmt, ...) {
     va_list args;
@@ -72,10 +81,44 @@ static void COM_MarkLoadCacheStale(void) {}
 static unsigned long Sys_GetProcessId(void) { return 1; }
 static void Sys_mkdir(const char *path) { (void)path; assert(!"fatal mkdir used by a save"); }
 void COM_TryCreatePath(char *path);
+static int Sys_FileType(const char *path) {
+    struct stat st;
+    return stat(path, &st) ? 0 : S_ISDIR(st.st_mode) ? FS_ENT_DIRECTORY : FS_ENT_FILE;
+}
+
+// imagedump: two textures, pixels from a stub instead of GL, PNG/JPG encoders left out
+enum { SRC_INDEXED = 1, TEXPREF_ALPHA = 1, GL_PACK_ALIGNMENT, GL_TEXTURE_2D, GL_RGBA, GL_RGB, GL_UNSIGNED_BYTE };
+typedef struct gltexture_s {
+    struct gltexture_s *next;
+    char name[64];
+    int source_format, flags;
+    unsigned width, height, source_width, source_height;
+} gltexture_t;
+static gltexture_t tex2 = { NULL, "gfx.wad:conchars", SRC_INDEXED, 0, 64, 64, 64, 64 };
+static gltexture_t tex1 = { &tex2, "maps/dm3.bsp:wall", SRC_INDEXED, 0, 64, 64, 64, 64 };
+static gltexture_t *active_gltextures = &tex1;
+static const char *COM_SkipPath(const char *path) { return path; }
+static void GL_Bind(gltexture_t *glt) { (void)glt; }
+static void glPixelStorei(int a, int b) { (void)a; (void)b; }
+static void glGetTexImage(int t, int l, int f, int y, void *out) { memset(out, 7, 64 * 64 * 3); }
+static byte *TexMgr_LoadIndexedSource(gltexture_t *glt) { return calloc(glt->source_width, glt->source_height); }
+static const char *TexMgr_ImageDump_FormatForArg(const char *a) {
+    return !strcmp(a, "lmp") || !strcmp(a, "tga") || !strcmp(a, "png") || !strcmp(a, "jpg") ? a : NULL;
+}
+qboolean Image_WriteTGA_OSPath (const char *path, byte *data, int width, int height, int bpp, qboolean upsidedown);
+static qboolean Image_WritePNG_OSPath(const char *path, byte *data, int w, int h, int bpp, qboolean u, char *e, size_t n) {
+    return Image_WriteTGA_OSPath(path, data, w, h, bpp, u);
+}
+static qboolean Image_WriteJPG_OSPath(const char *path, byte *data, int w, int h, int bpp, int q, qboolean u) {
+    return Image_WriteTGA_OSPath(path, data, w, h, bpp, u);
+}
 ''' + functions("common.c", "static void COM_TryMkdir (", "static FILE *COM_OpenExclusiveTemp (",
                 "qboolean COM_WriteFile (",
                 "static void COM_CreatePathWith (", "void COM_TryCreatePath (") \
-  + functions("image.c", "qboolean Image_WriteLMP (") \
+  + functions("image.c", "qboolean Image_WriteLMP (", "qboolean Image_WriteTGA (",
+              "qboolean Image_WriteTGA_OSPath (", "qboolean Image_WriteJPG (", "qboolean Image_WritePNG (") \
+  + functions("gl_texmgr.c", "static qboolean TexMgr_WriteImageDump (", "static void TexMgr_SanitizeDumpName (",
+              "static void TexMgr_Imagedump_f (") \
   + functions("location.c", "qboolean TP_SaveLocFile (", "void TP_SaveLocFile_f (") + r'''
 static byte big[200000];
 static long size(const char *name) {
@@ -111,7 +154,17 @@ static void limit(rlim_t bytes) {
     assert(!setrlimit(RLIMIT_FSIZE, &r));
 }
 static void saveloc(void) { console[0] = 0; reloads = 0; TP_SaveLocFile_f(); }
+static void imagedump(const char *format, const char *filter) {
+    const char *old = arg;
+    console[0] = 0;
+    arg = format;
+    arg2 = filter;
+    TexMgr_Imagedump_f();
+    arg = old;
+    arg2 = NULL;
+}
 int main(int argc, char **argv) {
+    static const char *formats[] = { "lmp", "tga", "png", "jpg" };
     char longname[MAX_OSPATH + 8];
     (void)argc;
     signal(SIGXFSZ, SIG_IGN);
@@ -123,6 +176,13 @@ int main(int argc, char **argv) {
     assert(COM_WriteFile("maps/a.ent", big, sizeof(big)) && size("maps/a.ent") == sizeof(big));
     assert(COM_WriteFile("maps/empty.ent", big, 0) && size("maps/empty.ent") == 0);
     assert(Image_WriteLMP("dump/a.lmp", big, 400, 500) && size("dump/a.lmp") == 200008);
+
+    for (int i = 0; i < 4; i++) {
+        imagedump(formats[i], NULL);
+        assert(strstr(console, "dumped 2 textures"));
+        imagedump(formats[i], "nothing");
+        assert(strstr(console, "no textures matched"));
+    }
 
     // files that happen to use a temporary name are never touched, even through a link
     char path[2 * MAX_OSPATH], taken[MAX_OSPATH];
@@ -180,6 +240,10 @@ int main(int argc, char **argv) {
     saveloc();
     assert(strstr(console, "couldn't save") && !strstr(console, "locations saved") && !reloads);
     assert(size("locs/dm3.loc") == before); // the last good save survives
+    for (int i = 0; i < 4; i++) {
+        imagedump(formats[i], NULL);
+        assert(strstr(console, "Couldn't create") && strstr(console, "couldn't dump any") && !strstr(console, "no textures"));
+    }
     limit(1000);
     assert(!COM_WriteFile("big", big, sizeof(big)) && size("big") == -1 && !leftovers());
     assert(!Image_WriteLMP("big.lmp", big, 400, 500) && size("big.lmp") == -1);
@@ -194,6 +258,14 @@ int main(int argc, char **argv) {
         saveloc();
         assert(strstr(console, "couldn't save") && !strstr(console, "locations saved") && !reloads);
         assert(!Image_WriteLMP("dump/a.lmp", big, 1, 1));
+        for (int i = 0; i < 4; i++) {
+            imagedump(formats[i], NULL);
+            assert(!strcmp(strstr(console, "couldn't create"), console) && !strstr(console, "textures"));
+        }
+        // the game folder itself is missing and can't be made
+        strcat(com_gamedir, "/missing");
+        imagedump("tga", NULL);
+        assert(strstr(console, "couldn't create"));
     }
     puts("PASS: save success, failure and missing folder cases");
     return 0;
