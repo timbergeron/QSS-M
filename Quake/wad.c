@@ -69,8 +69,9 @@ void W_LoadWadFile (void) //johnfitz -- filename is now hard-coded for honesty
 {
 	lumpinfo_t		*lump_p;
 	wadinfo_t		*header;
-	int			i;
-	int			infotableofs;
+	unsigned int		i;
+	unsigned int		infotableofs;
+	unsigned int		filelen;
 	const char		*filename = WADFILENAME;
 
 	if (isDedicated)
@@ -97,9 +98,16 @@ void W_LoadWadFile (void) //johnfitz -- filename is now hard-coded for honesty
 			   "or use the -basedir command-line option to specify another directory.%s",
 			   filename, com_basedir, COM_GetMissingPakHint());
 
+	filelen = (unsigned int)com_filesize;	// COM_LoadFile lengths fit an int
 	header = (wadinfo_t *)wad_base;
 
-	if (header->identification[0] != 'W' || header->identification[1] != 'A'
+	if (filelen < sizeof(*header))
+	{
+		Con_Printf ("Wad file %s is too short for its header\n",filename);
+		wad_numlumps = 0;
+		infotableofs = 0;
+	}
+	else if (header->identification[0] != 'W' || header->identification[1] != 'A'
 	 || header->identification[2] != 'D' || header->identification[3] != '2')
 	{
 		Con_Printf ("Wad file %s doesn't have WAD2 id\n",filename);
@@ -111,35 +119,42 @@ void W_LoadWadFile (void) //johnfitz -- filename is now hard-coded for honesty
 		wad_numlumps = LittleLong(header->numlumps);
 		infotableofs = LittleLong(header->infotableofs);
 	}
-	wad_lumps = (lumpinfo_t *)(wad_base + infotableofs);
-	if (infotableofs < 0 || infotableofs+wad_numlumps*sizeof(lumpinfo_t)>(unsigned)com_filesize)
+	if (infotableofs > filelen || wad_numlumps > (filelen - infotableofs) / sizeof(lumpinfo_t))
 	{
 		Con_Printf ("Wad file %s header extends beyond end of file\n",filename);
 		wad_numlumps = 0;
+		infotableofs = 0;
 	}
+	wad_lumps = (lumpinfo_t *)(wad_base + infotableofs);
 
-	for (i=0, lump_p = wad_lumps ; i<(int)wad_numlumps ; i++,lump_p++)
+	for (i=0, lump_p = wad_lumps ; i<wad_numlumps ; i++,lump_p++)
 	{
+		unsigned int	disksize = LittleLong(lump_p->disksize);
+
 		lump_p->filepos = LittleLong(lump_p->filepos);
 		lump_p->size = LittleLong(lump_p->size);
-		if (lump_p->filepos + lump_p->size > com_filesize && !(lump_p->filepos + LittleLong(lump_p->disksize) > com_filesize))
-			lump_p->size = LittleLong(lump_p->disksize);
-		if (lump_p->filepos < 0 || lump_p->size < 0 || lump_p->filepos + lump_p->size > com_filesize)
+		// Subtract rather than add: filepos + size can wrap. A bad lump keeps its name
+		// but loses the bytes it doesn't have, so its users reject it by size.
+		if (lump_p->filepos > filelen)
 		{
-			if (lump_p->filepos > (unsigned)com_filesize || lump_p->size < 0)
-			{
-				Con_Printf ("Wad file %s lump \"%.16s\" begins %u bytes beyond end of wad\n",filename, lump_p->name, (unsigned)(lump_p->filepos - com_filesize));
-				lump_p->filepos = 0;
-				lump_p->size = q_max(0, lump_p->size-lump_p->filepos);
-			}
+			Con_Printf ("Wad file %s lump \"%.16s\" begins %u bytes beyond end of wad\n",filename, lump_p->name, lump_p->filepos - filelen);
+			lump_p->filepos = 0;
+			lump_p->size = 0;
+		}
+		else if (lump_p->size > filelen - lump_p->filepos)
+		{
+			unsigned int	available = filelen - lump_p->filepos;
+
+			if (disksize <= available)
+				lump_p->size = disksize;
 			else
 			{
-				Con_Printf ("Wad file %s lump \"%.16s\" extends %u bytes beyond end of wad (lump size: %u)\n",filename, lump_p->name, (unsigned)((lump_p->filepos + lump_p->size) - com_filesize), lump_p->size);
-				lump_p->size = q_max(0, lump_p->size-lump_p->filepos);
+				Con_Printf ("Wad file %s lump \"%.16s\" extends %u bytes beyond end of wad (lump size: %u)\n",filename, lump_p->name, lump_p->size - available, lump_p->size);
+				lump_p->size = available;
 			}
 		}
 		W_CleanupName (lump_p->name, lump_p->name);	// CAUTION: in-place editing!!! The endian fixups too.
-		if (lump_p->type == TYP_QPIC)
+		if (lump_p->type == TYP_QPIC && lump_p->size >= offsetof(qpic_t, data))
 			SwapPic ( (qpic_t *)(wad_base + lump_p->filepos));
 	}
 }
@@ -160,7 +175,7 @@ static lumpinfo_t	*W_GetLumpinfo (const char *name)
 
 	for (lump_p=wad_lumps, i=0 ; i<(int)wad_numlumps ; i++,lump_p++)
 	{
-		if (!strcmp(clean, lump_p->name))
+		if (!memcmp(clean, lump_p->name, sizeof(clean)))	// zero padded, but 16 character names have no terminator
 			return lump_p;
 	}
 
