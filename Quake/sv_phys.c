@@ -1739,6 +1739,10 @@ void SV_WalkMove (edict_t *ent)
 	VectorCopy (ent->v.origin, oldorg);
 	VectorCopy (ent->v.velocity, oldvel);
 
+	// SV_FlyMove only fills this in when it hits a wall, but can report a block
+	// without one (stuck in a solid, wedged between slopes). A zero normal means
+	// no friction in SV_WallFriction. (QRustyQuake 48d392d)
+	memset (&steptrace, 0, sizeof(steptrace));
 	clip = SV_FlyMove (ent, qcvm->frametime, &steptrace);
 
 	if ( !(clip & 2) )
