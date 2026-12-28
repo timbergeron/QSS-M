@@ -107,13 +107,13 @@ int QSSM_Main(int argc, char *argv[])
 	{	//in kb
 		t = COM_CheckParm("-heapsize") + 1;
 		if (t < com_argc)
-			parms.memsize = Q_atoi(com_argv[t]) * 1024;
+			parms.memsize = Memory_ParseSize (com_argv[t], 1024, INT_MAX);
 	}
 	else if (COM_CheckParm("-mem"))
 	{	//in mb, matching vanilla's arg on dos or linux.
 		t = COM_CheckParm("-mem") + 1;
 		if (t < com_argc)
-			parms.memsize = Q_atoi(com_argv[t]) * 1024*1024;
+			parms.memsize = Memory_ParseSize (com_argv[t], 1024 * 1024, INT_MAX);
 	}
 
 	parms.membase = calloc (1, parms.memsize);

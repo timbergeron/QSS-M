@@ -84,6 +84,7 @@ Zone block
 #endif
 
 void Memory_Init (void *buf, int size);
+int Memory_ParseSize (const char *arg, int unit, int maxsize); // bytes from a command line size, capped at maxsize
 
 void* Q_malloc(size_t size);			// joe  // woods for #iplog
 #ifdef __cplusplus

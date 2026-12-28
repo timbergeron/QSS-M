@@ -35,6 +35,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #define	DYNAMIC_SIZE	(4 * 1024 * 1024) // ericw -- was 512KB (64-bit) / 384KB (32-bit)
 
+#define	MAX_ZONE_SIZE	(512 * 1024 * 1024) // always fits in the hunk, whatever the heap size
+
 #define	ZONEID	0x1d4a11
 #define MINFRAGMENT	64
 
@@ -1162,6 +1164,24 @@ static void Memory_InitZone (memzone_t *zone, int size)
 
 /*
 ========================
+Memory_ParseSize
+
+Reads a command line size given in multiples of unit bytes. The allocators use
+int sizes, so a larger value is capped instead of overflowing.
+========================
+*/
+int Memory_ParseSize (const char *arg, int unit, int maxsize)
+{
+	qboolean	hex = arg[0] == '0' && (arg[1] == 'x' || arg[1] == 'X');
+	long long	units = strtoll (arg, NULL, hex ? 16 : 10);
+
+	if (units <= 0)
+		return 0;
+	return (units > maxsize / unit ? maxsize / unit : (int)units) * unit;
+}
+
+/*
+========================
 Memory_Init
 ========================
 */
@@ -1183,9 +1203,8 @@ void Memory_Init (void *buf, int size)
 	p = COM_CheckParm ("-zone");
 	if (p)
 	{
-		if (p < com_argc-1)
-			zonesize = Q_atoi (com_argv[p+1]) * 1024;
-		else
+		zonesize = p < com_argc-1 ? Memory_ParseSize (com_argv[p+1], 1024, MAX_ZONE_SIZE) : 0;
+		if (!zonesize)
 			Sys_Error ("Memory_Init: you must specify a size in KB after -zone");
 	}
 	mainzone = (memzone_t *) Hunk_AllocName (zonesize, "zone" );

@@ -4908,7 +4908,7 @@ void Host_Init (void)
 	else	minimum_memory = MINIMUM_MEMORY_LEVELPAK;
 
 	if (COM_CheckParm ("-minmemory"))
-		host_parms->memsize = minimum_memory;
+		host_parms->memsize = q_min (host_parms->memsize, minimum_memory); // the heap is already allocated
 
 	if (host_parms->memsize < minimum_memory)
 		Sys_Error ("Only %4.1f megs of memory available, can't execute game", host_parms->memsize / (float)0x100000);
