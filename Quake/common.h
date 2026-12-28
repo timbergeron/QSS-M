@@ -326,6 +326,7 @@ qboolean COM_DownloadPackageNameOkay(const char *filename);
 void COM_DefaultExtension (char *path, const char *extension, size_t len); // woods #locext
 const char *COM_FileGetExtension (const char *in); /* doesn't return NULL */
 void COM_CreatePath (char *path);
+void COM_TryCreatePath (char *path);
 const char *COM_UserRoot (void);
 qboolean COM_BackupsFilePath (char *path, size_t path_size, const char *filename, const char *legacy);
 qboolean ZIP_Extract(const char *zipfile, const char *outdir);
@@ -544,7 +545,7 @@ byte *FSZIP_Inflate(FILE *src, qofs_t srcsize, qofs_t outsize, const char *entry
 
 qboolean COM_OpenPackEntry(const pack_t *pack, const packfile_t *entry, fshandle_t *file);
 
-void COM_WriteFile (const char *filename, const void *data, int len);
+qboolean COM_WriteFile (const char *filename, const void *data, int len);
 int COM_OpenFile (const char *filename, int *handle, unsigned int *path_id);
 int COM_FOpenFile (const char *filename, fshandle_t *file, unsigned int *path_id);
 int COM_FOpenFileCandidates (const char *const *filenames, int count, fshandle_t *file, unsigned int *path_id);

@@ -8906,8 +8906,11 @@ void CL_Entdump_f(void)
 			return;
 		}
 		q_snprintf(full, sizeof(full), "%s/%s", com_gamedir, entfilename);
-		COM_CreatePath(full); /* ensure "<gamedir>/maps/" exists */
-		COM_WriteFile(entfilename, cl.worldmodel->entities, strlen(cl.worldmodel->entities));
+		if (!COM_WriteFile(entfilename, cl.worldmodel->entities, strlen(cl.worldmodel->entities)))
+		{
+			Con_Printf("couldn't save entities to %s\n", entfilename);
+			return;
+		}
 		Con_Printf("saved entities from maps/%s.bsp (%s) to ",
 			cl.mapname, GetBspVersionString(cl.worldmodel->bspversion));
 		Con_LinkPrintf(full, "^m%s^m", entfilename);
@@ -8947,8 +8950,11 @@ void CL_Entdump_f(void)
 			return;
 		}
 		q_snprintf(full, sizeof(full), "%s/%s", com_gamedir, entfilename);
-		COM_CreatePath(full);
-		COM_WriteFile(entfilename, cl.worldmodel->entities, strlen(cl.worldmodel->entities));
+		if (!COM_WriteFile(entfilename, cl.worldmodel->entities, strlen(cl.worldmodel->entities)))
+		{
+			Con_Printf("couldn't save entities to %s\n", entfilename);
+			return;
+		}
 		Con_Printf("saved entities from maps/%s.bsp (%s) to ",
 			cleaned_mapname, GetBspVersionString(cl.worldmodel->bspversion));
 		Con_LinkPrintf(full, "^m%s^m", entfilename);
@@ -9045,7 +9051,6 @@ void CL_Entdump_f(void)
 		return;
 	}
 	q_snprintf(full, sizeof(full), "%s/%s", com_gamedir, entfilename);
-	COM_CreatePath(full);
 
 	// Find the actual length of valid entity text
 	size_t text_length = 0;
@@ -9070,7 +9075,12 @@ void CL_Entdump_f(void)
 		return;
 	}
 
-	COM_WriteFile(entfilename, entities_data, text_length);
+	if (!COM_WriteFile(entfilename, entities_data, text_length))
+	{
+		free(buffer);
+		Con_Printf("couldn't save entities to %s\n", entfilename);
+		return;
+	}
 	Con_Printf("saved entities from %s (%s) to ", bspfilename, bspversion);
 	Con_LinkPrintf(full, "^m%s^m", entfilename);
 	Con_Printf("\n");

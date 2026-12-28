@@ -681,6 +681,7 @@ qboolean TP_SaveLocFile (const char* path, qboolean quiet) // woods #locext
     locdata_t* node;
     char* buf;
     char locname[MAX_OSPATH];
+    qboolean saved;
 
     // Prevents saving of junk data
     if (!loc_count) {
@@ -733,10 +734,15 @@ qboolean TP_SaveLocFile (const char* path, qboolean quiet) // woods #locext
     }
 
     // Write buffer contents to the file using COM_WriteFile.
-    COM_WriteFile(locname, buf, strlen(buf));
+    saved = COM_WriteFile(locname, buf, strlen(buf));
 
     // Free buffer after writing.
     free(buf);
+
+    if (!saved) {
+        Con_Printf("couldn't save locations to %s\n", locname);
+        return false;
+    }
 
     if (!quiet) {
         char fullpath[MAX_OSPATH];
@@ -755,7 +761,8 @@ void TP_SaveLocFile_f (void) // woods #locext
         Con_Printf("saveloc <filename> : save a loc file\n");
         return;
     }
-    TP_SaveLocFile(Cmd_Argv(1), false);
+    if (!TP_SaveLocFile(Cmd_Argv(1), false))
+        return;
 
     if (strstr(Cmd_Argv(1), cl.mapname)) // Reload the locations after saving
       LOC_LoadLocations ();

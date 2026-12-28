@@ -1930,30 +1930,35 @@ Image_WriteLMP -- writes paletted (qpic/lmp) data: width/height header then inde
 */
 qboolean Image_WriteLMP (const char *name, byte *data, int width, int height)
 {
-	int		handle;
+	FILE		*file;
 	char		pathname[MAX_OSPATH];
 	unsigned int	hdr[2];
 	size_t		size;
+	qboolean	ok;
 
-	if (width <= 0 || height <= 0)
+	if (!name || !data || width <= 0 || height <= 0 ||
+		(size_t)width > (size_t)INT_MAX / (size_t)height)
 		return false;
 	size = (size_t)width * (size_t)height;
-	if (size > (size_t)INT_MAX)	//Sys_FileWrite takes int; refuse rather than silently truncate
-		return false;
 
-	Sys_mkdir (com_gamedir);
-	q_snprintf (pathname, sizeof(pathname), "%s/%s", com_gamedir, name);
-	handle = Sys_FileOpenWrite (pathname);
-	if (handle == -1)
+	if ((size_t)q_snprintf (pathname, sizeof(pathname), "%s/%s", com_gamedir, name) >= sizeof(pathname))
+		return false;
+	COM_TryCreatePath (pathname);
+	file = fopen (pathname, "wb");
+	if (!file)
 		return false;
 
 	hdr[0] = LittleLong (width);
 	hdr[1] = LittleLong (height);
-	Sys_FileWrite (handle, hdr, sizeof(hdr));
-	Sys_FileWrite (handle, data, (int)size);
-	Sys_FileClose (handle);
+	ok = fwrite (hdr, 1, sizeof(hdr), file) == sizeof(hdr) &&
+		fwrite (data, 1, size, file) == size;
+	if (fclose (file) != 0)
+		ok = false;
+	if (!ok)
+		remove (pathname);
+	COM_MarkLoadCacheStale ();
 
-	return true;
+	return ok;
 }
 
 //==============================================================================

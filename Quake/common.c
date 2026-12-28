@@ -31,6 +31,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <fcntl.h>
 #include <limits.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #if defined(_WIN32)
 	#include <windows.h>
@@ -2517,32 +2518,126 @@ static void COM_Path_f (void)
 	Con_Printf("\n");
 }
 
+// Sys_mkdir is fatal on failure; a read-only install must still start.
+static void COM_TryMkdir (const char *path)
+{
+	COM_MarkLoadCacheStale ();
+#ifdef _WIN32
+	CreateDirectoryA (path, NULL);
+#else
+	(void) mkdir (path, 0777);
+#endif
+}
+
+// Creates a uniquely named file next to target, never opening one that already
+// exists. A target that is being replaced must be a writable regular file, and
+// passes on its mode.
+static FILE *COM_OpenExclusiveTemp (const char *target, char *temp, size_t tempsize)
+{
+	static unsigned long counter = 0;
+	unsigned long pid = Sys_GetProcessId ();
+	unsigned long now = (unsigned long)time (NULL);
+	FILE	*file;
+	int		attempt, fd;
+#ifndef _WIN32
+	struct stat st;
+	qboolean existed = stat (target, &st) == 0;
+
+	if (existed && (!S_ISREG (st.st_mode) || access (target, W_OK) != 0))
+		return NULL;
+#endif
+
+	for (attempt = 0; attempt < 64; attempt++)
+	{
+		if ((size_t)q_snprintf (temp, tempsize, "%s.tmp-%lu-%lx-%lu", target, pid, now, counter++) >= tempsize)
+			return NULL;
+#ifdef _WIN32
+		fd = _open (temp, _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
+#else
+		fd = open (temp, O_CREAT | O_EXCL | O_WRONLY, existed ? 0600 : 0666);
+#endif
+		if (fd < 0)
+		{
+			if (errno == EEXIST)
+				continue;
+			return NULL;
+		}
+#ifdef _WIN32
+		file = _fdopen (fd, "wb");
+#else
+		if (existed)
+			(void) fchmod (fd, st.st_mode & 0777);
+		file = fdopen (fd, "wb");
+#endif
+		if (!file)
+		{
+#ifdef _WIN32
+			_close (fd);
+#else
+			close (fd);
+#endif
+			remove (temp);
+		}
+		return file;
+	}
+	return NULL;
+}
+
 /*
 ============
 COM_WriteFile
 
-The filename will be prefixed by the current game directory
+The filename will be prefixed by the current game directory. Missing directories
+are created. Returns false, leaving any previous file as it was, if it couldn't
+all be saved.
 ============
 */
-void COM_WriteFile (const char *filename, const void *data, int len)
+qboolean COM_WriteFile (const char *filename, const void *data, int len)
 {
-	int		handle;
-	char	name[MAX_OSPATH];
+	FILE	*file;
+	char	name[MAX_OSPATH], temp[MAX_OSPATH];
+	qboolean ok;
 
-	Sys_mkdir (com_gamedir); //johnfitz -- if we've switched to a nonexistant gamedir, create it now so we don't crash
+	if (len < 0 || (len > 0 && !data) ||
+		(size_t)q_snprintf (name, sizeof(name), "%s/%s", com_gamedir, filename) >= sizeof(name))
+		return false;
 
-	q_snprintf (name, sizeof(name), "%s/%s", com_gamedir, filename);
-
-	handle = Sys_FileOpenWrite (name);
-	if (handle == -1)
+	COM_TryCreatePath (name);
+#ifndef _WIN32
+	{	// replace the file a symlink points to, not the link
+		char *resolved = realpath (name, NULL);
+		if (resolved && q_strlcpy (name, resolved, sizeof(name)) >= sizeof(name))
+		{
+			free (resolved);
+			return false;
+		}
+		free (resolved);
+	}
+#endif
+	file = COM_OpenExclusiveTemp (name, temp, sizeof(temp));
+	if (!file)
 	{
 		Sys_Printf ("COM_WriteFile: failed on %s\n", name);
-		return;
+		return false;
 	}
 
-	Sys_Printf ("COM_WriteFile: %s\n", name);
-	Sys_FileWrite (handle, data, len);
-	Sys_FileClose (handle);
+	ok = fwrite (data, 1, len, file) == (size_t)len;
+	if (fclose (file) != 0) // buffered data can fail to reach the disk here
+		ok = false;
+	if (ok)
+	{
+#ifdef _WIN32
+		ok = MoveFileExA (temp, name, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+		ok = rename (temp, name) == 0;
+#endif
+	}
+	if (!ok)
+		remove (temp);
+	COM_MarkLoadCacheStale ();
+
+	Sys_Printf (ok ? "COM_WriteFile: %s\n" : "COM_WriteFile: failed on %s\n", name);
+	return ok;
 }
 
 /*
@@ -2550,7 +2645,7 @@ void COM_WriteFile (const char *filename, const void *data, int len)
 COM_CreatePath
 ============
 */
-void COM_CreatePath (char *path)
+static void COM_CreatePathWith (char *path, void (*make_dir) (const char *path))
 {
 	char	*ofs;
 
@@ -2564,10 +2659,21 @@ void COM_CreatePath (char *path)
 		{	// create the directory
 			char sep = *ofs;
 			*ofs = 0;
-			Sys_mkdir (path);
+			make_dir (path);
 			*ofs = sep;
 		}
 	}
+}
+
+void COM_CreatePath (char *path)
+{
+	COM_CreatePathWith (path, Sys_mkdir);
+}
+
+// For callers that report a failed save themselves, as Sys_mkdir is fatal.
+void COM_TryCreatePath (char *path)
+{
+	COM_CreatePathWith (path, COM_TryMkdir);
 }
 
 /*
@@ -2582,17 +2688,6 @@ const char *COM_UserRoot (void)
 {
 	return host_parms && host_parms->userdir && host_parms->userdir != host_parms->basedir ?
 		host_parms->userdir : com_basedir;
-}
-
-// Sys_mkdir is fatal on failure; a read-only install must still start.
-static void COM_TryMkdir (const char *path)
-{
-	COM_MarkLoadCacheStale ();
-#ifdef _WIN32
-	CreateDirectoryA (path, NULL);
-#else
-	(void) mkdir (path, 0777);
-#endif
 }
 
 /*
