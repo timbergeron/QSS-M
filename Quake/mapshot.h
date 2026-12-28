@@ -57,6 +57,10 @@ void Mapshot_CurrentGameDir (char *destination, size_t destination_size);
 qboolean Mapshot_ResolveURL (const char *map, const char *gamedir,
 	char *url, size_t url_size);
 
+// True while that probe may still answer shortly, rather than being settled or
+// backing off after a failure.
+qboolean Mapshot_URLPending (const char *map, const char *gamedir);
+
 // Overlay path.  Returns NULL until a drawable image is on disk and uploaded.
 qpic_t *Mapshot_ResolvePic (const char *map);
 

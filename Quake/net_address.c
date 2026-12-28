@@ -488,6 +488,64 @@ qboolean NET_EndpointEqual(const net_endpoint_t *first, const net_endpoint_t *se
 	return q_strcasecmp(first->host, second->host) == 0;
 }
 
+static qboolean NET_IPv4IsPublic(int a, int b)
+{
+	return !(a == 0 || a == 10 || a == 127 || a >= 224 ||
+		(a == 100 && b >= 64 && b <= 127) ||	/* carrier NAT, Tailscale */
+		(a == 169 && b == 254) ||
+		(a == 172 && b >= 16 && b <= 31) ||
+		(a == 192 && b == 168));
+}
+
+static qboolean NET_DomainIsPublic(const char *host)
+{
+	static const char *const local_suffixes[] =
+		{ ".local", ".localhost", ".localdomain", ".lan", ".home", ".internal", ".home.arpa" };
+	size_t len = strlen(host), i;
+
+	if (!strchr(host, '.'))
+		return false;
+	for (i = 0; i < Q_COUNTOF(local_suffixes); i++)
+	{
+		size_t suffix_len = strlen(local_suffixes[i]);
+
+		if (len > suffix_len && !q_strcasecmp(host + len - suffix_len, local_suffixes[i]))
+			return false;
+	}
+	return true;
+}
+
+qboolean NET_EndpointIsPublic(const net_endpoint_t *endpoint)
+{
+	char address[MAX_SERVER_ADDRESS_LEN];
+	char scope[MAX_SERVER_ADDRESS_LEN];
+	unsigned short groups[8];
+	int octets[4];
+	int i;
+
+	if (!endpoint)
+		return false;
+	switch (endpoint->kind)
+	{
+	case NET_HOST_IPV4:
+		return NET_ParseIPv4Octets(endpoint->host, octets) &&
+			NET_IPv4IsPublic(octets[0], octets[1]);
+	case NET_HOST_IPV6:
+		if (!NET_SplitIPv6Scope(endpoint->host, address, sizeof(address), scope, sizeof(scope)) ||
+			!NET_ParseIPv6Groups(address, groups))
+			return false;
+		for (i = 0; i < 5 && !groups[i]; i++)
+			;
+		if (i == 5 && groups[5] == 0xffff)
+			return NET_IPv4IsPublic(groups[6] >> 8, groups[6] & 0xff);
+		return (groups[0] & 0xe000) == 0x2000;	/* global unicast */
+	case NET_HOST_DNS:
+		return NET_DomainIsPublic(endpoint->host);
+	default:
+		return false;
+	}
+}
+
 qboolean NET_ValidIP(const char *address)
 {
 	net_endpoint_t endpoint;
@@ -517,8 +575,23 @@ qboolean Valid_Domain(const char *address)
 #ifndef NDEBUG
 void NET_Address_RunSelfTests(void)
 {
+	static const char *const public_hosts[] = {
+		"8.8.8.8", "100.63.0.1", "100.128.0.1", "172.15.0.1:26000", "172.32.0.1",
+		"192.169.0.1", "223.1.1.1", "[2600:1f18::1]:26000", "[::ffff:8.8.8.8]",
+		"denver.quakeone.com:26000" };
+	static const char *const local_hosts[] = {
+		"0.0.0.0", "10.1.2.3", "127.0.0.1:26000", "100.64.0.1", "169.254.3.4",
+		"172.16.0.1", "172.31.255.1:27500", "192.168.0.5", "224.0.0.1", "[::]", "[::1]:26000",
+		"[fe80::1%en0]", "[fd12::1]", "[ff02::1]", "[::ffff:192.168.0.5]",
+		"localhost:26000", "mybox", "mybox.local", "quake.home.arpa" };
 	net_endpoint_t a, b;
 	char text[MAX_SERVER_ADDRESS_LEN];
+	size_t i;
+
+	for (i = 0; i < Q_COUNTOF(public_hosts); i++)
+		SDL_assert(NET_ParseEndpoint(public_hosts[i], 26000, &a) && NET_EndpointIsPublic(&a));
+	for (i = 0; i < Q_COUNTOF(local_hosts); i++)
+		SDL_assert(NET_ParseEndpoint(local_hosts[i], 26000, &a) && !NET_EndpointIsPublic(&a));
 
 	SDL_assert(NET_ParseEndpoint("192.168.001.010", 26000, &a));
 	SDL_assert(a.kind == NET_HOST_IPV4 && !strcmp(a.host, "192.168.1.10"));

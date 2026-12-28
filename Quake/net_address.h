@@ -30,6 +30,9 @@ qboolean NET_ParseEndpoint(const char *text, int default_port, net_endpoint_t *e
 qboolean NET_FormatEndpoint(const net_endpoint_t *endpoint, qboolean include_port,
 	char *output, size_t output_size);
 qboolean NET_EndpointEqual(const net_endpoint_t *first, const net_endpoint_t *second);
+/* False for loopback, private, link-local and other addresses, or names, that
+ * mean nothing outside the local network. */
+qboolean NET_EndpointIsPublic(const net_endpoint_t *endpoint);
 qboolean NET_ValidIP(const char *address);
 qboolean NET_ValidDomain(const char *address);
 

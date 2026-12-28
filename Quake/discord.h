@@ -39,6 +39,16 @@ typedef enum
 	DISCORD_COMMUNITY_ERROR
 } discord_community_status_t;
 
+typedef enum
+{
+	DISCORD_PRESENCE_STATUS_OFF,
+	DISCORD_PRESENCE_STATUS_IDLE,		// nothing to show in this mode right now
+	DISCORD_PRESENCE_STATUS_NOT_FOUND,
+	DISCORD_PRESENCE_STATUS_CONNECTING,
+	DISCORD_PRESENCE_STATUS_CONNECTED,
+	DISCORD_PRESENCE_STATUS_REJECTED
+} discord_presence_status_t;
+
 extern cvar_t cl_discord_presence;
 extern cvar_t con_notifydiscord;
 extern cvar_t con_notifydiscord_joins;
@@ -57,6 +67,8 @@ qboolean Discord_WantsJoins (void);
 qboolean Discord_NotifyJoin (const char *title, const char *players, unsigned int id);
 discord_test_status_t Discord_NotifyTest (void);
 discord_test_status_t Discord_NotifyTestStatus (int *http_code);
+
+discord_presence_status_t Discord_PresenceStatus (void);
 
 void Discord_CommunityRefresh (void);
 discord_community_status_t Discord_CommunityStatus (int *online_count);

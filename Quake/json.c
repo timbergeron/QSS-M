@@ -19,7 +19,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "json.h"
-#include "json.h"
 
 // https://github.com/zserge/jsmn
 #define JSMN_PARENT_LINKS
@@ -279,7 +278,7 @@ const jsonentry_t *JSON_Find (const jsonentry_t *entry, const char *name, jsonty
 		return NULL;
 	for (entry = entry->firstchild; entry; entry = entry->next)
 	{
-		if (!entry->string || !entry->firstchild)
+		if (entry->type != JSON_STRING || !entry->firstchild) // the parser lets other types be keys
 			continue;
 		if (strcmp (entry->string, name) != 0)
 			continue;

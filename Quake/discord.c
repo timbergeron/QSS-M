@@ -12,6 +12,7 @@ of the License, or (at your option) any later version.
 #include "mapshot.h"
 #include "net_curl.h"
 #include "json.h"
+#include "net_ws.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -31,7 +32,7 @@ of the License, or (at your option) any later version.
 	DISCORD IPC TRANSPORT
 
 	Bounded, nonblocking local IPC to the Discord client: unix sockets on
-	macOS/Linux, named pipes on Windows. No inbound JSON is parsed.
+	macOS/Linux, named pipes on Windows. Replies are only read for errors.
 
 ==============================================================================
 */
@@ -77,6 +78,8 @@ typedef struct
 } discord_ipc_connection_t;
 
 static discord_ipc_connection_t discord_ipc;
+
+static qboolean DiscordPresence_HandleReply(uint32_t opcode, const byte *payload, size_t length);
 
 static uint32_t DiscordIPC_ReadLE32(const byte *data)
 {
@@ -284,9 +287,36 @@ static qboolean DiscordIPC_TryUnixRoot(const char *root, const char *subdirector
 
 static qboolean DiscordIPC_TryUnixRootVariants(const char *root)
 {
-	return DiscordIPC_TryUnixRoot(root, NULL) ||
-		DiscordIPC_TryUnixRoot(root, "app/com.discordapp.Discord") ||
-		DiscordIPC_TryUnixRoot(root, "snap.discord");
+	/* Where sandboxed Linux clients put their socket. */
+	static const char *const subdirectories[] =
+	{
+		"app/com.discordapp.Discord",
+		"app/com.discordapp.DiscordCanary",
+		"app/com.discordapp.DiscordPTB",
+		"app/dev.vencord.Vesktop",
+		".flatpak/dev.vencord.Vesktop/xdg-run",
+		"snap.discord",
+		"snap.discord-canary",
+		"snap.discord-ptb"
+	};
+	char path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+	size_t i;
+	int length;
+
+	if (!root || !root[0])
+		return false;
+	if (DiscordIPC_TryUnixRoot(root, NULL))
+		return true;
+	for (i = 0; i < Q_COUNTOF(subdirectories); ++i)
+	{
+		/* One check per client that isn't installed, not one per socket. */
+		length = q_snprintf(path, sizeof(path), "%s/%s", root, subdirectories[i]);
+		if (length < 0 || (size_t)length >= sizeof(path) || access(path, X_OK) != 0)
+			continue;
+		if (DiscordIPC_TryUnixRoot(root, subdirectories[i]))
+			return true;
+	}
+	return false;
 }
 
 static qboolean DiscordIPC_OpenPlatform(void)
@@ -432,7 +462,10 @@ static void DiscordIPC_ParseFrames(void)
 		if (discord_ipc.read_length < frame_length)
 			return;
 
-		if (opcode == DISCORD_IPC_OP_CLOSE)
+		if ((opcode == DISCORD_IPC_OP_CLOSE || opcode == DISCORD_IPC_OP_FRAME) &&
+			!DiscordPresence_HandleReply(opcode,
+				discord_ipc.read_buffer + DISCORD_IPC_HEADER_SIZE, payload_length) &&
+			(opcode == DISCORD_IPC_OP_CLOSE || discord_ipc.state == DISCORD_IPC_HANDSHAKE))
 		{
 			DiscordIPC_Disconnect();
 			return;
@@ -602,9 +635,19 @@ static unsigned int DiscordIPC_ProcessId(void)
 #define DISCORD_PRESENCE_SNAPSHOT_INTERVAL 1.0
 #define DISCORD_PRESENCE_SEND_INTERVAL 5.0
 #define DISCORD_PRESENCE_RETRY_INITIAL 0.5
-#define DISCORD_PRESENCE_RETRY_MAX 60.0
+#define DISCORD_PRESENCE_RETRY_MAX 15.0
 #define DISCORD_PRESENCE_HANDSHAKE_TIMEOUT 5.0
 #define DISCORD_PRESENCE_CLEAR_TIMEOUT 1.0
+/* The last activity stays up through a load this long: past it, "all" says
+ * what it is waiting for and "connected" takes the activity down. */
+#define DISCORD_PRESENCE_LOAD_GRACE_ALL 2.5
+#define DISCORD_PRESENCE_LOAD_GRACE_CONNECTED 15.0
+#define DISCORD_PRESENCE_LOAD_MAX_STEP 0.25
+#define DISCORD_PRESENCE_UNFOCUSED_GRACE 20.0
+/* A new map waits this long for its artwork, or the logo would go out first
+ * and hold the artwork back for a whole send interval. */
+#define DISCORD_PRESENCE_ARTWORK_WAIT 1.5
+#define DISCORD_PRESENCE_ARTWORK_POLL 0.1
 
 extern Uint64 maptime;
 extern char lastmphost[NET_NAMELEN];
@@ -630,6 +673,8 @@ typedef struct
 	char small_image[301];
 	char small_text[128];
 	int64_t start_timestamp;
+	int party_size;	/* 0 for no party */
+	int party_max;
 } discord_presence_snapshot_t;
 
 typedef struct
@@ -650,6 +695,16 @@ typedef struct
 	qboolean warned_application_id;
 	qboolean was_ready;
 	qboolean hidden_cleared;
+	qboolean rejected;
+	qboolean loading;
+	qboolean unfocused;
+	double load_time;
+	double last_frame;
+	double unfocused_since;
+	double artwork_deadline;
+	char artwork_map[sizeof(cl.mapname)];
+	discord_presence_kind_t last_kind;
+	Uint64 last_maptime;
 	double next_ipc_pump;
 	double next_retry;
 	double retry_delay;
@@ -688,7 +743,9 @@ static discord_presence_mode_t DiscordPresence_GetMode(void)
 
 static discord_presence_kind_t DiscordPresence_CurrentKind(void)
 {
-	if (cls.state == ca_disconnected)
+	/* The title screen's demo reel is still the main menu. */
+	if (cls.state == ca_disconnected ||
+		(cls.demoplayback && cls.demoreelplayback))
 		return DISCORD_PRESENCE_MENU;
 	if (cls.signon != SIGNONS)
 		return DISCORD_PRESENCE_CONNECTING;
@@ -751,8 +808,79 @@ static void DiscordPresence_CopyASCII(char *destination, size_t destination_size
 	destination[written] = '\0';
 }
 
+/* Discord answers an activity or handshake it won't take with an ERROR event, or
+ * closes the connection. Returns false if this is one of those. */
+static qboolean DiscordPresence_HandleReply(uint32_t opcode, const byte *payload,
+	size_t length)
+{
+	char *text = (char *)malloc(length + 1);
+	json_t *json = NULL;
+	const char *event, *message;
+	const double *code;
+	const jsonentry_t *root, *data;
+	char clean[256];
+
+	if (text)
+	{
+		memcpy(text, payload, length);
+		text[length] = '\0';
+		json = JSON_Parse(text);
+		free(text);
+	}
+	root = json ? json->root : NULL; /* a close need not say why */
+
+	event = JSON_FindString(root, "evt");
+	discord_presence.rejected = opcode == DISCORD_IPC_OP_CLOSE ||
+		(event && !strcmp(event, "ERROR"));
+	if (discord_presence.rejected)
+	{
+		data = opcode == DISCORD_IPC_OP_CLOSE ? root :
+			JSON_Find(root, "data", JSON_OBJECT);
+		code = JSON_FindNumber(data, "code");
+		message = JSON_FindString(data, "message");
+		DiscordPresence_CopyASCII(clean, sizeof(clean), message);
+		Con_DPrintf("Discord Presence %s: %s (%g)\n",
+			opcode == DISCORD_IPC_OP_CLOSE ? "closed by Discord" : "request rejected",
+			clean[0] ? clean : "no reason given", code ? *code : 0.0);
+	}
+	JSON_Free(json);
+	return !discord_presence.rejected;
+}
+
+static void DiscordAlert_CleanText(char *destination, size_t destination_size,
+	const char *source);
+
+#define DISCORD_PRESENCE_MAX_MAP_TITLE 48
+
+/* "The Bad Place (dm4)", or just "dm4" if the map has no title worth showing. */
+static void DiscordPresence_BuildMapLabel(char *destination,
+	size_t destination_size, const char *map)
+{
+	char title[DISCORD_PRESENCE_MAX_MAP_TITLE + 2];
+	const char *source = cl.levelname;
+
+	if (source[0] == '$')
+		source = LOC_GetString(source);
+	DiscordAlert_CleanText(title, sizeof(title), source);
+	if (strlen(title) > DISCORD_PRESENCE_MAX_MAP_TITLE)
+	{
+		/* Credits often follow the title on lines of their own. */
+		char line[sizeof(cl.levelname)];
+
+		source += strspn(source, "\1\2 \t\r\n");
+		q_strlcpy(line, source, sizeof(line));
+		line[strcspn(line, "\r\n")] = '\0';
+		DiscordAlert_CleanText(title, sizeof(title), line);
+	}
+	if (!title[0] || title[0] == '$' || !q_strcasecmp(title, map) ||
+		strlen(title) > DISCORD_PRESENCE_MAX_MAP_TITLE)
+		q_strlcpy(destination, map, destination_size);
+	else
+		q_snprintf(destination, destination_size, "%s (%s)", title, map);
+}
+
 static void DiscordPresence_BuildArtwork(discord_presence_snapshot_t *snapshot,
-	discord_presence_kind_t kind, const char *map)
+	discord_presence_kind_t kind, const char *map, const char *map_label)
 {
 	char gamedir[MAX_QPATH];
 	char url[sizeof(snapshot->large_image)];
@@ -766,10 +894,32 @@ static void DiscordPresence_BuildArtwork(discord_presence_snapshot_t *snapshot,
 		return;
 	q_strlcpy(snapshot->large_image, url, sizeof(snapshot->large_image));
 	DiscordPresence_CopyASCII(snapshot->large_text,
-		sizeof(snapshot->large_text), map);
+		sizeof(snapshot->large_text), map_label);
 	q_strlcpy(snapshot->small_image, QSSM_DISCORD_LARGE_IMAGE,
 		sizeof(snapshot->small_image));
 	q_strlcpy(snapshot->small_text, "QSS-M", sizeof(snapshot->small_text));
+}
+
+/* True while a map that just started should wait for its artwork. */
+static qboolean DiscordPresence_AwaitArtwork(double now, discord_presence_kind_t kind)
+{
+	char gamedir[MAX_QPATH];
+
+	if (kind == DISCORD_PRESENCE_MENU || kind == DISCORD_PRESENCE_CONNECTING)
+	{
+		discord_presence.artwork_map[0] = '\0';
+		return false;
+	}
+	if (strcmp(discord_presence.artwork_map, cl.mapname))
+	{
+		q_strlcpy(discord_presence.artwork_map, cl.mapname,
+			sizeof(discord_presence.artwork_map));
+		discord_presence.artwork_deadline = now + DISCORD_PRESENCE_ARTWORK_WAIT;
+	}
+	if (now >= discord_presence.artwork_deadline)
+		return false;
+	Mapshot_CurrentGameDir(gamedir, sizeof(gamedir));
+	return Mapshot_URLPending(cl.mapname, gamedir);
 }
 
 static const char *Discord_ModeLabel(const char *mode)
@@ -963,7 +1113,7 @@ static void DiscordPresence_BuildModLabel(char *destination,
 		return;
 	destination[0] = '\0';
 
-	if (cls.state == ca_connected)
+	if (cls.state == ca_connected && !cls.demoreelplayback)
 	{
 		/* Prefer explicit server metadata and legacy runtime signatures. */
 		Info_GetKey(cl.serverinfo, "mod", mod, sizeof(mod));
@@ -1037,36 +1187,45 @@ static void DiscordPresence_SetDetails(discord_presence_snapshot_t *snapshot,
 		q_strlcpy(snapshot->details, activity, sizeof(snapshot->details));
 }
 
+/* Discord shows this after the state line, as "(5 of 16)". It rejects the whole
+ * activity if the size is 0, as when everyone is spectating, or over the max. */
 static void DiscordPresence_AddPlayerCount(discord_presence_snapshot_t *snapshot)
 {
-	char details[sizeof(snapshot->details)];
+	int players = CL_CountPlayers(NULL);
 
-	q_strlcpy(details, snapshot->details, sizeof(details));
-	q_snprintf(snapshot->details, sizeof(snapshot->details), "%s (%d/%d)",
-		details, CL_CountPlayers(NULL), cl.maxclients);
+	if (players < 1 || cl.maxclients <= 1 || players > cl.maxclients)
+		return;
+	snapshot->party_size = players;
+	snapshot->party_max = cl.maxclients;
 }
 
-/* Appends " @ <server>" to the details line for networked games. Uses the
- * address the player connected to (lastmphost) so it reads as the recognizable
- * name they typed - e.g. "denver.quakeone.com" - falling back to the resolved
- * address, and is skipped entirely for local servers. */
+/* Appends " @ <server>" to the details line, as the name the window title uses.
+ * Servers on this machine or a private network are left out: their address is
+ * no use to anyone else, and says something about the player's network. */
 static void DiscordPresence_AddServerAddress(discord_presence_snapshot_t *snapshot)
 {
-	char requested[NET_NAMELEN] = "", resolved[64] = "";
+	char address[MAX_SERVER_ADDRESS_LEN], display[MAX_SERVER_ADDRESS_LEN];
 	char details[sizeof(snapshot->details)];
-	const char *address;
+	const char *resolved, *source;
+	net_endpoint_t endpoint;
 
-	DiscordPresence_CopyASCII(requested, sizeof(requested), lastmphost);
-	if (!q_strcasecmp(requested, "local") || !q_strcasecmp(requested, "localhost"))
+	if (sv.active)
+		return;
+	resolved = cls.netcon ? NET_QSocketGetResolvedAddressString(cls.netcon) : "";
+	if (NET_ParseEndpoint(resolved, net_hostport, &endpoint) &&
+		!NET_EndpointIsPublic(&endpoint))
 		return;
 
-	DiscordPresence_CopyASCII(resolved, sizeof(resolved),
-		cls.netcon ? NET_QSocketGetResolvedAddressString(cls.netcon) : NULL);
-
-	address = requested[0] ? requested : resolved;
-	if (!address[0])
+	source = lastmphost[0] ? lastmphost : resolved;
+	source += NET_WebSocketSchemeLength(source, NULL);
+	q_strlcpy(address, source, sizeof(address));
+	address[strcspn(address, "/?#")] = '\0';	/* a URL's path isn't for sharing */
+	if (!NET_ParseEndpoint(address, net_hostport, &endpoint) ||
+		!NET_EndpointIsPublic(&endpoint))
 		return;
+	NET_HostnameCache_FormatDisplay(address, net_hostport, display, sizeof(display));
 
+	DiscordPresence_CopyASCII(address, sizeof(address), display);
 	q_strlcpy(details, snapshot->details, sizeof(details));
 	q_snprintf(snapshot->details, sizeof(snapshot->details), "%s @ %s",
 		details, address);
@@ -1108,6 +1267,8 @@ static void DiscordPresence_BuildMultiplayer(discord_presence_snapshot_t *snapsh
 
 	if (mod_label[0] && mode_label)
 		q_snprintf(snapshot->details, sizeof(snapshot->details), "%s - %s", mod_label, mode_label);
+	else if (mod_label[0] && !mod_label[1]) /* too short for Discord alone */
+		q_snprintf(snapshot->details, sizeof(snapshot->details), "Multiplayer - %s", mod_label);
 	else if (mod_label[0])
 		q_strlcpy(snapshot->details, mod_label, sizeof(snapshot->details));
 	else if (mode_label)
@@ -1125,15 +1286,59 @@ static void DiscordPresence_BuildMultiplayer(discord_presence_snapshot_t *snapsh
 		q_strlcpy(snapshot->state, map, sizeof(snapshot->state));
 }
 
-/* True when the game window is not the active foreground one: either minimized
- * or a windowed instance sitting in the background. Input focus (not the
- * mouse-or-input test) is the deciding signal - a backgrounded window can keep
- * mouse focus while the cursor hovers over it, so only keyboard/input focus
- * reliably marks the active window. While hidden the presence activity is
- * cleared entirely rather than shown with a marker. */
-static qboolean DiscordPresence_WindowHidden(void)
+/* Runs every frame, connected to Discord or not, to time how long the game has
+ * been loading and out of focus. Input focus is the deciding signal: a window in
+ * the background can keep mouse focus while the cursor hovers over it. */
+static void DiscordPresence_UpdateTimers(double now, discord_presence_kind_t kind)
 {
-	return VID_IsMinimized() || !VID_HasInputFocus();
+	qboolean loading = kind == DISCORD_PRESENCE_CONNECTING;
+	qboolean unfocused = VID_IsMinimized() || !VID_HasInputFocus();
+
+	/* Reading a map blocks for seconds and then takes a few frames to finish
+	 * signing on, so count frames that ran rather than time that passed. */
+	if (!loading || !discord_presence.loading)
+		discord_presence.load_time = 0;
+	else
+		discord_presence.load_time += CLAMP(0.0, now - discord_presence.last_frame,
+			DISCORD_PRESENCE_LOAD_MAX_STEP);
+	discord_presence.loading = loading;
+	discord_presence.last_frame = now;
+
+	if (unfocused && !discord_presence.unfocused)
+		discord_presence.unfocused_since = now;
+	discord_presence.unfocused = unfocused;
+
+	/* What was waiting to be sent is about the last map, or the last server. It
+	 * would only use up the send interval that the new one needs. */
+	if (kind != discord_presence.last_kind || maptime != discord_presence.last_maptime)
+	{
+		discord_presence.last_kind = kind;
+		discord_presence.last_maptime = maptime;
+		discord_presence.have_pending = false;
+		discord_presence.next_snapshot = 0;
+	}
+}
+
+/* True while the last activity should stay up through a load. */
+static qboolean DiscordPresence_HoldForLoad(discord_presence_mode_t mode)
+{
+	if (!discord_presence.loading)
+		return false;
+	if (mode == DISCORD_PRESENCE_MODE_ALL)
+		return discord_presence.load_time < DISCORD_PRESENCE_LOAD_GRACE_ALL;
+
+	/* Leaving a server for a demo or single player is not a map change. */
+	return mode == DISCORD_PRESENCE_MODE_CONNECTED && discord_presence.enabled &&
+		!cls.demoplayback && !(sv.active && svs.maxclients <= 1) &&
+		discord_presence.load_time < DISCORD_PRESENCE_LOAD_GRACE_CONNECTED;
+}
+
+/* Out of focus for long enough to count as away, rather than a quick look at
+ * another window (often Discord itself). */
+static qboolean DiscordPresence_Away(double now)
+{
+	return discord_presence.unfocused && now - discord_presence.unfocused_since >=
+		DISCORD_PRESENCE_UNFOCUSED_GRACE;
 }
 
 /* True when the local player is typing a chat message. Reuses the same "chat"
@@ -1144,13 +1349,14 @@ static qboolean DiscordPresence_LocalPlayerTyping(void)
 {
 	char chat[8];
 
-	if (cls.state != ca_connected || cls.signon != SIGNONS || cls.demoplayback)
+	if (cls.state != ca_connected || cls.signon != SIGNONS || cls.demoplayback ||
+		cl.maxclients <= 1)
 		return false;
 	Info_GetKey(cls.userinfo, "chat", chat, sizeof(chat));
 	return atoi(chat) == CIF_CHAT;
 }
 
-/* Appends a bracketed status marker (e.g. "[Minimized]", "[Typing]") to the
+/* Appends a bracketed status marker (e.g. "[Away]", "[Typing]") to the
  * state line. Baked into the snapshot before the Frame memcmp so the marker
  * appears/disappears like any other state change. */
 static void DiscordPresence_AppendStateMarker(discord_presence_snapshot_t *snapshot,
@@ -1171,19 +1377,31 @@ static void DiscordPresence_BuildSnapshot(discord_presence_snapshot_t *snapshot)
 {
 	discord_presence_kind_t kind = DiscordPresence_CurrentKind();
 	char map[sizeof(cl.mapname)];
+	char map_label[128];
 	char mod_label[128];
 
 	memset(snapshot, 0, sizeof(*snapshot));
 	DiscordPresence_CopyASCII(map, sizeof(map), cl.mapname);
 	DiscordPresence_BuildModLabel(mod_label, sizeof(mod_label));
-	DiscordPresence_BuildArtwork(snapshot, kind, map);
-	if (!map[0])
-		q_strlcpy(map, "Unknown map", sizeof(map));
+	DiscordPresence_BuildMapLabel(map_label, sizeof(map_label), map);
+	DiscordPresence_BuildArtwork(snapshot, kind, map, map_label);
+	if (!map[0] || !map[1])
+	{
+		/* Discord rejects text of a single character. */
+		if (map[0] && !strcmp(map, map_label))
+			q_snprintf(map_label, sizeof(map_label), "Map %s", map);
+		else if (!map[0])
+			q_strlcpy(map_label, "Unknown map", sizeof(map_label));
+		q_strlcpy(map, map_label, sizeof(map));
+		if (snapshot->large_text[0])
+			q_strlcpy(snapshot->large_text, map_label, sizeof(snapshot->large_text));
+	}
 
 	if (kind == DISCORD_PRESENCE_MENU || kind == DISCORD_PRESENCE_CONNECTING)
 	{
 		DiscordPresence_SetDetails(snapshot,
-			kind == DISCORD_PRESENCE_MENU ? "Main Menu" : "Connecting", mod_label);
+			kind == DISCORD_PRESENCE_MENU ? "Main Menu" :
+			(sv.active || cls.demoplayback) ? "Loading" : "Connecting", mod_label);
 		discord_presence.timestamp_start = 0;
 		discord_presence.timestamp_maptime = 0;
 		return;
@@ -1191,17 +1409,17 @@ static void DiscordPresence_BuildSnapshot(discord_presence_snapshot_t *snapshot)
 	if (kind == DISCORD_PRESENCE_DEMO)
 	{
 		DiscordPresence_SetDetails(snapshot, "Watching a Demo", mod_label);
-		q_strlcpy(snapshot->state, map, sizeof(snapshot->state));
+		q_strlcpy(snapshot->state, map_label, sizeof(snapshot->state));
 	}
 	else if (kind == DISCORD_PRESENCE_SINGLE_PLAYER)
 	{
 		DiscordPresence_SetDetails(snapshot, "Single Player", mod_label);
-		q_strlcpy(snapshot->state, map, sizeof(snapshot->state));
+		q_strlcpy(snapshot->state, map_label, sizeof(snapshot->state));
 	}
 	else if (kind == DISCORD_PRESENCE_COOP)
 	{
 		DiscordPresence_SetDetails(snapshot, "Co-op", mod_label);
-		q_strlcpy(snapshot->state, map, sizeof(snapshot->state));
+		q_strlcpy(snapshot->state, map_label, sizeof(snapshot->state));
 		DiscordPresence_AddPlayerCount(snapshot);
 		DiscordPresence_AddServerAddress(snapshot);
 	}
@@ -1213,7 +1431,8 @@ static void DiscordPresence_BuildSnapshot(discord_presence_snapshot_t *snapshot)
 	}
 	if (!cls.demoplayback && cl.intermission)
 		q_snprintf(snapshot->state, sizeof(snapshot->state),
-			"Intermission - %s", map);
+			"Intermission - %s",
+			kind == DISCORD_PRESENCE_MULTIPLAYER ? map : map_label);
 
 	snapshot->start_timestamp = DiscordPresence_MapStartTimestamp(kind);
 }
@@ -1306,6 +1525,12 @@ static qboolean DiscordPresence_BuildJSON(const discord_presence_snapshot_t *sna
 		DiscordJSON_Append(&writer, number);
 		DiscordJSON_Append(&writer, "}");
 	}
+	if (snapshot->party_size > 0)
+	{
+		q_snprintf(number, sizeof(number), ",\"party\":{\"size\":[%d,%d]}",
+			snapshot->party_size, snapshot->party_max);
+		DiscordJSON_Append(&writer, number);
+	}
 	DiscordJSON_Append(&writer, ",\"assets\":{\"large_image\":");
 	DiscordJSON_AppendString(&writer, snapshot->large_image);
 	if (snapshot->large_text[0])
@@ -1358,6 +1583,8 @@ static void DiscordPresence_ScheduleRetry(double now)
 {
 	DiscordIPC_Disconnect();
 	discord_presence.was_ready = false;
+	discord_presence.rejected = false;
+	discord_presence.artwork_map[0] = '\0';
 	discord_presence.have_sent = false;
 	discord_presence.have_pending = false;
 	discord_presence.next_snapshot = 0;
@@ -1371,6 +1598,8 @@ static void DiscordPresence_FinishDisable(void)
 {
 	DiscordIPC_Disconnect();
 	discord_presence.enabled = false;
+	discord_presence.rejected = false;
+	discord_presence.artwork_map[0] = '\0';
 	discord_presence.disabling = false;
 	discord_presence.clear_queued = false;
 	discord_presence.was_ready = false;
@@ -1489,12 +1718,15 @@ static void DiscordPresence_Shutdown(void)
 static void DiscordPresence_Frame(void)
 {
 	double now;
-	qboolean hidden;
+	qboolean away, hold;
 	discord_presence_mode_t mode;
+	discord_presence_kind_t kind;
 
 	if (!discord_presence.initialized)
 		return;
 	now = realtime;
+	kind = DiscordPresence_CurrentKind();
+	DiscordPresence_UpdateTimers(now, kind);
 	if (discord_presence.disabling)
 	{
 		DiscordPresence_DriveDisable(now);
@@ -1502,8 +1734,9 @@ static void DiscordPresence_Frame(void)
 			return;
 	}
 	mode = DiscordPresence_GetMode();
+	hold = DiscordPresence_HoldForLoad(mode);
 	if (cls.state == ca_dedicated ||
-		!DiscordPresence_ModeAllowsKind(mode, DiscordPresence_CurrentKind()))
+		(!hold && !DiscordPresence_ModeAllowsKind(mode, kind)))
 	{
 		if (discord_presence.enabled)
 		{
@@ -1577,15 +1810,15 @@ static void DiscordPresence_Frame(void)
 		Con_DPrintf("Discord Presence connected\n");
 	}
 
-	hidden = DiscordPresence_WindowHidden();
+	away = DiscordPresence_Away(now);
 
-	/* While minimized or backgrounded the two modes diverge: "connected" clears
-	 * the activity so nothing shows (idling with the socket kept open until
-	 * focus returns), while "all" keeps it visible with a [Minimized] marker
-	 * applied below. */
-	if (hidden && mode == DISCORD_PRESENCE_MODE_CONNECTED)
+	/* While away the two modes diverge: "connected" clears the activity so
+	 * nothing shows (idling with the socket kept open until focus returns),
+	 * while "all" keeps it visible with a marker applied below. */
+	if (away && mode == DISCORD_PRESENCE_MODE_CONNECTED)
 	{
-		if (!discord_presence.hidden_cleared && !DiscordIPC_IsBusy())
+		if (!discord_presence.hidden_cleared && now >= discord_presence.next_send &&
+			!DiscordIPC_IsBusy())
 		{
 			char json[256];
 			size_t json_length;
@@ -1594,6 +1827,7 @@ static void DiscordPresence_Frame(void)
 				DiscordIPC_SendJSON(json, json_length))
 			{
 				discord_presence.hidden_cleared = true;
+				discord_presence.next_send = now + DISCORD_PRESENCE_SEND_INTERVAL;
 				discord_presence.have_sent = false;
 				discord_presence.have_pending = false;
 			}
@@ -1610,16 +1844,24 @@ static void DiscordPresence_Frame(void)
 		discord_presence.have_pending = false;
 	}
 
-	if (now >= discord_presence.next_snapshot)
+	if (!hold && now >= discord_presence.next_snapshot)
 	{
 		discord_presence_snapshot_t snapshot;
 
 		discord_presence.next_snapshot = now + DISCORD_PRESENCE_SNAPSHOT_INTERVAL;
 		DiscordPresence_BuildSnapshot(&snapshot);
-		if (hidden)
-			DiscordPresence_AppendStateMarker(&snapshot, "[Minimized]");
-		else if (DiscordPresence_LocalPlayerTyping())
+		if (away)
+			DiscordPresence_AppendStateMarker(&snapshot,
+				VID_IsMinimized() ? "[Minimized]" : "[Away]");
+		else if (!discord_presence.unfocused && DiscordPresence_LocalPlayerTyping())
 			DiscordPresence_AppendStateMarker(&snapshot, "[Typing]");
+		/* Building the snapshot started the lookup, if there was one to do. */
+		if (DiscordPresence_AwaitArtwork(now, kind))
+		{
+			discord_presence.next_snapshot = now + DISCORD_PRESENCE_ARTWORK_POLL;
+			discord_presence.have_pending = false;
+			return;
+		}
 		if (!discord_presence.have_sent ||
 			memcmp(&snapshot, &discord_presence.sent, sizeof(snapshot)))
 		{
@@ -1630,10 +1872,10 @@ static void DiscordPresence_Frame(void)
 			discord_presence.have_pending = false;
 	}
 
-	if (discord_presence.have_pending && now >= discord_presence.next_send &&
+	if (!hold && discord_presence.have_pending && now >= discord_presence.next_send &&
 		!DiscordIPC_IsBusy())
 	{
-		char json[1024];
+		char json[2048];
 		size_t json_length;
 
 		if (!DiscordPresence_BuildJSON(&discord_presence.pending,
@@ -1651,6 +1893,21 @@ static void DiscordPresence_Frame(void)
 			discord_presence.next_send = now + DISCORD_PRESENCE_SEND_INTERVAL;
 		}
 	}
+}
+
+discord_presence_status_t Discord_PresenceStatus(void)
+{
+	if (DiscordPresence_GetMode() == DISCORD_PRESENCE_MODE_OFF ||
+		!discord_presence.application_id_valid)
+		return DISCORD_PRESENCE_STATUS_OFF;
+	if (!discord_presence.enabled) /* "all" starts on the next frame */
+		return DiscordPresence_GetMode() == DISCORD_PRESENCE_MODE_ALL ?
+			DISCORD_PRESENCE_STATUS_CONNECTING : DISCORD_PRESENCE_STATUS_IDLE;
+	if (DiscordIPC_IsReady())
+		return discord_presence.rejected ? DISCORD_PRESENCE_STATUS_REJECTED :
+			DISCORD_PRESENCE_STATUS_CONNECTED;
+	return DiscordIPC_IsOpen() ? DISCORD_PRESENCE_STATUS_CONNECTING :
+		DISCORD_PRESENCE_STATUS_NOT_FOUND;
 }
 
 /*

@@ -29647,6 +29647,29 @@ void M_Discord_Draw(void)
 	/* the rows' own descriptions are in M_Tooltip_Override */
 	if (discordmenu.editing)
 		M_SetMenuHint("Enter saves, Esc cancels. Leave empty to clear", false);
+	else if (discordmenu.cursor == DISCORD_ACTIVITY && !discordmenu.search.len)
+	{
+		switch (Discord_PresenceStatus())
+		{
+		case DISCORD_PRESENCE_STATUS_OFF:
+			break;
+		case DISCORD_PRESENCE_STATUS_IDLE:
+			M_SetMenuHint("Shows when you join a server", false);
+			break;
+		case DISCORD_PRESENCE_STATUS_NOT_FOUND:
+			M_SetMenuHint("Discord app not found", false);
+			break;
+		case DISCORD_PRESENCE_STATUS_CONNECTING:
+			M_SetMenuHint("Connecting to Discord", false);
+			break;
+		case DISCORD_PRESENCE_STATUS_CONNECTED:
+			M_SetMenuHint("Connected to Discord", false);
+			break;
+		case DISCORD_PRESENCE_STATUS_REJECTED:
+			M_SetMenuHint("Discord rejected the last update", false);
+			break;
+		}
+	}
 	else if (discordmenu.cursor == DISCORD_JOIN && !discordmenu.search.len)
 	{
 		static char online_text[32];

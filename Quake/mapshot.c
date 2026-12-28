@@ -914,6 +914,22 @@ qpic_t *Mapshot_ResolvePic (const char *map)
 	return NULL;
 }
 
+qboolean Mapshot_URLPending (const char *map, const char *gamedir)
+{
+	char normalized[MAX_QPATH];
+	char key[MAPSHOT_KEY_SIZE];
+	mapshot_entry_t *entry;
+
+	if (!mapshots.initialized || !map || !gamedir ||
+		!Mapshot_NormalizeSegment(normalized, sizeof(normalized), map))
+		return false;
+
+	Mapshot_BuildKey(key, sizeof(key), normalized, gamedir);
+	entry = Mapshot_CacheFind(key);
+	return !entry || (!entry->url_resolved &&
+		realtime >= *Mapshot_RetryAfter(entry, MAPSHOT_JOB_URL));
+}
+
 qboolean Mapshot_PicPending (const char *map)
 {
 	char normalized[MAX_QPATH];
