@@ -67,6 +67,8 @@ enum { ca_disconnected, FS_ENT_FILE = 1, FS_ENT_DIRECTORY = 2 };
 #define TARGAHEADERSIZE 18
 #define Q_memset memset
 static const char *arg = "dm3";
+static qboolean untrusted;
+static qboolean Cmd_IsUntrusted(void) { return untrusted; }
 static const char *arg2;
 static int Cmd_Argc(void) { return arg2 ? 3 : 2; }
 static const char *Cmd_Argv(int i) { return i == 2 ? arg2 : arg; }
@@ -223,6 +225,16 @@ int main(int argc, char **argv) {
     struct stat st;
     assert(!lstat(path, &st) && S_ISFIFO(st.st_mode));
     assert(!COM_WriteFile("locs", big, 1) && size("locs/dm3.loc") > 0 && !leftovers());
+
+    // a server can't write files through saveloc
+    untrusted = true;
+    arg = "../autoexec.cfg";
+    saveloc();
+    assert(strstr(console, "blocked") && size("autoexec.cfg") == -1 && size("autoexec.cfg.loc") == -1);
+    imagedump("tga", NULL);
+    assert(strstr(console, "blocked") && !strstr(console, "dumped"));
+    untrusted = false;
+    arg = "dm3";
 
     // paths that don't fit are refused rather than cut short
     memset(longname, 'a', sizeof(longname));

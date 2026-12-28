@@ -761,6 +761,12 @@ void TP_SaveLocFile_f (void) // woods #locext
         Con_Printf("saveloc <filename> : save a loc file\n");
         return;
     }
+    // woods #remotecmd -- the path can leave locs/ and location names can hold
+    // commands, so a server could aim the write at autoexec.cfg
+    if (Cmd_IsUntrusted()) {
+        Con_Printf("saveloc: blocked a command from the server\n");
+        return;
+    }
     if (!TP_SaveLocFile(Cmd_Argv(1), false))
         return;
 

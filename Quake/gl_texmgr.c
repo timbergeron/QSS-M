@@ -970,6 +970,12 @@ static void TexMgr_Imagedump_f (void)
 	time_t systime;
 	struct tm loct;
 
+	if (Cmd_IsUntrusted ()) // woods #remotecmd -- a dump can be hundreds of MB
+	{
+		Con_Printf ("imagedump: blocked a command from the server\n");
+		return;
+	}
+
 	q_strlcpy (ext, "tga", sizeof(ext));
 
 	if (Cmd_Argc() >= 2)

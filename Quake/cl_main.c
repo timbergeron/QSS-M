@@ -8881,6 +8881,12 @@ CL_Entdump_f -- woods (source: github.com/alexey-lysiuk/quakespasm-exp) #entcopy
 */
 void CL_Entdump_f(void)
 {
+	if (Cmd_IsUntrusted()) // woods #remotecmd
+	{
+		Con_Printf("entdump: blocked a command from the server\n");
+		return;
+	}
+
 	if (Cmd_Argc() < 2) // Handle case when no argument is given - use loaded map
 	{
 		if (!cl.worldmodel)
