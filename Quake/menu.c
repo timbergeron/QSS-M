@@ -41015,6 +41015,7 @@ static void M_Mods_DeleteSelected(void)
 	// Another root (games/, mods/, userdir) may still hold a same-named copy
 	if (!COM_ResolveGameDir(name, NULL, 0))
 		FileList_Subtract(name, &modlist);
+	JumpList_Changed(true);
 
 	search = modsmenu.list.search;
 	old_cursor = modsmenu.list.cursor;
@@ -43044,6 +43045,7 @@ static qboolean M_DownloadMods_FinalizeStagedInstall(void)
 		M_DownloadMods_RemoveTree(downloadmodinstall.stage_dir);
 
 	FileList_Add(downloadmodinstall.item.install_dir, NULL, &modlist);
+	JumpList_Changed(true);
 	Con_Printf("Installed %s to ", downloadmodinstall.item.name);
 	Con_LinkPrintf(target, "%s", target);
 	Con_Printf("\n");

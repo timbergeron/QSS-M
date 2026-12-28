@@ -240,7 +240,7 @@ static void Sys_PathDirName(const char *path, char *out, size_t outsize)
 	out[len] = '\0';
 }
 
-static qboolean Sys_AppendQuotedArg(char *cmdline, size_t cmdline_size,
+qboolean Sys_AppendQuotedArg(char *cmdline, size_t cmdline_size,
 	const char *arg)
 {
 	const char *s;
@@ -1783,6 +1783,8 @@ static HANDLE sys_wait_timer = NULL;
 
 void Sys_Quit (void)
 {
+	if (!isDedicated)
+		JumpList_Shutdown ();
 	taskbar_shutdown = true;
 	Sys_ClearPlayerAlert();
 	Sys_ShutdownTaskbarShell();

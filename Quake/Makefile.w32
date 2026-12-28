@@ -160,7 +160,7 @@ SYSOBJ_CDA := cd_null.o
 SYSOBJ_INPUT := in_sdl.o
 SYSOBJ_GL_VID:= gl_vidsdl.o
 SYSOBJ_NET := net_win.o net_wins.o
-SYSOBJ_SYS := pl_win.o sys_sdl_win.o
+SYSOBJ_SYS := pl_win.o sys_sdl_win.o jumplist_win.o
 SYSOBJ_MAIN:= main_sdl.o
 SYSOBJ_RES := QuakeSpasm.res
 

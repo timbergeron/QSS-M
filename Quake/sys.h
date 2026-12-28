@@ -140,6 +140,20 @@ void Sys_SetDockPlayers (int players, int maxplayers);
 // notifications replace it on the Windows taskbar. Linux launchers only take a
 // number, which notifications replace too.
 
+#if defined(_WIN32)
+qboolean Sys_AppendQuotedArg(char *cmdline, size_t cmdline_size, const char *arg);
+
+// The taskbar button's jump list of recent servers, bookmarks and mods.
+void JumpList_Changed (qboolean mods);
+// Refresh it soon: the servers changed, or with mods set, the installed or
+// current mods did.
+void JumpList_Frame (void);
+void JumpList_Shutdown (void);
+#else
+#define JumpList_Changed(mods)	((void)0)
+#define JumpList_Frame()	((void)0)
+#endif
+
 #if defined(_WIN32) // woods #disablecaps via ironwail
 void Sys_ActivateKeyFilter (qboolean active);
 

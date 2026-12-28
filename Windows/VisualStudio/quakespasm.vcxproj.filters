@@ -168,6 +168,9 @@
     <ClCompile Include="..\..\Quake\in_sdl.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\Quake\jumplist_win.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\Quake\keys.c">
       <Filter>Source Files</Filter>
     </ClCompile>

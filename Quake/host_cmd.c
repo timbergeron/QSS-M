@@ -2339,7 +2339,7 @@ static void ServerHistory_GetPath (char *path, size_t path_size, const char *fil
 
 /* Keep in sync with QSSValidServerAddress in macOS/Sources/Shared/QSSDockMenuContent.m,
    which applies the same rules to the same files from the Dock menu. */
-static qboolean ServerHistory_ValidAddress (const char *address)
+qboolean ServerHistory_ValidAddress (const char *address)
 {
 	qboolean alnum = false;
 	size_t i;
@@ -2531,6 +2531,7 @@ qboolean ServerHistory_Write (void)
 		return false;
 	}
 
+	JumpList_Changed(false);
 	return true;
 }
 
@@ -3736,6 +3737,7 @@ void BookmarksList_Write(void)
 		Con_Printf("BookmarksList_Write: unable to replace %s with %s\n", fname, tmpfname);
 		remove(tmpfname);
 	}
+	JumpList_Changed(false);
 }
 
 /*

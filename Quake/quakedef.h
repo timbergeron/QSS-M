@@ -420,6 +420,7 @@ extern filelist_item_t  *textlist; // woods #textlist
 extern filelist_item_t  *namehistorylist; // woods #namehistory
 
 qboolean ServerHistory_Write (void);
+qboolean ServerHistory_ValidAddress (const char *address);
 
 extern qboolean descriptionsParsed; // woods #mapdescriptions
 void ExtraMaps_ParseDescriptions (void); // woods #mapdescriptions

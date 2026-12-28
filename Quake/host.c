@@ -4830,6 +4830,7 @@ void _Host_Frame (double time)
 		UpdateWindowTitle(); // github.com/andrei-drexler/ironwail (Show game summary in window title)
 		Host_UpdateDockBadge(); // woods -- show download progress in the platform shell UI
 		Host_UpdateDockPlayers(); // woods #playerbadge
+		JumpList_Frame();		// Windows taskbar button's servers and mods
 		Mapshot_Frame();		// completes lookups before presence reads the result
 		Discord_Frame();		// dispatch alerts and update presence after mapshot results
 		M_Setup_Frame();		// restore camera and colors if Setup was left without its Back key

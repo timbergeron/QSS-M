@@ -7296,6 +7296,7 @@ static void COM_Game_f (void)
 		MusicList_Rebuild (); // woods #musiclist
 		TextList_Rebuild (); // woods #textlist
 		M_CheckMods (); // woods #modsmenu (iw)
+		JumpList_Changed (true);
 
 		// enable scr_usekfont (for centerprint word wrapping) in case mg3 is
 		// used with original id1 data, whose quake.rc doesn't set it
