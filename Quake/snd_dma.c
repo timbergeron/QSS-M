@@ -1563,87 +1563,111 @@ static void S_UpdateAmbientSounds (void)
 
 /*
 ===================
+S_RawSample
+
+One sample of S_RawSamples input as signed 16 bit.
+===================
+*/
+static inline int S_RawSample (const byte *data, int width, int index)
+{
+	if (width == 2)
+		return ((const short *) data)[index];
+	return (data[index] - 128) * 256;
+}
+
+/*
+===================
 S_RawSamples		(from QuakeII)
 
 Streaming music support. Byte swapping
 of data must be handled by the codec.
 Expects data in signed 16 bit, or unsigned
 8 bit format.
+
+Interpolates linearly when the rates differ, after libretro tyrquake c8d904b.
+The position and the last sample carry over to the next call,
+so the joins between a stream's chunks neither click nor drift.
 ===================
 */
 void S_RawSamples (int samples, int rate, int width, int channels, byte *data, float volume)
 {
-	int i;
-	int src, dst;
-	float scale;
+	static struct
+	{
+		int		end;		// s_rawend after the last call
+		int		rate, speed, channels;
+		int		index;		// next source frame; -1 is the last one of the previous call
+		int		rem;		// and how far past it, in 1/speed
+		int		last[2];
+	} carry;
+	int i, c;
+	int dst;
+	int index, rem;
 	int intVolume;
+	const int speed = shm->speed;
 
 	if (s_rawend < paintedtime)
 		s_rawend = paintedtime;
 
-	scale = (float) rate / shm->speed;
+	if (samples <= 0 || rate <= 0 || (width != 1 && width != 2) || (channels != 1 && channels != 2))
+		return;
+
 	intVolume = (int) (256 * volume);
 
-	if (channels == 2 && width == 2)
+	if (rate == speed)
 	{
-		for (i = 0; ; i++)
+		for (i = 0; i < samples; i++)
 		{
-			src = i * scale;
-			if (src >= samples)
-				break;
 			dst = s_rawend & (MAX_RAW_SAMPLES - 1);
 			s_rawend++;
-			s_rawsamples [dst].left = ((short *) data)[src * 2] * intVolume;
-			s_rawsamples [dst].right = ((short *) data)[src * 2 + 1] * intVolume;
+			s_rawsamples [dst].left = S_RawSample (data, width, i * channels) * intVolume;
+			s_rawsamples [dst].right = S_RawSample (data, width, i * channels + channels - 1) * intVolume;
 		}
+		return;
 	}
-	else if (channels == 1 && width == 2)
-	{
-		for (i = 0; ; i++)
-		{
-			src = i * scale;
-			if (src >= samples)
-				break;
-			dst = s_rawend & (MAX_RAW_SAMPLES - 1);
-			s_rawend++;
-			s_rawsamples [dst].left = ((short *) data)[src] * intVolume;
-			s_rawsamples [dst].right = ((short *) data)[src] * intVolume;
-		}
-	}
-	else if (channels == 2 && width == 1)
-	{
-		intVolume *= 256;
 
-		for (i = 0; ; i++)
-		{
-			src = i * scale;
-			if (src >= samples)
-				break;
-			dst = s_rawend & (MAX_RAW_SAMPLES - 1);
-			s_rawend++;
-		//	s_rawsamples [dst].left = ((signed char *) data)[src * 2] * intVolume;
-		//	s_rawsamples [dst].right = ((signed char *) data)[src * 2 + 1] * intVolume;
-			s_rawsamples [dst].left = (((byte *) data)[src * 2] - 128) * intVolume;
-			s_rawsamples [dst].right = (((byte *) data)[src * 2 + 1] - 128) * intVolume;
-		}
-	}
-	else if (channels == 1 && width == 1)
+	// Stopping, seeking and running dry all move s_rawend, so anything that doesn't
+	// carry on from where the last call ended is a fresh start.
+	if (carry.end != s_rawend || carry.rate != rate || carry.speed != speed || carry.channels != channels)
 	{
-		intVolume *= 256;
+		carry.rate = rate;
+		carry.speed = speed;
+		carry.channels = channels;
+		carry.index = carry.rem = 0;
+	}
+	index = carry.index;
+	rem = carry.rem;
 
-		for (i = 0; ; i++)
+	while (index + 1 < samples)
+	{
+		const float frac = (float) rem / speed;
+		int out[2];
+
+		for (c = 0; c < channels; c++)
 		{
-			src = i * scale;
-			if (src >= samples)
-				break;
-			dst = s_rawend & (MAX_RAW_SAMPLES - 1);
-			s_rawend++;
-		//	s_rawsamples [dst].left = ((signed char *) data)[src] * intVolume;
-		//	s_rawsamples [dst].right = ((signed char *) data)[src] * intVolume;
-			s_rawsamples [dst].left = (((byte *) data)[src] - 128) * intVolume;
-			s_rawsamples [dst].right = (((byte *) data)[src] - 128) * intVolume;
+			const int s0 = (index < 0) ? carry.last[c] : S_RawSample (data, width, index * channels + c);
+			const int s1 = S_RawSample (data, width, (index + 1) * channels + c);
+			out[c] = s0 * intVolume + (int) ((s1 - s0) * intVolume * frac);
+		}
+
+		dst = s_rawend & (MAX_RAW_SAMPLES - 1);
+		s_rawend++;
+		s_rawsamples [dst].left = out[0];
+		s_rawsamples [dst].right = out[channels - 1];
+
+		index += rate / speed;
+		rem += rate % speed;
+		if (rem >= speed)
+		{
+			rem -= speed;
+			index++;
 		}
 	}
+
+	carry.index = index - samples;
+	carry.rem = rem;
+	for (c = 0; c < channels; c++)
+		carry.last[c] = S_RawSample (data, width, (samples - 1) * channels + c);
+	carry.end = s_rawend;
 }
 
 /*
