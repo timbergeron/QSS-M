@@ -210,7 +210,7 @@ texture_t *R_TextureAnimation (texture_t *base, int frame)
 	if (!base->anim_total)
 		return base;
 
-	relative = (int)(cl.time*10) % base->anim_total;
+	relative = (int)(q_max(cl.time, 0.0)*10) % base->anim_total;	// a negative frame would never match below
 
 	count = 0;
 	while (base->anim_min > relative || base->anim_max <= relative)

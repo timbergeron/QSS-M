@@ -4702,7 +4702,10 @@ static void Test_Poll (void *unused)
 			break;
 
 		if (MSG_ReadByte() != CCREP_PLAYER_INFO)
-			Sys_Error("Unexpected response to Player Info request\n");
+		{	// anyone can send us this, so it mustn't be fatal (libretro tyrquake cb8e54f)
+			Con_Printf("Unexpected response to Player Info request\n");
+			break;
+		}
 
 		MSG_ReadByte(); /* playerNumber */
 		q_strlcpy(name, MSG_ReadString(), sizeof(name));

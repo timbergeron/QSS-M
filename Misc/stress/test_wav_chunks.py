@@ -70,6 +70,8 @@ cases = {
     'negative loop start with mark': (riff(fmt, cue(-5), mark(50), data), (1, -1, 100)),
     'negative mark length': (riff(fmt, cue(10), mark(-5), data), (1, 10, 100)),
     'overflowing mark length': (riff(fmt, cue(10), mark(INT_MAX), data), (1, 10, 100)),
+    'mark length past end': (riff(fmt, cue(10), mark(5000), data), (1, 10, 100)),
+    'loop start and mark past end': (riff(fmt, cue(100), mark(50), data), (1, -1, 100)),
     'empty cue': (riff(fmt, data, chunk(b'cue ', b'')), (1, -1, 100)),
     'cue without points': (riff(fmt, data, chunk(b'cue ', b'\0' * 4)), (1, -1, 100)),
     'cue one byte short': (riff(fmt, data, cue(10)[:4] + struct.pack('<I', 27) + cue(10)[8:35]), (1, -1, 100)),

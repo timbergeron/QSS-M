@@ -324,7 +324,7 @@ void CL_LinkStaticEnt(struct cl_static_entities_s *ent)
 
 	cl_static_entities_gen++;
 	ent->num_clusters = 0;
-	if (!ent->ent->model)
+	if (!ent->ent->model || !cl.worldmodel)	// no world: no leafs to be in (libretro tyrquake cb8e54f)
 		return;
 
 	scale = ENTSCALE_DECODE(ent->ent->netstate.scale);

@@ -698,6 +698,28 @@ static void CL_EntitiesDeltaed(void)
 	}
 }
 
+/*
+==================
+CL_ReadServerTime
+
+Reads a server timestamp. cl.time follows it and is turned into int indexes
+(texture animation, lightstyles), so a negative, NaN or absurd time from a bad
+server or a damaged demo reads as the last good one instead. Written so that
+NaN fails the test. Based on libretro tyrquake 84657e9.
+==================
+*/
+#define CL_MAX_SERVER_TIME	10000000.0f	// about 115 days; floats only hold whole seconds by then
+
+static float CL_ReadServerTime (void)
+{
+	float t = MSG_ReadFloat ();
+
+	if (t >= 0.0f && t < CL_MAX_SERVER_TIME)
+		return t;
+	Con_DWarning ("ignored bad server time %g\n", t);
+	return cl.mtime[0];
+}
+
 static void CLFTE_ParseEntitiesUpdate(void)
 {
 	int newnum;
@@ -726,7 +748,7 @@ static void CLFTE_ParseEntitiesUpdate(void)
 			*cl.qcvm.extglobals.servercommandframe = cl.ackedmovemessages;
 	}
 
-	newtime = MSG_ReadFloat ();
+	newtime = CL_ReadServerTime ();
 	if (newtime != cl.mtime[0])
 	{	//don't mess up lerps if the server is splitting entities into multiple packets.
 		cl.mtime[1] = cl.mtime[0];
@@ -2299,7 +2321,10 @@ static void CL_ParseStatic (int version) //johnfitz -- added a parameter
 	ent->trailstate = NULL;
 	ent->emitstate = NULL;
 	ent->is_static = true;
-	ent->model = cl.model_precache[ent->baseline.modelindex];
+	// The world normally loads after the statics arrive, and CL_CheckDownloads then
+	// sets and links every static that has no model yet. A model svcdp_precache has
+	// already loaded must wait for that too, or the static would never be linked.
+	ent->model = cl.worldmodel ? cl.model_precache[ent->baseline.modelindex] : NULL;
 	ent->lerpflags |= LERP_RESETANIM; //johnfitz -- lerping
 	ent->frame = ent->baseline.frame;
 
@@ -5574,7 +5599,7 @@ void CL_ParseServerMessage (void)
 
 		case svc_time:
 			cl.mtime[1] = cl.mtime[0];
-			cl.mtime[0] = MSG_ReadFloat ();
+			cl.mtime[0] = CL_ReadServerTime ();
 			CL_TargetPing_NoteServerTime (cl.mtime[0]);
 			if (netdiag_active) // woods #netgraph
 				NetDiag_ServerTime (cl.mtime[0]);

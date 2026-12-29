@@ -60,7 +60,8 @@ void *Hunk_Alloc(int size) {
     return entities;
 }
 void CL_LinkStaticEnt(struct cl_static_entities_s *ent) {
-    assert(ent->ent->model == &model);
+    /* before the world loads, the model waits for CL_CheckDownloads */
+    assert(ent->ent->model == (cl.worldmodel ? &model : NULL));
     linked++;
 }
 /* These wire types are unused by the baseline fixtures below. */
@@ -102,10 +103,11 @@ static int fixture(int version, int protocol, unsigned index, int extras) {
     if (version == 2 && extras) { putbyte(127); putbyte(16); }
     return length;
 }
-static void check(int version, int protocol, unsigned index, int bytes, int complete) {
+static void check(int version, int protocol, unsigned index, int bytes, int complete, int world) {
     free(cl.static_entities);
     memset(&cl, 0, sizeof(cl));
     cl.protocol = protocol;
+    cl.worldmodel = world ? &model : NULL;
     cl.protocol_pext2 = version == 6 ? PEXT2_REPLACEMENTDELTAS : 0;
     for (int i = 0; i < MAX_MODELS; i++) cl.model_precache[i] = &model;
     net_message.data = wire;
@@ -131,7 +133,7 @@ static void check(int version, int protocol, unsigned index, int bytes, int comp
         assert(linked == 1 && cl.num_statics == 1);
         assert(entities[0].baseline.modelindex == index);
         assert(entities[0].netstate.modelindex == index);
-        assert(entities[0].model == &model && entities[0].frame == 37);
+        assert(entities[0].model == (world ? &model : NULL) && entities[0].frame == 37);
         assert(entities[0].skinnum == 3);
     }
 }
@@ -141,17 +143,18 @@ int main(void) {
     const int protocols[] = {PROTOCOL_NETQUAKE, PROTOCOL_VERSION_BJP3,
                             PROTOCOL_FITZQUAKE, PROTOCOL_RMQ,
                             PROTOCOL_FITZQUAKE, PROTOCOL_VERSION_DP7};
+    for (int world = 0; world < 2; world++)
     for (int pass = 0; pass < 2; pass++)
     for (int f = 0; f < 6; f++) {
         for (int n = 0; n < (int)(sizeof(indices) / sizeof(indices[0])); n++) {
             unsigned index = indices[n];
             if (!f && index > 255) continue;
             int size = fixture(versions[f], protocols[f], index, f == 3);
-            if (!pass) { check(versions[f], protocols[f], index, size, 1); continue; }
+            if (!pass) { check(versions[f], protocols[f], index, size, 1, world); continue; }
             /* Truncate every payload field, including the model and fields
              * after a valid model. FTE's flag-header decoder is separate. */
             for (int cut = versions[f] == 6 ? 2 : 0; cut < size; cut++)
-                check(versions[f], protocols[f], index, cut, 0);
+                check(versions[f], protocols[f], index, cut, 0, world);
         }
     }
     free(cl.static_entities);

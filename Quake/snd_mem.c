@@ -569,7 +569,10 @@ wavinfo_t GetWavinfo (const char *name, byte *wav, qofs_t wavlength)
 	if (info.samples)
 	{
 		if (samples < info.samples)
-			Sys_Error ("%s has a bad loop length", name);
+		{	// cut to what the file holds (libretro tyrquake cb8e54f)
+			Con_Warning ("%s has a bad loop length\n", name);
+			info.samples = samples;
+		}
 	}
 	else
 		info.samples = samples;
