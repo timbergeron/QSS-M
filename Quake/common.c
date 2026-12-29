@@ -3242,9 +3242,9 @@ void COM_NegativeCache_SaveIfDirty(com_negative_cache_t *cache,
 COM_filelength
 ================
 */
-long COM_filelength (FILE *f)
+qofs_t COM_filelength (FILE *f)
 {
-	long		pos, end;
+	qofs_t		pos, end;
 
 	pos = ftell (f);
 	fseek (f, 0, SEEK_END);
@@ -3900,7 +3900,12 @@ static int COM_FindFile_impl (const char *filename, int *handle, fshandle_t *fil
 					*source = search;
 				if (handle)
 				{
-					if (pak->files[i].deflatedsize)
+					if (pak->files[i].filelen >= INT_MAX)
+					{	// sizes are returned as int, as in COM_OpenPackEntry
+						com_filesize = -1;
+						*handle = -1;
+					}
+					else if (pak->files[i].deflatedsize)
 					{
 						fshandle_t stream;
 						if (COM_OpenPackEntry(pak, &pak->files[i], &stream))
@@ -3958,7 +3963,7 @@ static int COM_FindFile_impl (const char *filename, int *handle, fshandle_t *fil
 			else if (file)
 			{
 				FILE *disk = fopen(netpath, "rb");
-				long length = disk ? COM_filelength(disk) : -1;
+				qofs_t length = disk ? COM_filelength(disk) : -1;
 				com_filesize = FS_InitRead(file, disk, length) ? length : -1;
 				return com_filesize;
 			}
@@ -5011,9 +5016,12 @@ static pack_t *COM_LoadPackFile (const char *packfile)
 	int		packhandle;
 	dpackfile_t	info[MAX_FILES_IN_PACK];
 	int		dirbytes;
+	int		numbad = 0;
+	qofs_t		packlen;
 	unsigned short	crc;
 
-	if (Sys_FileOpenRead (packfile, &packhandle) == -1)
+	packlen = Sys_FileOpenRead (packfile, &packhandle);
+	if (packhandle == -1)
 		return NULL;
 
 	if (Sys_FileRead(packhandle, &header, sizeof(header)) != (int) sizeof(header) ||
@@ -5025,11 +5033,6 @@ static pack_t *COM_LoadPackFile (const char *packfile)
 
 	numpackfiles = header.dirlen / sizeof(dpackfile_t);
 
-	if (header.dirlen < 0 || header.dirofs < 0)
-	{
-		Sys_Error ("Invalid packfile %s (dirlen: %i, dirofs: %i)",
-					packfile, header.dirlen, header.dirofs);
-	}
 	if (!numpackfiles)
 	{
 		Sys_Printf ("WARNING: %s has no files, ignored\n", packfile);
@@ -5044,6 +5047,9 @@ static pack_t *COM_LoadPackFile (const char *packfile)
 	// read whole entries only, like fteqw: a dirlen that isn't a multiple of the entry size
 	// would otherwise write its leftover bytes past the end of info[].
 	dirbytes = numpackfiles * sizeof(dpackfile_t);
+	if ((qofs_t)header.dirofs > packlen || dirbytes > packlen - (qofs_t)header.dirofs)
+		Sys_Error ("Invalid packfile %s (dirlen: %u, dirofs: %u)",
+					packfile, header.dirlen, header.dirofs);
 	Sys_FileSeek (packhandle, header.dirofs);
 	if (Sys_FileRead(packhandle, info, dirbytes) != dirbytes)
 		Sys_Error ("Error reading %s", packfile);
@@ -5065,15 +5071,28 @@ static pack_t *COM_LoadPackFile (const char *packfile)
 	// parse the directory
 	for (i = 0; i < numpackfiles; i++)
 	{
-		q_strlcpy (newfiles[i].name, info[i].name, sizeof(newfiles[i].name));
-		newfiles[i].filepos = LittleLong(info[i].filepos);
-		newfiles[i].filelen = LittleLong(info[i].filelen);
+		packfile_t *entry = &newfiles[i - numbad];
+
+		// LittleLong returns int, which would sign-extend offsets past 2 GB
+		entry->filepos = (unsigned int)LittleLong(info[i].filepos);
+		entry->filelen = (unsigned int)LittleLong(info[i].filelen);
+		if (!entry->filelen)
+			entry->filepos = 0;	// nothing to read, so the offset doesn't matter
+		else if (entry->filepos > packlen || entry->filelen > packlen - entry->filepos)
+		{	// leave it out, so a damaged file isn't found instead of failing when read
+			entry->filepos = entry->filelen = 0;
+			numbad++;
+			continue;
+		}
+		q_strlcpy (entry->name, info[i].name, sizeof(entry->name));
 	}
+	if (numbad)
+		Con_Warning ("%s is damaged, ignoring %i file%s outside it\n", packfile, numbad, numbad == 1 ? "" : "s");
 
 	pack = (pack_t *) Z_Malloc (sizeof (pack_t));
 	q_strlcpy (pack->filename, packfile, sizeof(pack->filename));
 	pack->handle = packhandle;
-	pack->numfiles = numpackfiles;
+	pack->numfiles = numpackfiles - numbad;
 	pack->files = newfiles;
 	COM_BuildPackHash (pack);
 
@@ -6314,7 +6333,7 @@ qboolean COM_PackFileHeaderOkay(const char *path)
 {
 	dpackheader_t header;
 	FILE *f;
-	long size;
+	qofs_t size;
 	unsigned int dirofs, dirlen, numfiles;
 	qboolean ok;
 
@@ -6331,12 +6350,10 @@ qboolean COM_PackFileHeaderOkay(const char *path)
 
 	dirofs = LittleLong(header.dirofs);
 	dirlen = LittleLong(header.dirlen);
-	if ((int)dirofs < 0 || (int)dirlen < 0)
-		return false;
 	numfiles = dirlen / sizeof(dpackfile_t);
 	if (!numfiles || numfiles > MAX_FILES_IN_PACK)
 		return false;
-	return (unsigned long)dirofs + dirlen <= (unsigned long)size;
+	return (qofs_t)dirofs <= size && (qofs_t)dirlen <= size - (qofs_t)dirofs;
 }
 
 qboolean COM_FindLooseFileInOtherGameDirs(const char *relpath, const char *companion,
@@ -6442,7 +6459,7 @@ static void COM_DetectGameSignaturesInPak(const char *pak_path,
 	dpackheader_t header;
 	dpackfile_t entry;
 	FILE *pakfile;
-	long pak_size;
+	qofs_t pak_size;
 	unsigned int numfiles, i;
 
 	pakfile = fopen(pak_path, "rb");
@@ -6455,16 +6472,16 @@ static void COM_DetectGameSignaturesInPak(const char *pak_path,
 	header.dirofs = LittleLong(header.dirofs);
 	header.dirlen = LittleLong(header.dirlen);
 	if (fseek(pakfile, 0, SEEK_END) != 0 ||
-		(pak_size = ftell(pakfile)) < (long)sizeof(header))
+		(pak_size = ftell(pakfile)) < (qofs_t)sizeof(header))
 		goto done;
 	if (header.dirlen % sizeof(entry) != 0 ||
-		header.dirofs > (unsigned long)pak_size ||
-		header.dirlen > (unsigned long)pak_size - header.dirofs)
+		(qofs_t)header.dirofs > pak_size ||
+		(qofs_t)header.dirlen > pak_size - (qofs_t)header.dirofs)
 		goto done;
 
 	numfiles = header.dirlen / sizeof(entry);
 	if (numfiles > MAX_FILES_IN_PACK ||
-		fseek(pakfile, (long)header.dirofs, SEEK_SET) != 0)
+		fseek(pakfile, header.dirofs, SEEK_SET) != 0)
 		goto done;
 
 	for (i = 0; i < numfiles; ++i)
@@ -8554,7 +8571,7 @@ void COM_UnPAK_f(void)
 
 	// Get file size
 	fseek(f, 0, SEEK_END);
-	long filesize = ftell(f);
+	qofs_t filesize = ftell(f);
 	fclose(f);
 
 	// Check PAK file size
@@ -8995,12 +9012,13 @@ void COM_InitFilesystem (void) //johnfitz -- modified based on topaz's tutorial
 }
 
 
-qboolean FS_InitRead(fshandle_t *fh, FILE *file, long length)
+qboolean FS_InitRead(fshandle_t *fh, FILE *file, qofs_t length)
 {
-	long start = file ? ftell(file) : -1;
+	const qofs_t maxofs = sizeof(qofs_t) > 4 ? (qofs_t)INT64_MAX : (qofs_t)INT32_MAX;
+	qofs_t start = file ? ftell(file) : -1;
 
 	*fh = (fshandle_t){0};
-	if (start < 0 || length < 0 || length > LONG_MAX - start)
+	if (start < 0 || length < 0 || length > maxofs - start)
 	{
 		if (file)
 			fclose(file);
@@ -9016,6 +9034,7 @@ qboolean FS_InitRead(fshandle_t *fh, FILE *file, long length)
 size_t FS_fread(void *ptr, size_t size, size_t nmemb, fshandle_t *fh)
 {
 	size_t bytes, remaining;
+	qofs_t left;
 
 	if (!fh || !FS_IsOpen(fh))
 	{
@@ -9030,7 +9049,8 @@ size_t FS_fread(void *ptr, size_t size, size_t nmemb, fshandle_t *fh)
 	if (!size || !nmemb || fh->pos >= fh->length)
 		return 0;
 
-	remaining = fh->length - fh->pos;
+	left = fh->length - fh->pos;
+	remaining = (uint64_t)left > SIZE_MAX ? SIZE_MAX : (size_t)left;
 	bytes = nmemb > remaining / size ? remaining : nmemb * size;
 	if (fh->memory)
 		memcpy(ptr, fh->memory + fh->start + fh->pos, bytes);
@@ -9040,9 +9060,9 @@ size_t FS_fread(void *ptr, size_t size, size_t nmemb, fshandle_t *fh)
 	return bytes / size;
 }
 
-int FS_fseek(fshandle_t *fh, long offset, int whence)
+int FS_fseek(fshandle_t *fh, qofs_t offset, int whence)
 {
-	long base;
+	qofs_t base;
 
 	if (!fh || !FS_IsOpen(fh))
 	{
@@ -9086,7 +9106,7 @@ int FS_fclose(fshandle_t *fh)
 	return result;
 }
 
-long FS_ftell(fshandle_t *fh)
+qofs_t FS_ftell(fshandle_t *fh)
 {
 	if (!fh || !FS_IsOpen(fh))
 	{
@@ -9162,7 +9182,7 @@ char *FS_fgets(char *s, int size, fshandle_t *fh)
 	return s;
 }
 
-long FS_filelength(fshandle_t *fh)
+qofs_t FS_filelength(fshandle_t *fh)
 {
 	if (!fh || !FS_IsOpen(fh))
 	{

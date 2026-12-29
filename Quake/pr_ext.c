@@ -4798,7 +4798,7 @@ static void PF_fseek64(void)
 	{
 		G_INT64(OFS_RETURN) = FS_ftell(&file->read) - (file->cachesize - file->cacheoffset);
 		if (offset >= 0 && offset <= FS_filelength(&file->read) &&
-			FS_fseek(&file->read, (long)offset, SEEK_SET) == 0)
+			FS_fseek(&file->read, (qofs_t)offset, SEEK_SET) == 0)
 			file->cachesize = file->cacheoffset = 0;
 	}
 }

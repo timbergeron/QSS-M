@@ -516,19 +516,19 @@ typedef struct _fshandle_t
 {
 	FILE *file;
 	byte *memory;
-	long start;	/* file or data start position */
-	long length;	/* file or data size */
-	long pos;	/* current position relative to start */
+	qofs_t start;	/* file or data start position */
+	qofs_t length;	/* file or data size */
+	qofs_t pos;	/* current position relative to start */
 } fshandle_t;
 
-qboolean FS_InitRead(fshandle_t *fh, FILE *file, long length);
+qboolean FS_InitRead(fshandle_t *fh, FILE *file, qofs_t length);
 static inline qboolean FS_IsOpen(const fshandle_t *fh)
 {
 	return fh->file || fh->memory;
 }
 size_t FS_fread(void *ptr, size_t size, size_t nmemb, fshandle_t *fh);
-int FS_fseek(fshandle_t *fh, long offset, int whence);
-long FS_ftell(fshandle_t *fh);
+int FS_fseek(fshandle_t *fh, qofs_t offset, int whence);
+qofs_t FS_ftell(fshandle_t *fh);
 void FS_rewind(fshandle_t *fh);
 int FS_feof(fshandle_t *fh);
 int FS_ferror(fshandle_t *fh);
@@ -537,7 +537,7 @@ int FS_fclose(fshandle_t *fh);
 FILE *COM_TempFile(void);	// anonymous, deleted on close; Windows-safe tmpfile()
 int FS_fgetc(fshandle_t *fh);
 char *FS_fgets(char *s, int size, fshandle_t *fh);
-long FS_filelength (fshandle_t *fh);
+qofs_t FS_filelength (fshandle_t *fh);
 
 
 pack_t *FSZIP_LoadArchive (const char *packfile);

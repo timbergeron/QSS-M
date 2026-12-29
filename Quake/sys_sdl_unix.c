@@ -147,7 +147,7 @@ static int findhandle (void)
 
 qofs_t Sys_filelength (FILE *f)
 {
-	long		pos, end;
+	qofs_t		pos, end;
 
 	pos = ftell (f);
 	fseek (f, 0, SEEK_END);

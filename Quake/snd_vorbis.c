@@ -56,12 +56,17 @@ static int ovc_fseek (void *f, ogg_int64_t off, int whence)
 	return FS_fseek((fshandle_t *)f, (long) off, whence);
 }
 
+static long ovc_ftell (void *f)
+{
+	return (long) FS_ftell((fshandle_t *)f);
+}
+
 static ov_callbacks ovc_qfs =
 {
 	(size_t (*)(void *, size_t, size_t, void *))	FS_fread,
 	(int (*)(void *, ogg_int64_t, int))		ovc_fseek,
 	(int (*)(void *))				ovc_fclose,
-	(long (*)(void *))				FS_ftell
+	(long (*)(void *))				ovc_ftell
 };
 
 static qboolean S_VORBIS_CodecInitialize (void)

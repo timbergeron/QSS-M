@@ -328,8 +328,8 @@ int mp3_skiptags(snd_stream_t *stream)
     int c_id3, c_ape, c_lyr, c_mm;
     int rc = -1;
     /* failsafe */
-    long oldlength = stream->fh.length;
-    long oldstart = stream->fh.start;
+    qofs_t oldlength = stream->fh.length;
+    qofs_t oldstart = stream->fh.start;
 
     /* MP3 standard has no metadata format, so everyone invented
      * their own thing, even with extensions, until ID3v2 became
