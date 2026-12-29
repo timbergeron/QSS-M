@@ -74,7 +74,9 @@ static void GetSoundtime(void) { soundtime = device_time; }
 static float snd_world_gain = 1;
 static int exclusive, captured_count;
 static int captured[40000];
-typedef int filter_t;
+typedef struct { float *memory; int kernelsize; } filter_t;
+static filter_t lowpass_l, lowpass_r;
+static struct { float accum[2]; } underwater;
 static void S_LowpassFilter(int *p, int stride, int n, filter_t *f) {}
 static void S_UnderwaterFilter(int n) {}
 static void S_UpdateLevels(int n) {}

@@ -25,7 +25,7 @@ def function(text, signature):
     return text[start:end] + "\n"
 
 
-state = mix[mix.index("#define	MUSIC_STEP_TIME"):mix.index("static void S_PaintMusic (")]
+state = mix[mix.index("#define	MUSIC_STEP_TIME"):mix.index("/* The output has gone silent")]
 
 source = r'''
 #include <assert.h>

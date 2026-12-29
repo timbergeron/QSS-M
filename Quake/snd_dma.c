@@ -674,7 +674,7 @@ void S_Restart_f(void)
 		snd_channels[i].end = 0;
 	}
 	S_CutMusic ();	//clear any music too...
-	S_ForgetMusicOutput ();
+	S_ForgetMixOutput ();
 
 	//reload any sounds if their rates changed.
 	if (oldspeed != 0 && shm->speed != oldspeed)
@@ -1387,9 +1387,20 @@ static void S_StopAllSoundsC (void)
 	S_StopAllSounds (true, false);
 }
 
-void S_ClearBuffer (void)
+/*
+===================
+S_SilenceBuffer
+
+Drops everything mixed so far. With fade, what is about to be heard goes down
+to silence over 5 ms first, so that it doesn't end in a click. The device plays
+that by itself, even if the main thread is off loading a map. The idea is from
+libretro tyrquake de7fb16.
+===================
+*/
+static void S_SilenceBuffer (qboolean fade)
 {
-	int		clear;
+	int		i, pos, mask, mixed;
+	int		len = 0;	// samples in the fade
 
 	if (!sound_started || !shm)
 		return;
@@ -1402,18 +1413,36 @@ void S_ClearBuffer (void)
 	}
 
 	S_CutMusic ();
-	S_ForgetMusicOutput ();
+	S_ForgetMixOutput ();
 
-	if (shm->samplebits == 8 && !shm->signed8)
-		clear = 0x80;
-	else
-		clear = 0;
+	mask = shm->samples - 1;
+	pos = shm->samplepos & mask;	// the next sample the device takes
+	if (fade)
+	{	// only over what is mixed: new sound may go in right behind it
+		mixed = (((unsigned int)paintedtime * shm->channels - pos - 1) & mask) + 1;
+		len = q_min (mixed, shm->speed / 200 * shm->channels);
+	}
 
-	memset (shm->buffer, clear, shm->samples * shm->samplebits / 8);
+	for (i = 0; i < shm->samples; i++, pos = (pos + 1) & mask)
+	{
+		const float scale = (i < len) ? (float) (len - i) / (len + 1) : 0.f;
+
+		if (shm->samplebits == 16)
+			((short *) shm->buffer)[pos] *= scale;
+		else if (shm->signed8)
+			((signed char *) shm->buffer)[pos] *= scale;
+		else
+			shm->buffer[pos] = 128 + (int) ((shm->buffer[pos] - 128) * scale);
+	}
 	memset (s_rawsamples, 0, sizeof (s_rawsamples));
 	S_ClearFilteredLevels ();
 
 	SNDDMA_Submit ();
+}
+
+void S_ClearBuffer (void)
+{
+	S_SilenceBuffer (true);
 }
 
 
@@ -1839,7 +1868,7 @@ static void S_Update_ (void)
 		if (paused || snd_world_was_paused)
 			S_AdvanceWorldSoundTime(soundtime - paintedtime);
 		paintedtime = soundtime;
-		S_ForgetMusicOutput();	// the device ran dry
+		S_ForgetMixOutput();	// the device ran dry
 	}
 
 // mix ahead of current position
@@ -1861,7 +1890,7 @@ qboolean S_BlockSound (void)
 	if (sound_started && snd_blocked == 0)
 	{
 		snd_blocked = 1;
-		S_ClearBuffer ();
+		S_SilenceBuffer (false);	// the device stops here: a fade would wait in the buffer
 		if (shm)
 			SNDDMA_BlockSound();
 		return true;
@@ -1875,7 +1904,7 @@ void S_UnblockSound (void)
 		return;
 	if (snd_blocked == 1)
 	{
-		S_ClearBuffer ();
+		S_SilenceBuffer (false);
 		snd_blocked = 0;
 		SNDDMA_UnblockSound();
 	}

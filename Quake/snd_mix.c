@@ -363,6 +363,8 @@ static void S_LowpassFilter(int *data, int stride, int count,
 	S_ApplyFilter(memory, data, stride, count);
 }
 
+static filter_t	lowpass_l, lowpass_r;
+
 /*
 ===============================================================================
 UNDERWATER EFFECT // woods #waterfx (ironwail)
@@ -483,13 +485,24 @@ void S_CutMusic (void)
 	snd_music.cut = true;
 }
 
-/* The output has gone silent by other means: there is nothing to smooth over. */
-void S_ForgetMusicOutput (void)
+static void S_ForgetMusicOutput (void)
 {
 	snd_music.playing = false;
 	snd_music.cut = false;
 	snd_music.last[0] = snd_music.last[1] = 0.f;
 	snd_music.step[0] = snd_music.step[1] = 0.f;
+}
+
+/* The output has gone silent by other means. Forget what was painted before, or
+ * the filters would play the end of it into the silence, as a blip. */
+void S_ForgetMixOutput (void)
+{
+	S_ForgetMusicOutput ();
+	if (lowpass_l.memory)
+		memset (lowpass_l.memory, 0, lowpass_l.kernelsize * sizeof (float));
+	if (lowpass_r.memory)
+		memset (lowpass_r.memory, 0, lowpass_r.kernelsize * sizeof (float));
+	underwater.accum[0] = underwater.accum[1] = 0.f;
 }
 
 static void S_PaintMusic (int count, float fade_step)
@@ -670,9 +683,8 @@ void S_PaintChannels (int endtime)
 	// apply a lowpass filter
 		if (sndspeed.value == 11025 && shm->speed == 44100)
 		{
-			static filter_t memory_l, memory_r;
-			S_LowpassFilter((int *)paintbuffer,       2, end - paintedtime, &memory_l);
-			S_LowpassFilter(((int *)paintbuffer) + 1, 2, end - paintedtime, &memory_r);
+			S_LowpassFilter((int *)paintbuffer,       2, end - paintedtime, &lowpass_l);
+			S_LowpassFilter(((int *)paintbuffer) + 1, 2, end - paintedtime, &lowpass_r);
 		}
 
 		S_UnderwaterFilter(end - paintedtime); // woods #waterfx (ironwail)

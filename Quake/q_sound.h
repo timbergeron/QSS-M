@@ -173,7 +173,7 @@ float S_GetLoFreqLevel (void);
 float S_GetHiFreqLevel (void);
 void S_ClearFilteredLevels (void);
 void S_CutMusic (void);
-void S_ForgetMusicOutput (void);
+void S_ForgetMixOutput (void);
 
 /* picks a channel based on priorities, empty slots, number of channels */
 channel_t *SND_PickChannel (int entnum, int entchannel);
