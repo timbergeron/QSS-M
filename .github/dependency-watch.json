@@ -23,7 +23,7 @@
     "vendored": "1.4",
     "dlls": ["Windows/zlib/x86/zlib1.dll", "Windows/zlib/x64/zlib1.dll"],
     "packages": [
-      { "repository": "ucrt64", "name": "mingw-w64-ucrt-x86_64-zlib", "baseline": "1.4-3" }
+      { "repository": "ucrt64", "name": "mingw-w64-ucrt-x86_64-zlib", "baseline": "1.4-4" }
     ]
   },
   {
@@ -153,7 +153,7 @@
     "vendored": "4.21.0",
     "dlls": [],
     "packages": [
-      {"repository": "ucrt64", "name": "mingw-w64-ucrt-x86_64-libtasn1", "baseline": "4.21.0-2"}
+      {"repository": "ucrt64", "name": "mingw-w64-ucrt-x86_64-libtasn1", "baseline": "4.21.0-3"}
     ]
   },
   {
@@ -162,7 +162,7 @@
     "vendored": "3.8.14",
     "dlls": [],
     "packages": [
-      {"repository": "ucrt64", "name": "mingw-w64-ucrt-x86_64-gnutls", "baseline": "3.8.14-4"}
+      {"repository": "ucrt64", "name": "mingw-w64-ucrt-x86_64-gnutls", "baseline": "3.8.14-5"}
     ]
   }
 ]

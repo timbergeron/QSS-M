@@ -106,3 +106,32 @@ This follow-up addresses dependency notification [#115](https://github.com/timbe
   archive is unchanged; `Windows/build-static.py` now also passes
   `--without-default-trust-store-file` when configuring GnuTLS, and the
   monitor's package baseline is updated to `3.8.14-4`.
+
+## December 29 follow-up
+
+This follow-up addresses dependency notification [#116](https://github.com/timbergeron/QSS-M/issues/116).
+
+- **libtasn1:** The [MSYS2 4.21.0-3 rebuild](https://github.com/msys2/MINGW-packages/commit/e131c1d6a58c960e5c736656d331a0c4ec1cb54e)
+  only disables documentation on `mingw64`. The source archive is unchanged
+  and QSS-M already builds with `--disable-doc`, so only the monitor's
+  package baseline changes.
+- **GnuTLS:** The [MSYS2 3.8.14-5 rebuild](https://github.com/msys2/MINGW-packages/commit/92a54f4ef739fd41345d752c4ddc167603348647)
+  only drops an unused `gtk-doc` build dependency. The source archive is
+  unchanged and QSS-M already builds with `--disable-doc`, so only the
+  monitor's package baseline changes.
+- **zlib:** Not listed in #116; the [MSYS2 1.4-4 rebuild](https://github.com/msys2/MINGW-packages/commit/c15b95b2de5c3a1cc70eb3cb7ec1e2e344a74394)
+  was published just after those versions. It stops building minizip on
+  `mingw32` and `mingw64`; the source archive is unchanged, so the static
+  build is unaffected. The legacy DLLs in `Windows/zlib` were refreshed from
+  these packages, verified against the MSYS2 repository indexes:
+
+  | Package | SHA-256 |
+  | --- | --- |
+  | `mingw-w64-i686-zlib-1.4-4-any.pkg.tar.zst` | `77a290882a257324c77b9d3e7c20c533fc9d261806c5ebf38eacffdd913ae946` |
+  | `mingw-w64-x86_64-zlib-1.4-4-any.pkg.tar.zst` | `57031061359aa7e9b6c5817dde7c175b42c87d16cece37569780bba192da697b` |
+
+  Both DLLs keep the same architecture, 96 exports and imported symbols, with
+  no UCRT imports. The bundled `libcurl.dll` and the existing import libraries
+  resolve against them, and the x86 `libgcc_s_dw2-1.dll` import resolves
+  against the bundled runtime. The package headers are identical to 1.4-3 and
+  the license is unchanged.
