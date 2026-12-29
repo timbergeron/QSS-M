@@ -568,13 +568,14 @@ void Mod_ResetAll (void)
 	int		i;
 	qmodel_t	*mod;
 
-	//ericw -- free alias model VBOs
-	GLMesh_DeleteVertexBuffers ();
-
 	for (i=0 , mod=mod_known ; i<mod_numknown ; i++, mod++)
 	{
+		// The memset below drops the only handles to these buffers. The client
+		// precache list misses earlier maps' models, and is empty on a game change.
+		GLMesh_DeleteVertexBuffer (mod);
 		if (mod->rogue_md5)
 		{
+			GLMesh_DeleteVertexBuffer (mod->rogue_md5);
 			if (mod->rogue_md5->cache.data)
 				Cache_Free (&mod->rogue_md5->cache);
 			TexMgr_FreeTexturesForOwner (mod->rogue_md5);
@@ -594,6 +595,7 @@ void Mod_ResetAll (void)
 		memset(mod, 0, sizeof(qmodel_t));
 	}
 	mod_numknown = 0;
+	GL_ClearBufferBindings ();
 
 	mod_generation++;
 	InvalidateTraceLineCache();
