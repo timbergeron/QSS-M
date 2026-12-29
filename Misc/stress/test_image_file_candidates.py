@@ -13,6 +13,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 common = (ROOT / "Quake/common.c").read_text(encoding="utf-8")
 header = (ROOT / "Quake/common.h").read_text(encoding="utf-8")
+start = header.index("// QUAKEFS")
+offsets = header[start:header.index("#define qofs_Make", start)]
 start = header.index("typedef struct _fshandle_t")
 read_api = header[start:header.index("pack_t *FSZIP_LoadArchive", start)]
 start = common.index("qboolean FS_InitRead(")
@@ -39,6 +41,7 @@ source = r'''
 #include <stdarg.h>
 #include <errno.h>
 #include <limits.h>
+#include <stdint.h>
 #ifdef _WIN32
 #include <windows.h>
 #include <direct.h>
@@ -53,6 +56,7 @@ source = r'''
 #define q_strcasecmp strcasecmp
 #define q_strncasecmp strncasecmp
 #endif
+''' + offsets + r'''
 #define MAX_OSPATH 256
 #define FS_ENT_NONE 0
 #define FS_ENT_FILE 1
@@ -69,7 +73,7 @@ typedef unsigned char byte;
 typedef struct { int value; } SDL_AtomicInt;
 static void SDL_SetAtomicInt (SDL_AtomicInt *a, int v) { a->value = v; }
 static int SDL_GetAtomicInt (SDL_AtomicInt *a) { return a->value; }
-typedef struct { char name[128]; int filelen, filepos, deflatedsize; } packfile_t;
+typedef struct { char name[128]; qofs_t filelen, filepos, deflatedsize; } packfile_t;
 typedef struct { char filename[256]; int handle,numfiles; packfile_t *files; } pack_t;
 typedef struct searchpath_s { char filename[256]; pack_t *pack; unsigned int path_id; struct searchpath_s *next; } searchpath_t;
 static searchpath_t *com_searchpaths;
@@ -77,7 +81,8 @@ static const searchpath_t *com_last_searchpath;
 static struct { float value; } developer={1}, registered={1};
 static double com_findfile_time;
 static unsigned int com_findfile_calls;
-static int com_filesize, file_from_pak, type_calls;
+static qofs_t com_filesize;
+static int file_from_pak, type_calls;
 static double Sys_DoubleTime(void) { return 0; }
 static void Sys_Error(const char *s) { puts(s); exit(2); }
 static void Con_DPrintf(const char *s,...) { (void)s; }
@@ -86,11 +91,11 @@ static const char *COM_FileGetExtension(const char *s) { const char *p=strrchr(s
 static int COM_FindPackFileIndex(pack_t *p,const char *s) {
     int i; for(i=0;i<p->numfiles;i++) if(!strcmp(p->files[i].name,s)) return i; return -1;
 }
-static int COM_filelength(FILE *f) { long p=ftell(f), n; fseek(f,0,SEEK_END); n=ftell(f); fseek(f,p,SEEK_SET); return (int)n; }
-static byte *FSZIP_Inflate(FILE *f,int a,int b,const char *s) { (void)f;(void)a;(void)b;(void)s;abort(); }
-static int Sys_FileOpenMemory(byte *data,long size) { (void)data;(void)size;abort(); }
-static void Sys_FileSeek(int h,int p) { (void)h;(void)p; }
-static int Sys_FileOpenRead(const char *s,int *h) { (void)s;*h=-1;return -1; }
+static qofs_t COM_filelength(FILE *f) { qofs_t p=ftell(f), n; fseek(f,0,SEEK_END); n=ftell(f); fseek(f,p,SEEK_SET); return n; }
+static byte *FSZIP_Inflate(FILE *f,qofs_t a,qofs_t b,const char *s) { (void)f;(void)a;(void)b;(void)s;abort(); }
+static int Sys_FileOpenMemory(byte *data,qofs_t size) { (void)data;(void)size;abort(); }
+static void Sys_FileSeek(int h,qofs_t p) { (void)h;(void)p; }
+static qofs_t Sys_FileOpenRead(const char *s,int *h) { (void)s;*h=-1;return -1; }
 static struct { float value; } gl_load24bit_skins={1};
 static char loadfilename[MAX_OSPATH];
 static const char *COM_SkipPath(const char *s) {

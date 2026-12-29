@@ -84,7 +84,7 @@ void Sys_FileSeek(int handle, qofs_t pos) { (void)handle; (void)pos; abort(); }
 qboolean COM_OpenPackEntry(const pack_t *pack, const packfile_t *entry, fshandle_t *file) {
     (void)pack; (void)entry; (void)file; abort();
 }
-qboolean FS_InitRead(fshandle_t *fh, FILE *file, long length) {
+qboolean FS_InitRead(fshandle_t *fh, FILE *file, qofs_t length) {
     (void)fh; (void)file; (void)length; abort();
 }
 // Archive decoding is separate from mount ownership and file lookup.
@@ -94,7 +94,7 @@ pack_t *FSZIP_LoadArchive(const char *name) { (void)name; return loaded_pack; }
 for declaration in (
     "void Vec_Grow(", "void Vec_Clear(", "void Vec_Free(",
     "int q_strnaturalcmp (", "void COM_StripExtension (", "const char *COM_FileGetExtension (",
-    "long COM_filelength (", "static unsigned int COM_HashFileName (",
+    "qofs_t COM_filelength (", "static unsigned int COM_HashFileName (",
     "static int COM_FindPackFileIndex (",
 ):
     source += function(common, declaration)
