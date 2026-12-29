@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise scripted camera input, pitch drift, teleport roll, and the eyecam angle filter."""
+"""Exercise scripted camera input, pitch drift, teleport roll, the eyecam angle filter, and demo teleports."""
 
 import os
 from pathlib import Path
@@ -67,6 +67,103 @@ source += function('common.c', 'const char *Info_GetKey(')
 source += function('cl_main.c', 'const char *CL_GetSafeUserinfoForClientSlot(')
 source += function('cl_main.c', 'const char *CL_GetSafeRealViewEntityUserinfo(')
 source += function('cl_parse.c', 'void CL_UpdateEyecam (')
+source += r'''
+static struct { qboolean backstop; } demo_rewind;
+static float float_noswap(float f) { return f; }
+float (*LittleFloat)(float) = float_noswap;
+static float demo_next[4];
+static qofs_t demo_pos;
+static int demo_reads;
+static int CL_GetDemoSeekEndOffset (void) { return cls.demo_file_length; }
+qofs_t FS_ftell(fshandle_t *fh) { (void)fh; return demo_pos; }
+int FS_fseek(fshandle_t *fh, qofs_t offset, int whence) { (void)fh; (void)whence; demo_pos = offset; return 0; }
+size_t FS_fread(void *ptr, size_t size, size_t nmemb, fshandle_t *fh)
+{
+    (void)fh;
+    memcpy(ptr, demo_next, size * nmemb);
+    demo_pos += size * nmemb;
+    demo_reads++;
+    return nmemb;
+}
+'''
+source += function('cl_demo.c', 'static float CL_DemoAngleGap (')
+source += function('cl_demo.c', 'static qboolean CL_DemoWentTo (')
+source += function('cl_demo.c', 'void CL_DemoSetAngle (')
+source += r'''
+// One svc_setangle at the given time, from yaw 0 to yaw. Returns what the view lerps between.
+static void demo_setangle(double time, float yaw, float next_yaw, float *from, float *to)
+{
+    cl.mtime[0] = time;
+    set_angles(cl.mviewangles[0], 0, 0, 0);
+    set_angles(cl.mviewangles[1], 0, cls.demospeed < 0 ? next_yaw : 0, 0);
+    set_angles(cl.viewangles, 0, yaw, 0);
+    set_angles(demo_next + 1, 0, next_yaw, 0);
+    demo_pos = 100;
+    demo_reads = 0;
+    cls.demo_offset_current++;
+    CL_DemoSetAngle();
+    assert(demo_pos == 100);
+    *from = cl.mviewangles[1][YAW];
+    *to = cl.mviewangles[0][YAW];
+}
+
+static void test_demo_setangle(void)
+{
+    float from, to;
+
+    cls.demoplayback = true;
+    cls.demospeed = 1;
+    cls.demo_file_length = 1000;
+    cl.last_setangle_mtime = 0;
+
+    // A lone teleport cuts, also if the player turned a bit by the next message.
+    demo_setangle(10, 60, 60, &from, &to);
+    assert(from == 60 && to == 60);
+    demo_setangle(20, -170, 170, &from, &to);
+    assert(from == -170 && to == -170);
+
+    // Angles the next message doesn't go on from are left alone.
+    demo_setangle(30, 60, 0, &from, &to);
+    assert(from == 0 && to == 0);
+    demo_setangle(40, 170, 90, &from, &to);
+    assert(from == 0 && to == 0);
+    demo_setangle(50, 60, NAN, &from, &to);
+    assert(from == 0 && to == 0);
+
+    // An eyecam's stream keeps lerping without touching the file, except for jumps.
+    demo_setangle(60, 20, 20, &from, &to);
+    demo_setangle(60.1, 20, 20, &from, &to);
+    assert(from == 0 && to == 0 && !demo_reads);
+    demo_setangle(60.2, 120, 120, &from, &to);
+    assert(from == 120 && to == 120);
+    // some proxies send several messages at the same server time
+    demo_setangle(60.2, 20, 20, &from, &to);
+    assert(from == 0 && to == 0 && !demo_reads);
+
+    // Rewinding undoes the message: cut to the angles from before it, even
+    // right after playing it, and keep lerping a stream.
+    demo_setangle(70, 60, 60, &from, &to);
+    cls.demospeed = -1;
+    cls.demo_offset_current--;
+    demo_setangle(70, 60, 60, &from, &to);
+    assert(from == 0 && to == 0 && !demo_reads);
+    demo_setangle(69.9, 20, 20, &from, &to);
+    assert(from == 20 && to == 0);
+
+    // The first message stays applied when the rewind stops at it.
+    demo_rewind.backstop = true;
+    demo_setangle(50, 60, 60, &from, &to);
+    assert(from == 60 && to == 60);
+    demo_rewind.backstop = false;
+
+    // Nothing to compare with at the end of the demo.
+    cls.demospeed = 1;
+    cls.demo_file_length = 110;
+    demo_setangle(80, 60, 60, &from, &to);
+    assert(from == 0 && to == 0 && !demo_reads);
+    cls.demoplayback = false;
+}
+'''
 source += r'''
 #define TICK .025
 static double since_snapshot;
@@ -375,7 +472,8 @@ int main(void)
 
     test_filter();
     test_eyecam_keys();
-    puts("PASS: cutscene input and pitch drift, armed teleport aim and roll, spectator and demo angles, eyecam filter");
+    test_demo_setangle();
+    puts("PASS: cutscene input and pitch drift, armed teleport aim and roll, spectator and demo angles, eyecam filter, demo teleports");
 }
 '''
 

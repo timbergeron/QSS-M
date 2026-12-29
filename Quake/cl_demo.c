@@ -3094,6 +3094,75 @@ static int CL_GetDemoMessage (void)
 	return 1;
 }
 
+static float CL_DemoAngleGap (const vec3_t a, const vec3_t b)
+{
+	return q_max (fabsf (AngleDifference (a[PITCH], b[PITCH])), fabsf (AngleDifference (a[YAW], b[YAW])));
+}
+
+// clearly nearer to the new angles than to the old, as the player may have turned since
+static qboolean CL_DemoWentTo (const vec3_t next, const vec3_t new_angles, const vec3_t old_angles)
+{
+	return CL_DemoAngleGap (next, new_angles) * 2 < CL_DemoAngleGap (next, old_angles);
+}
+
+/*
+====================
+CL_DemoSetAngle -- woods, from QRustyQuake (Cyan)
+
+A demo stores each message's view angles from before it was read, so a teleport's
+svc_setangle would turn the view a message late, and as a sweep. Cut to it instead.
+Called once a message with an svc_setangle has been parsed.
+====================
+*/
+void CL_DemoSetAngle (void)
+{
+	static int	last_offset;	// a change of direction can read the same message again
+	qboolean stream = cl.last_setangle_mtime && cls.demo_offset_current != last_offset &&
+		fabs (cl.mtime[0] - cl.last_setangle_mtime) < 0.3;
+	byte	header[16];	// the next message's length and view angles
+	vec3_t	next;
+	qofs_t	offset;
+	size_t	got;
+	int		i;
+
+	cl.last_setangle_mtime = cl.mtime[0];
+	last_offset = cls.demo_offset_current;
+
+	// an eyecam sets the angles all the time: keep lerping those, except for jumps
+	if (stream && CL_DemoAngleGap (cl.viewangles, cl.mviewangles[0]) <= 90.f)
+		return;
+
+	if (cls.demospeed < 0.f && !demo_rewind.backstop)
+	{	// this message is being undone, so cut to the angles from before it
+		if (CL_DemoWentTo (cl.mviewangles[1], cl.viewangles, cl.mviewangles[0]))
+			VectorCopy (cl.mviewangles[0], cl.mviewangles[1]);
+		return;
+	}
+
+	// only if the next message goes on from there: the client may have capped
+	// the pitch, or the demo may have been edited
+	offset = FS_ftell (&cls.demo_read);
+	if (offset < 0 || (cls.demo_file_length > 0 && CL_GetDemoSeekEndOffset () - offset < (qofs_t)sizeof (header)))
+		return;
+	got = FS_fread (header, 1, sizeof (header), &cls.demo_read);
+	FS_fseek (&cls.demo_read, offset, SEEK_SET);
+	if (got != sizeof (header))
+		return;
+	memcpy (next, header + 4, sizeof (next));
+	for (i = 0; i < 3; i++)
+	{
+		next[i] = LittleFloat (next[i]);
+		if (!isfinite (next[i]))
+			return;
+	}
+
+	if (CL_DemoWentTo (next, cl.viewangles, cl.mviewangles[0]))
+	{
+		VectorCopy (cl.viewangles, cl.mviewangles[0]);
+		VectorCopy (cl.viewangles, cl.mviewangles[1]);
+	}
+}
+
 /*
 ====================
 CL_GetMessage

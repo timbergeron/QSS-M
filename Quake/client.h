@@ -836,6 +836,7 @@ void CL_StopPlayback (void);
 int CL_GetMessage (void);
 void CL_AdvanceTime(void); // woods (iw) #democontrols
 void CL_FinishDemoFrame(void); // woods (iw) #democontrols
+void CL_DemoSetAngle (void); // woods
 qboolean CL_DemoSeekFastPump(void); // host-frame demo seek pump (restart, rewind, forward, marker, frame, time, byte-offset)
 qboolean CL_DemoSeekConsumeFrameActivity(void); // true once when current host frame did seek-speed demo parsing
 qboolean CL_DemoSeekActive(void); // true while demo seek/restart warp is active; suppresses parser side effects

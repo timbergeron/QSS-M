@@ -5509,7 +5509,11 @@ void CL_ParseServerMessage (void)
 			if (*cl.stuffcmdbuf && net_message.cursize < 512)
 				CL_ParseStuffText("\n");	//there's a few mods that forget to write \ns, that then fuck up other things too. So make sure it gets flushed to the cbuf. the cursize check is to reduce backbuffer overflows that would give a false positive.
 			if (cls.demoplayback)
+			{
+				if (saw_setangle)
+					CL_DemoSetAngle (); // before the demo frame's stuffcmds can end the demo
 				CL_FinishDemoFrame(); // woods (iw) #democontrols
+			}
 
 			// woods #smoothcam -- svc_setangle is written before the snapshot time on
 			// replacement-delta packets, so only associate it with mtime[0] once the
@@ -5690,9 +5694,9 @@ void CL_ParseServerMessage (void)
 				VectorCopy (newangles, cl.viewangles);
 			}
 
+			saw_setangle = true; // woods #smoothcam
 			if (!cls.demoplayback) // woods #smoothcam
 			{
-				saw_setangle = true; // woods #smoothcam
 				VectorCopy (cl.mviewangles[0], cl.mviewangles[1]);
 
 				// JPG - hack with last_angle_time to autodetect continuous svc_setangles   // woods #smoothcam
