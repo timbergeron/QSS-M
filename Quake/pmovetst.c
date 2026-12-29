@@ -232,6 +232,13 @@ static qboolean PM_TransformedHullCheck (qmodel_t *model, vec3_t start, vec3_t e
 			AngleVectors (angles, axis[0], axis[1], axis[2]);
 			QAxisTransform(axis, start_l, start_t);
 			QAxisTransform(axis, end_l, end_t);
+
+			// callers reuse or don't initialise the trace, and starting in solid
+			// is only noticed when allsolid is set beforehand
+			memset (trace, 0, sizeof(trace_t));
+			trace->fraction = 1;
+			trace->allsolid = true;
+			VectorCopy (end_t, trace->endpos);
 			SV_RecursiveHullCheck(hull, start_t, end_t, trace, MASK_PLAYERSOLID);
 			VectorCopy(trace->plane.normal, end_t);	QAxisDeTransform(axis, end_t, trace->plane.normal);
 			VectorCopy(trace->endpos, end_t);		QAxisDeTransform(axis, end_t, trace->endpos);
