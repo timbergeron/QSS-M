@@ -455,6 +455,95 @@ void S_ClearFilteredLevels (void)
 /*
 ===============================================================================
 
+MUSIC
+
+Wherever the music starts, stops or jumps, the step that would leave in the
+output becomes an offset that dies away within milliseconds, so nothing clicks.
+After libretro tyrquake 959c367 and de7fb16.
+
+===============================================================================
+*/
+
+#define	MUSIC_STEP_TIME	0.005f	/* seconds for the offset to fall to 1/e */
+
+static struct
+{
+	qboolean	playing;	/* the last sample painted came from the stream */
+	qboolean	cut;		/* what is queued doesn't follow on from it */
+	float		gain;		/* bgmvolume, reached gradually */
+	float		last[2];	/* the last sample painted, without the offset */
+	float		step[2];	/* the offset */
+} snd_music;
+
+/* Drop the queued music. The mixer may never see the queue empty, as a new
+ * track can refill it first, so the break has to be noted here. */
+void S_CutMusic (void)
+{
+	s_rawend = 0;
+	snd_music.cut = true;
+}
+
+/* The output has gone silent by other means: there is nothing to smooth over. */
+void S_ForgetMusicOutput (void)
+{
+	snd_music.playing = false;
+	snd_music.cut = false;
+	snd_music.last[0] = snd_music.last[1] = 0.f;
+	snd_music.step[0] = snd_music.step[1] = 0.f;
+}
+
+static void S_PaintMusic (int count, float fade_step)
+{
+	const int	queued = CLAMP (0, s_rawend - paintedtime, count);
+	const float	volume = (bgmvolume.value > 0.f) ? q_min (bgmvolume.value, 1.f) : 0.f;
+	float		decay;
+	int			i, c;
+
+	if (!queued && !snd_music.playing && !snd_music.step[0] && !snd_music.step[1])
+	{
+		snd_music.cut = false;
+		return;
+	}
+
+	decay = expf (-1.f / (MUSIC_STEP_TIME * shm->speed));
+	for (i = 0; i < count; i++)
+	{
+		const qboolean	playing = i < queued;
+		float			next[2] = {0.f, 0.f};
+
+		if (playing)
+		{
+			const portable_samplepair_t *raw = &s_rawsamples[(paintedtime + i) & (MAX_RAW_SAMPLES - 1)];
+
+			if (snd_music.playing)
+				snd_music.gain += CLAMP (-fade_step, volume - snd_music.gain, fade_step);
+			else
+				snd_music.gain = volume;
+			/* lower music by 6db to match sfx */
+			next[0] = raw->left * snd_music.gain * 0.5f;
+			next[1] = raw->right * snd_music.gain * 0.5f;
+		}
+
+		for (c = 0; c < 2; c++)
+		{
+			if (snd_music.cut || playing != snd_music.playing)
+				snd_music.step[c] += snd_music.last[c] - next[c];
+			snd_music.step[c] *= decay;
+			if (fabsf (snd_music.step[c]) < 128.f)	/* half a 16 bit step */
+				snd_music.step[c] = 0.f;
+			snd_music.last[c] = next[c];
+		}
+		snd_music.playing = playing;
+		snd_music.cut = false;
+
+		paintbuffer[i].left += (int) (next[0] + snd_music.step[0]);
+		paintbuffer[i].right += (int) (next[1] + snd_music.step[1]);
+	}
+}
+
+/*
+===============================================================================
+
 CHANNEL MIXING
 
 ===============================================================================
@@ -590,25 +679,7 @@ void S_PaintChannels (int endtime)
 		S_UpdateLevels(end - paintedtime);
 
 	// paint in the music
-		if (s_rawend >= paintedtime)
-		{	// copy from the streaming sound source
-			int		s;
-			int		stop;
-
-			stop = (end < s_rawend) ? end : s_rawend;
-
-			for (i = paintedtime; i < stop; i++)
-			{
-				s = i & (MAX_RAW_SAMPLES - 1);
-			// lower music by 6db to match sfx
-				paintbuffer[i - paintedtime].left += s_rawsamples[s].left / 2;
-				paintbuffer[i - paintedtime].right += s_rawsamples[s].right / 2;
-			}
-			//	if (i != end)
-			//		Con_Printf ("partial stream\n");
-			//	else
-			//		Con_Printf ("full stream\n");
-		}
+		S_PaintMusic (end - paintedtime, fade_step);
 
 	// transfer out according to DMA format
 		S_TransferPaintBuffer(end);

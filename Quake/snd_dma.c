@@ -673,7 +673,8 @@ void S_Restart_f(void)
 		snd_channels[i].pos = 0;
 		snd_channels[i].end = 0;
 	}
-	s_rawend = 0;	//clear any music too...
+	S_CutMusic ();	//clear any music too...
+	S_ForgetMusicOutput ();
 
 	//reload any sounds if their rates changed.
 	if (oldspeed != 0 && shm->speed != oldspeed)
@@ -1400,7 +1401,8 @@ void S_ClearBuffer (void)
 		return;
 	}
 
-	s_rawend = 0;
+	S_CutMusic ();
+	S_ForgetMusicOutput ();
 
 	if (shm->samplebits == 8 && !shm->signed8)
 		clear = 0x80;
@@ -1585,8 +1587,9 @@ Expects data in signed 16 bit, or unsigned
 8 bit format.
 
 Interpolates linearly when the rates differ, after libretro tyrquake c8d904b.
-The position and the last sample carry over to the next call,
+The position, the last sample and the volume carry over to the next call,
 so the joins between a stream's chunks neither click nor drift.
+bgmvolume is applied later, by the mixer.
 ===================
 */
 void S_RawSamples (int samples, int rate, int width, int channels, byte *data, float volume)
@@ -1598,12 +1601,13 @@ void S_RawSamples (int samples, int rate, int width, int channels, byte *data, f
 		int		index;		// next source frame; -1 is the last one of the previous call
 		int		rem;		// and how far past it, in 1/speed
 		int		last[2];
+		float	volume;		// moves to the one asked for, 50 ms for all of it
 	} carry;
 	int i, c;
 	int dst;
 	int index, rem;
-	int intVolume;
 	const int speed = shm->speed;
+	const float fade_step = 256.0f / q_max(1, speed / 20);
 
 	if (s_rawend < paintedtime)
 		s_rawend = paintedtime;
@@ -1611,19 +1615,7 @@ void S_RawSamples (int samples, int rate, int width, int channels, byte *data, f
 	if (samples <= 0 || rate <= 0 || (width != 1 && width != 2) || (channels != 1 && channels != 2))
 		return;
 
-	intVolume = (int) (256 * volume);
-
-	if (rate == speed)
-	{
-		for (i = 0; i < samples; i++)
-		{
-			dst = s_rawend & (MAX_RAW_SAMPLES - 1);
-			s_rawend++;
-			s_rawsamples [dst].left = S_RawSample (data, width, i * channels) * intVolume;
-			s_rawsamples [dst].right = S_RawSample (data, width, i * channels + channels - 1) * intVolume;
-		}
-		return;
-	}
+	volume *= 256;
 
 	// Stopping, seeking and running dry all move s_rawend, so anything that doesn't
 	// carry on from where the last call ended is a fresh start.
@@ -1633,7 +1625,23 @@ void S_RawSamples (int samples, int rate, int width, int channels, byte *data, f
 		carry.speed = speed;
 		carry.channels = channels;
 		carry.index = carry.rem = 0;
+		carry.volume = volume;
 	}
+
+	if (rate == speed)
+	{
+		for (i = 0; i < samples; i++)
+		{
+			dst = s_rawend & (MAX_RAW_SAMPLES - 1);
+			s_rawend++;
+			carry.volume += CLAMP (-fade_step, volume - carry.volume, fade_step);
+			s_rawsamples [dst].left = S_RawSample (data, width, i * channels) * carry.volume;
+			s_rawsamples [dst].right = S_RawSample (data, width, i * channels + channels - 1) * carry.volume;
+		}
+		carry.end = s_rawend;
+		return;
+	}
+
 	index = carry.index;
 	rem = carry.rem;
 
@@ -1642,11 +1650,12 @@ void S_RawSamples (int samples, int rate, int width, int channels, byte *data, f
 		const float frac = (float) rem / speed;
 		int out[2];
 
+		carry.volume += CLAMP (-fade_step, volume - carry.volume, fade_step);
 		for (c = 0; c < channels; c++)
 		{
 			const int s0 = (index < 0) ? carry.last[c] : S_RawSample (data, width, index * channels + c);
 			const int s1 = S_RawSample (data, width, (index + 1) * channels + c);
-			out[c] = s0 * intVolume + (int) ((s1 - s0) * intVolume * frac);
+			out[c] = (s0 + (s1 - s0) * frac) * carry.volume;
 		}
 
 		dst = s_rawend & (MAX_RAW_SAMPLES - 1);
@@ -1830,6 +1839,7 @@ static void S_Update_ (void)
 		if (paused || snd_world_was_paused)
 			S_AdvanceWorldSoundTime(soundtime - paintedtime);
 		paintedtime = soundtime;
+		S_ForgetMusicOutput();	// the device ran dry
 	}
 
 // mix ahead of current position

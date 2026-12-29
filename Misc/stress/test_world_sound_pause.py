@@ -52,6 +52,7 @@ typedef struct { void *data; } cache_user_t;
 #define SND_LOOP_DEFAULT 0
 #define SND_LOOP_FORCE 1
 #define SND_LOOP_DISABLE (-1)
+#define SOUND_LOCAL_ENTNUM (-0x7fffffff)
 ''' + header[header.index('/* !!!'):header.index('/* channel_t.looping')] + r'''
 static channel_t snd_channels[7];
 static int total_channels = 7, paintedtime, s_rawend = -1, key_dest;
@@ -62,7 +63,7 @@ static struct { int maxclients; } svs;
 static dma_t device = {.speed = 1000}, *shm = &device;
 static portable_samplepair_t paintbuffer[PAINTBUFFER_SIZE];
 static portable_samplepair_t s_rawsamples[MAX_RAW_SAMPLES];
-static struct { float value; } sfxvolume = {1}, sndspeed;
+static struct { float value; } sfxvolume = {1}, bgmvolume = {1}, sndspeed;
 static int muted, snd_vol, snd_scaletable[32][256];
 static int sound_started = 1, snd_blocked, soundtime, device_time;
 static qboolean snd_world_was_paused;
@@ -85,7 +86,7 @@ static void S_TransferPaintBuffer(int end) {
         captured[captured_count++] = paintbuffer[i].left;
     }
 }
-''' + function(dma, 'qboolean S_WorldSoundPaused (void)') + function(dma, 'qboolean S_IsWorldChannel (int channel)') + function(dma, 'void S_AdvanceWorldSoundTime (int samples)') + function(mix, 'static void SND_PaintChannelFrom8 (channel_t *ch, sfxcache_t *sc, int count, int paintbufferstart)') + function(mix, 'static void SND_PaintChannelFrom16 (channel_t *ch, sfxcache_t *sc, int count, int paintbufferstart)') + function(mix, 'void S_PaintChannels (int endtime)') + function(dma, 'static void S_Update_ (void)') + r'''
+''' + function(dma, 'qboolean S_WorldSoundPaused (void)') + function(dma, 'qboolean S_IsWorldChannel (int channel)') + function(dma, 'void S_AdvanceWorldSoundTime (int samples)') + function(mix, 'static void SND_PaintChannelFrom8 (channel_t *ch, sfxcache_t *sc, int count, int paintbufferstart)') + function(mix, 'static void SND_PaintChannelFrom16 (channel_t *ch, sfxcache_t *sc, int count, int paintbufferstart)') + mix[mix.index('#define	MUSIC_STEP_TIME'):mix.index('static void S_PaintMusic (')] + function(mix, 'static void S_PaintMusic (int count, float fade_step)') + function(mix, 'void S_PaintChannels (int endtime)') + function(dma, 'static void S_Update_ (void)') + r'''
 static sfx_t effect;
 static void start(int i, int looping) {
     channel_t *ch = &snd_channels[i];

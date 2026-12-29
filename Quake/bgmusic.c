@@ -79,7 +79,7 @@ static void BGM_Preview_PauseBackground(void)
 		CDAudio_Pause();
 		bgmpreview_resume_cd = true;
 	}
-	s_rawend = 0;
+	S_CutMusic();
 }
 
 
@@ -88,15 +88,18 @@ static void BGM_Preview_ResumeBackground(void)
 {
 	if (bgmpreview_resume_background && bgmstream &&
 		bgmstream->status == STREAM_PAUSE)
+	{
+		S_CutMusic();
 		BGM_Resume();
+	}
 	if (bgmpreview_resume_cd)
 		CDAudio_Resume();
 	bgmpreview_resume_background = false;
 	bgmpreview_resume_cd = false;
-	s_rawend = 0;
 }
 
-static void BGM_Preview_Close(qboolean resume_background)
+/* cut drops what is still queued; a preview that has ended plays it out. */
+static void BGM_Preview_Close(qboolean resume_background, qboolean cut)
 {
 	qboolean had_preview = bgmpreviewstream != NULL;
 
@@ -106,8 +109,8 @@ static void BGM_Preview_Close(qboolean resume_background)
 		S_CodecCloseStream(bgmpreviewstream);
 		bgmpreviewstream = NULL;
 	}
-	if (had_preview)
-		s_rawend = 0;
+	if (had_preview && cut)
+		S_CutMusic();
 	if (resume_background && !bgmpreview_exclusive)
 		BGM_Preview_ResumeBackground();
 	else if (!resume_background && !bgmpreview_exclusive)
@@ -133,7 +136,7 @@ void BGM_Preview_SetExclusive(qboolean exclusive)
 
 void BGM_Preview_Stop(void)
 {
-	BGM_Preview_Close(true);
+	BGM_Preview_Close(true, true);
 	bgmpreview.error[0] = 0;
 }
 
@@ -141,7 +144,7 @@ void BGM_Preview_Release(void)
 {
 	/* Clear exclusivity before closing so any suspended map stream resumes. */
 	bgmpreview_exclusive = false;
-	BGM_Preview_Close(true);
+	BGM_Preview_Close(true, true);
 	memset(&bgmpreview, 0, sizeof(bgmpreview));
 	bgmpreview.gain = 1.0f;
 }
@@ -152,7 +155,7 @@ qboolean BGM_Preview_Play(const char *filename, float gain, qboolean loop)
 	const char *ext;
 	char path[MAX_QPATH];
 
-	BGM_Preview_Close(true);
+	BGM_Preview_Close(true, true);
 	memset(&bgmpreview, 0, sizeof(bgmpreview));
 	bgmpreview.gain = isfinite(gain) ? CLAMP(0.0f, gain, 1.0f) : 1.0f;
 	bgmpreview.loop = loop;
@@ -248,7 +251,7 @@ qboolean BGM_Preview_Seek(double fraction)
 	if (S_CodecSeekStream(bgmpreviewstream, sample) != 0)
 		return false;
 	bgmpreview.position_samples = sample;
-	s_rawend = 0;
+	S_CutMusic();
 	return true;
 }
 
@@ -511,7 +514,7 @@ void BGM_Play (const char *filename)
 	const char *ext;
 	music_handler_t *handler;
 
-	BGM_Preview_Close(false);
+	BGM_Preview_Close(false, true);
 	BGM_Stop();
 
 	if (music_handlers == NULL)
@@ -583,7 +586,7 @@ void BGM_PlayCDtrack (byte track, qboolean looping)
 	music_handler_t *handler;
 
 	/* if replaying the same track, just resume playing instead of stopping and restarting*/
-	BGM_Preview_Close(false);
+	BGM_Preview_Close(false, true);
 	if (bgmstream)
 	{
 		q_snprintf (tmp, sizeof (tmp), "%s/track%02d.%s", MUSIC_DIRNAME, track, bgmstream->codec->ext);
@@ -653,9 +656,16 @@ void BGM_PlayCDtrack (byte track, qboolean looping)
 	}
 }
 
+static void BGM_CloseStream (void)
+{
+	bgmstream->status = STREAM_NONE;
+	S_CodecCloseStream(bgmstream);
+	bgmstream = NULL;
+}
+
 void BGM_Stop (void)
 {
-	BGM_Preview_Close(false);
+	BGM_Preview_Close(false, true);
 	if (bgmpreview_exclusive)
 	{
 		if (bgmpreview_resume_cd)
@@ -664,12 +674,8 @@ void BGM_Stop (void)
 		bgmpreview_resume_cd = false;
 	}
 	if (bgmstream)
-	{
-		bgmstream->status = STREAM_NONE;
-		S_CodecCloseStream(bgmstream);
-		bgmstream = NULL;
-		s_rawend = 0;
-	}
+		BGM_CloseStream();
+	S_CutMusic();	/* a track that has ended may still be playing out */
 }
 
 void BGM_Pause (void)
@@ -756,7 +762,7 @@ static qboolean BGM_UpdateStream(snd_stream_t *stream, qboolean loop, float gain
 			S_RawSamples(fileSamples, stream->info.rate,
 							stream->info.width,
 							stream->info.channels,
-							raw, bgmvolume.value * stream->volume * gain);
+							raw, stream->volume * gain);
 			if (preview)
 				bgmpreview.position_samples += fileSamples;
 			did_rewind = false;
@@ -808,12 +814,12 @@ void BGM_Update (void)
 	if (bgmpreviewstream)
 	{
 		if (!BGM_UpdateStream(bgmpreviewstream, bgmpreview.loop, bgmpreview.gain, true))
-			BGM_Preview_Close(true);
+			BGM_Preview_Close(true, false);
 	}
 	else if (bgmstream && !bgmpreview_exclusive)
 	{
 		if (!BGM_UpdateStream(bgmstream, bgmloop, 1.0f, false))
-			BGM_Stop();
+			BGM_CloseStream();	/* what is queued still plays */
 	}
 }
 
