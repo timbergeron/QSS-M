@@ -1892,13 +1892,11 @@ static string_t ED_NewString (const char *string)
 
 	for (i = 0; i < l; i++)
 	{
-		if (string[i] == '\\' && i < l-1)
+		// only \n and \\ are escapes, so paths like C:\Quake\maps stay intact
+		if (string[i] == '\\' && (string[i+1] == 'n' || string[i+1] == '\\'))
 		{
 			i++;
-			if (string[i] == 'n')
-				*new_p++ = '\n';
-			else
-				*new_p++ = '\\';
+			*new_p++ = (string[i] == 'n') ? '\n' : '\\';
 		}
 		else
 			*new_p++ = string[i];
