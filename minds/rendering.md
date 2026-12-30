@@ -142,6 +142,17 @@ Switching straight from one VM to another `Sys_Error`s. The 2D HUD pass in
 - **FTE textured particles are 45° diamonds:** `R_AddTexturedParticle` places
   quad corners on `±pup`/`±pright`, so `rotationstart 225` displays upright.
 
+## Liquid colors (`#autocshift`)
+
+- One color per liquid texture, `texture_t.liquid_color`, feeds both the underwater
+  fog and `gl_cshift_contents_auto`. `V_SetupLiquidColor` picks it once per view, so
+  change the color there or in `Mod_DetectLiquidTexture`, never in only one user.
+- A leaf doesn't know its liquid's texture. `Mod_FindLiquidLeafs` works it out at load
+  and stores a texture number, not a color, so live texture reloads stay correct.
+- `mnode_t` has no `parent` here, unlike most Quake engines, and its `plane` sits where
+  `mleaf_t` has `parent`: ported code that climbs the tree needs its own parent table.
+- `Misc/stress/test_liquid_colors.py` checks all of it without a map.
+
 ## A second view in the same frame (`#powcam`)
 
 `R_RenderPowcamView` (`gl_rmain.c`) draws the observer powerup cam on top of

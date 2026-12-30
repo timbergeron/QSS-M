@@ -43,6 +43,8 @@ qboolean V_MapScoped_MarkServerStuffCmd (const char *cmd);
 void V_MapScoped_RestoreServerStuff (void);
 
 void CShift_ParseWorldspawn (void); //infin -- woods tag
+void V_SetupLiquidColor (int contents, const struct qmodel_s *model, const struct mleaf_s *leaf); // woods #autocshift
+const float *V_GetLiquidColor (void); // woods #autocshift
 
 #endif	/* _QUAKE_VIEW_H */
 
