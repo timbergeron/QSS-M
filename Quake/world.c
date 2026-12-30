@@ -284,6 +284,29 @@ void SV_UnlinkEdict (edict_t *ent)
 	ent->area.prev = ent->area.next = NULL;
 }
 
+/*
+===============
+World_NetworkedEntityNumber
+
+The cl.entities index a CSQC edict stands in for (its entnum field), or 0.
+Neither its traces nor its movement may collide with that networked copy
+(FTEQW 5474a5a5).
+===============
+*/
+static int World_NetworkedEntityNumber (edict_t *ent)
+{
+	eval_t *entnum;
+
+	// Restricted CSQC is not told which entity blocked a trace, so it must not
+	// find out by trying numbers. ED_Free leaves entnum set.
+	if (qcvm->nogameaccess || !ent || ent == qcvm->edicts || ent->free)
+		return 0;
+	entnum = GetEdictFieldValue (ent, qcvm->extfields.entnum);
+	if (entnum && entnum->_float >= 1 && entnum->_float < cl.num_entities)
+		return (int)entnum->_float;
+	return 0;
+}
+
 #include "pmove.h"
 static void
 World_AreaAddEntsToPmove ( edict_t *ignore, areanode_t *node, vec3_t boxminmax[2] )
@@ -366,10 +389,12 @@ void World_AddEntsToPmove(edict_t *ignore, vec3_t boxminmax[2])
 	if (qcvm == &cl.qcvm)
 	{
 		entity_t	*touch;
-		int i;
+		int i, skip = World_NetworkedEntityNumber (ignore);
 
 		for (i=1,touch=cl.entities+1 ; i<cl.num_entities ; i++,touch++)
 		{
+			if (i == skip)
+				continue;
 			if (!touch->model)
 				continue;
 			if (touch->netstate.solidsize == ES_SOLID_NOT)
@@ -2131,18 +2156,18 @@ static void World_ClipToNetwork ( moveclip_t *clip )
 {
 	entity_t	*touch;
 	trace_t		trace;
-	int i;
+	int i, skip = World_NetworkedEntityNumber (clip->passedict);
 
 	for (i=1,touch=cl.entities+1 ; i<cl.num_entities ; i++,touch++)
 	{
 		unsigned int hitcontents = clip->hitcontents;
+		if (i == skip)
+			continue;
 		if (!touch->model)
 			continue;
 
 		if (touch->netstate.solidsize == ES_SOLID_NOT)
 			continue;
-//		if (touch == clip->passedict)
-//			continue;
 
 		if (clip->type == MOVE_NOMONSTERS && touch->netstate.solidsize != ES_SOLID_BSP)
 			continue;

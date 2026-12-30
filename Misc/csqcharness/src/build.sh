@@ -25,4 +25,5 @@ FTEQCC=${1:-fteqcc}
 "$FTEQCC" -srcfile cssv.src
 "$FTEQCC" -srcfile scores.src
 "$FTEQCC" -srcfile legacy.src
+"$FTEQCC" -srcfile restricted.src
 "$FTEQCC" -D_ACCESSORS -srcfile hashmaps.src

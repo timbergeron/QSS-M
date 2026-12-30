@@ -254,6 +254,63 @@ void() cq_legacy_pmove =
 	remove(mover);
 };
 
+// A CSQC entity whose entnum names a networked entity stands in for it, so its
+// traces and movement must pass through that one entity and nothing else.
+float(entity mover, float number) cq_trace_hits_player =
+{
+	local vector org = (vector)getentity(player_localentnum, GE_ORIGIN);
+	mover.entnum = number;
+	traceline(org + '0 0 56', org, FALSE, mover);
+	return trace_fraction < 1 && trace_networkentity == player_localentnum;
+};
+
+// Drops a player-sized box from just above the local player; returns how far it fell.
+float(entity mover, float number) cq_pmove_fall =
+{
+	local vector start = (vector)getentity(player_localentnum, GE_ORIGIN) + '0 0 60';
+	mover.entnum = number;
+	mover.movetype = MOVETYPE_WALK;
+	mover.flags = 0;
+	setsize(mover, '-16 -16 -24', '16 16 32');
+	setorigin(mover, start);
+	mover.velocity = '0 0 -400';
+	input_angles = input_movevalues = '0 0 0';
+	input_buttons = 0;
+	input_timelength = 0.05;
+	runstandardplayerphysics(mover);
+	return start_z - mover.origin_z;
+};
+
+void() cq_own_networked_entity =
+{
+	local vector org = (vector)getentity(player_localentnum, GE_ORIGIN);
+	local entity mover = spawn();
+	local float blocked;
+
+	traceline(org + '0 0 56', org, TRUE, mover);
+	st_eqf("ownent/path-clear-of-world", trace_fraction, 1);
+
+	st_ok("ownent/trace-unlinked-hits-player", cq_trace_hits_player(mover, 0));
+	st_ok("ownent/trace-other-number-hits-player", cq_trace_hits_player(mover, player_localentnum + 1));
+	st_ok("ownent/trace-negative-number-hits-player", cq_trace_hits_player(mover, -player_localentnum));
+	st_ok("ownent/trace-huge-number-hits-player", cq_trace_hits_player(mover, 1000000000 * 1000));
+	st_ok("ownent/trace-nan-number-hits-player", cq_trace_hits_player(mover, stof("nan")));
+	st_ok("ownent/trace-skips-own-copy", !cq_trace_hits_player(mover, player_localentnum));
+	st_eqf("ownent/trace-own-copy-fraction", trace_fraction, 1);
+	st_ok("ownent/trace-own-copy-not-solid", !trace_startsolid);
+	traceline(org + '0 0 56', org, FALSE, world);
+	st_eqf("ownent/trace-from-world-hits-player", trace_networkentity, player_localentnum);
+
+	blocked = cq_pmove_fall(mover, 0);
+	st_ok("ownent/pmove-unlinked-lands-on-player", blocked < 6 && (mover.flags & FL_ONGROUND));
+	st_ok("ownent/pmove-other-number-lands-on-player", cq_pmove_fall(mover, player_localentnum + 1) < 6);
+	st_ok("ownent/pmove-nan-number-lands-on-player", cq_pmove_fall(mover, stof("nan")) < 6);
+	st_ok("ownent/pmove-passes-own-copy", cq_pmove_fall(mover, player_localentnum) > 15);
+	remove(mover);	// a freed entity keeps its entnum, but no longer stands in for anything
+	traceline(org + '0 0 56', org, FALSE, mover);
+	st_eqf("ownent/trace-freed-entity-hits-player", trace_networkentity, player_localentnum);
+};
+
 float full_reload_light, full_startframes;
 
 void() StartFrame =
@@ -353,6 +410,7 @@ void(float width, float height, float focus) CSQC_UpdateView =
 		cq_scene_lights();
 		cq_trace_metadata();
 		cq_legacy_pmove();
+		cq_own_networked_entity();
 		cq_check_entity_physics();
 		cq_followup_builtins();
 		cq_followup_resources();

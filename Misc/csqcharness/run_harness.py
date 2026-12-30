@@ -486,9 +486,9 @@ def main():
         b = run([os.path.join(srcdir, 'build.sh'), args.fteqcc], args.timeout,
                 os.path.join(art, 'build.log'), cwd=srcdir)
         results.append(('build/fteqcc-exit-zero', b.returncode == 0))
-        results.append(('build/all-eight-progs-written',
-                        b.stdout.count('Compile finished') == 8))
-        results.append(('build/no-warnings', b.stdout.count('Done. 0 warnings') == 8))
+        results.append(('build/all-nine-progs-written',
+                        b.stdout.count('Compile finished') == 9))
+        results.append(('build/no-warnings', b.stdout.count('Done. 0 warnings') == 9))
         results.append(('build/no-errors', 'error' not in b.stdout.lower()))
     else:
         results.append(('build/progs-rebuilt-this-run (pass --fteqcc)', False))
@@ -691,6 +691,51 @@ def main():
             with open(cfg_path, 'wb') as f:
                 f.write(saved_cfg)
 
+    # ---- 4g. A client HUD the server never approved. A listen server always
+    # approves its own csprogs.dat, so this needs a separate server that spawned
+    # its map while there was none. One slot keeps deathmatch off, so the player
+    # stands on info_player_start, where restricted.qc aims.
+    # The settings live in a cfg because an empty +argument is dropped, and this
+    # server must never list itself with a master or an ICE broker.
+    port = random.randint(30000, 39999)
+    server = None
+    server_cfg = os.path.join(gamedir, 'hq_restricted_server.cfg')
+    server_log = os.path.join(art, 'restricted-server.log')
+    with open(server_cfg, 'w') as f:
+        f.write('sv_public 0\nsv_port_rtc ""\nnet_ice_broker ""\n'
+                'map start\necho HQ-SERVER-READY\n')
+    try:
+        os.remove(cs_path)
+        with open(server_log, 'wb') as slog:
+            server = subprocess.Popen(
+                [args.bin, '-basedir', args.basedir, '-game', args.game,
+                 '-dedicated', '1', '-ip', '127.0.0.1', '-port', str(port),
+                 '+exec', 'hq_restricted_server.cfg'],
+                stdin=subprocess.PIPE, stdout=slog, stderr=subprocess.STDOUT)
+        ready = False
+        deadline = time.time() + 20
+        while not ready and server.poll() is None and time.time() < deadline:
+            time.sleep(0.1)
+            with open(server_log, 'rb') as f:
+                ready = b'HQ-SERVER-READY' in f.read()
+        results.append(('restricted/server-ready', ready))
+        with open(cs_path, 'wb') as f:
+            f.write(open(os.path.join(gamedir, 'restricted.dat'), 'rb').read())
+        r = engine(['-port', str(port + 1), '+connect', '127.0.0.1:%d' % port],
+                   'restricted.log')
+        check_process('restricted', r, results)
+        parse_selftest(r, 'restricted', 'restricted', results)
+        with open(server_log, 'rb') as f:
+            results.append(('restricted/server-stayed-private',
+                            b'Publicly listening' not in f.read()))
+    finally:
+        if server:
+            server.kill()
+            server.wait()
+        os.remove(server_cfg)
+        with open(cs_path, 'wb') as f:
+            f.write(hud_program)
+
     for p in fixtures + [late, late_model, os.path.join(gamedir, 'data', 'hq_copy.txt'),
                          os.path.join(gamedir, 'data', 'hq_append.txt')]:
         if os.path.isdir(p) and not os.path.islink(p):
@@ -751,6 +796,7 @@ def main():
             'hashmaps.dat': sha256(os.path.join(gamedir, 'hashmaps.dat')),
             'scores.dat': sha256(os.path.join(gamedir, 'scores.dat')),
             'legacy.dat': sha256(os.path.join(gamedir, 'legacy.dat')),
+            'restricted.dat': sha256(os.path.join(gamedir, 'restricted.dat')),
             'cssv.dat': sha256(os.path.join(gamedir, 'cssv.dat')),
             'menu.dat': sha256(os.path.join(gamedir, 'menu.dat')),
         },

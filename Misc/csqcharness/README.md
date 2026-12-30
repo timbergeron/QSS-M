@@ -30,6 +30,7 @@ Misc/csqcharness/
     hashmaps.src      typed accessors, changelevel and disconnect
     scores.src        standalone CSQC_DrawScores with the native HUD
     legacy.src        same observer with only the legacy sound callback
+    restricted.src    HUD without server approval, run against a dedicated server
     ss_shared.qc      step table shared by the SSQC lane's two halves
     sstests.qc        test game progs (server half of the SSQC lane)
     ssobserver.qc     full CSQC that watches the server's messages
