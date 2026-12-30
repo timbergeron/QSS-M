@@ -2139,14 +2139,14 @@ static const char *ED_ParseEdictInternal(const char *data, edict_t *ent, qboolea
 		}
 
 		// parse value
-		// HACK: we allow truncation when reading the wad field,
+		// HACK: we allow truncation when reading the wad (or _wad) field,
 		// otherwise maps using lots of wads with absolute paths
 		// could cause a parse error
 		quoted = ED_NextTokenQuoted (data);
 		if (escapedstrings)
 			data = COM_ParseEscapedQuotes (data);
 		else
-			data = COM_ParseEx (data, !strcmp (keyname, "wad") ? CPE_ALLOWTRUNC : CPE_NOTRUNC);
+			data = COM_ParseEx (data, (!strcmp (keyname, "wad") || !strcmp (keyname, "_wad")) ? CPE_ALLOWTRUNC : CPE_NOTRUNC);
 		if (!data)
 		{
 			if (strict)

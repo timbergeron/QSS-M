@@ -2731,7 +2731,7 @@ void CL_SpawnClientLightCandles (void)
 				break;
 			q_strlcpy (key, com_token, sizeof(key));
 
-			data = COM_Parse (data);
+			data = COM_ParseEx (data, CPE_ALLOWTRUNC);
 			if (!data)
 				return;
 			q_strlcpy (value, com_token, sizeof(value));

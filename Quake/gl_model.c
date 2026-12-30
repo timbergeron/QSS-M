@@ -3172,7 +3172,7 @@ const char *Mod_ParseWorldspawnKey(qmodel_t *mod, const char *wantkey, char *buf
 				q_strlcpy(foundkey, com_token + 1, sizeof(foundkey));
 			else
 				q_strlcpy(foundkey, com_token, sizeof(foundkey));
-			data = COM_Parse(data);
+			data = COM_ParseEx(data, CPE_ALLOWTRUNC);
 			if (!data)
 				break; // error
 			if (!strcmp(wantkey, foundkey))
@@ -4012,7 +4012,7 @@ static int Mod_TeleportTriggerBounds (float (**out)[6])
 			char key[32];
 
 			q_strlcpy (key, com_token, sizeof(key));
-			data = COM_Parse (data);
+			data = COM_ParseEx (data, CPE_ALLOWTRUNC);
 			if (!data)
 				break;
 			if (!strcmp (key, "classname"))

@@ -4144,7 +4144,7 @@ void PScript_RecalculateSkyTris (void)
 					keylen = strlen(key);
 					while (keylen && key[keylen - 1] == ' ') // remove trailing spaces
 						key[--keylen] = 0;
-					data = COM_Parse(data);
+					data = COM_ParseEx(data, CPE_ALLOWTRUNC);
 					if (!data)
 						break; // error
 					if (!q_strncasecmp("texpart_", key, 8))
@@ -4658,7 +4658,7 @@ static void PScript_SpawnMapEmitters(void)
 		while ((data = COM_Parse(data)) && com_token[0] != '}')
 		{
 			q_strlcpy(key, com_token, sizeof(key));
-			if (!(data = COM_Parse(data)))
+			if (!(data = COM_ParseEx(data, CPE_ALLOWTRUNC)))
 				return;
 			q_strlcpy(value, com_token, sizeof(value));
 
@@ -4812,7 +4812,7 @@ void PScript_SpawnMapDecals(void)
 				break;
 			q_strlcpy(key, com_token, sizeof(key));
 
-			data = COM_Parse(data);
+			data = COM_ParseEx(data, CPE_ALLOWTRUNC);
 			if (!data)
 				return;
 			q_strlcpy(value, com_token, sizeof(value));
