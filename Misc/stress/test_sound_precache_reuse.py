@@ -66,6 +66,7 @@ static int pak_a, pak_b, *provider = &pak_a;   /* which PACK currently provides 
 static int loose;                               /* files come from a loose directory */
 static void Sys_Error (const char *s, ...) { printf ("FAIL: %s\n", s); exit (1); }
 static void Con_Printf (const char *s, ...) { (void)s; }
+static void Con_DWarning (const char *s, ...) { (void)s; }
 static void S_SoundPreview_Release (void) {}
 static void S_StopAllSounds (qboolean a, qboolean b) { (void)a; (void)b; }
 static size_t q_strlcpy (char *d, const char *s, size_t n) { size_t z = strlen (s), k = z < n - 1 ? z : n - 1; memcpy (d, s, k); d[k] = 0; return z; }
@@ -83,7 +84,8 @@ static wavinfo_t GetWavinfo (const char *n, byte *d, qofs_t l) { wavinfo_t w = {
 static void *Cache_Check (cache_user_t *c) { return c->data; }
 static void Cache_Free (cache_user_t *c) { free (c->data); c->data = NULL; frees++; }
 static void *Cache_Alloc (cache_user_t *c, int size, const char *n, void *x) { (void)n; (void)x; return c->data = calloc (1, size); }
-static void ResampleSfx (sfx_t *s, int rate, int width, byte *data) { sfxcache_t *sc = (sfxcache_t *)s->cache.data; (void)rate; (void)width; (void)data; sc->speed = shm->speed; }
+static int ResampleSfx_Outcount (const char *n, int length, int rate) { (void)n; (void)rate; return length; }
+static void ResampleSfx (sfx_t *s, int rate, int width, int count, byte *data) { sfxcache_t *sc = (sfxcache_t *)s->cache.data; (void)rate; (void)width; (void)count; (void)data; sc->speed = shm->speed; }
 ''' + function(dma, "static int S_MutedSoundIndex (const char *name)") + function(dma, "static sfx_t *S_FindName (const char *name)") + function(dma, "void S_ClearPrecache (void)") + function(mem, "sfxcache_t *S_LoadSound (sfx_t *s)") + r'''
 int main (void)
 {

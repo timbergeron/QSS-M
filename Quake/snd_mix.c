@@ -645,10 +645,12 @@ void S_PaintChannels (int endtime)
 				// if at end of loop, restart
 					if (ltime >= ch->end)
 					{
-						if (ch->looping == SND_LOOP_FORCE ||
-							(ch->looping == SND_LOOP_DEFAULT && sc->loopstart >= 0))
+						int restart = ch->looping == SND_LOOP_FORCE ? 0 :
+							ch->looping == SND_LOOP_DEFAULT ? sc->loopstart : -1;
+						// a loop with no samples in it would never advance ltime
+						if (restart >= 0 && restart < sc->length)
 						{
-							ch->pos = ch->looping == SND_LOOP_FORCE ? 0 : sc->loopstart;
+							ch->pos = restart;
 							ch->end = ltime + sc->length - ch->pos;
 						}
 						else

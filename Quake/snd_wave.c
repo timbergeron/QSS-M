@@ -151,6 +151,12 @@ static qboolean WAV_ReadRIFFHeader(const char *name, fshandle_t *file, snd_info_
 		return false;
 	}
 
+	if (info->rate <= 0)
+	{
+		Con_Printf("%s has a bad sample rate (%i)\n", name, info->rate);
+		return false;
+	}
+
 	info->width = info->bits / 8;
 	info->dataofs = 0;
 

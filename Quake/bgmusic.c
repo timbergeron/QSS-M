@@ -149,6 +149,28 @@ void BGM_Preview_Release(void)
 	bgmpreview.gain = 1.0f;
 }
 
+/* Very high rates would decode most of a file to fill the buffer once. */
+static qboolean BGM_StreamSupported(const snd_stream_t *stream)
+{
+	return stream->info.rate > 0 && stream->info.rate <= 384000 &&
+		(stream->info.width == 1 || stream->info.width == 2) &&
+		(stream->info.channels == 1 || stream->info.channels == 2);
+}
+
+static snd_stream_t *BGM_OpenStream(const char *filename, unsigned int type, qboolean loop)
+{
+	snd_stream_t *stream = S_CodecOpenStreamType(filename, type, loop);
+
+	if (stream && !BGM_StreamSupported(stream))
+	{
+		Con_Printf("%s has an unsupported format (%i Hz, %i channels)\n", filename,
+			stream->info.rate, stream->info.channels);
+		S_CodecCloseStream(stream);
+		stream = NULL;
+	}
+	return stream;
+}
+
 qboolean BGM_Preview_Play(const char *filename, float gain, qboolean loop)
 {
 	music_handler_t *handler;
@@ -173,9 +195,7 @@ qboolean BGM_Preview_Play(const char *filename, float gain, qboolean loop)
 	bgmpreviewstream = S_CodecOpenStreamType(path, handler->type, loop);
 	if (!bgmpreviewstream)
 		goto failed;
-	if (bgmpreviewstream->info.rate <= 0 || bgmpreviewstream->info.rate > 384000 ||
-		(bgmpreviewstream->info.width != 1 && bgmpreviewstream->info.width != 2) ||
-		(bgmpreviewstream->info.channels != 1 && bgmpreviewstream->info.channels != 2))
+	if (!BGM_StreamSupported(bgmpreviewstream))
 	{
 		S_CodecCloseStream(bgmpreviewstream);
 		bgmpreviewstream = NULL;
@@ -494,7 +514,7 @@ static void BGM_Play_noext (const char *filename, unsigned int allowed_types)
 		/* not supported in quake */
 			break;
 		case BGM_STREAMER:
-			bgmstream = S_CodecOpenStreamType(tmp, handler->type, bgmloop);
+			bgmstream = BGM_OpenStream(tmp, handler->type, bgmloop);
 			if (bgmstream)
 				return;		/* success */
 			break;
@@ -555,7 +575,7 @@ void BGM_Play (const char *filename)
 	/* not supported in quake */
 		break;
 	case BGM_STREAMER:
-		bgmstream = S_CodecOpenStreamType(tmp, handler->type, bgmloop);
+		bgmstream = BGM_OpenStream(tmp, handler->type, bgmloop);
 		if (bgmstream)
 		{
 			if (bgmpreview_exclusive)
@@ -648,7 +668,7 @@ void BGM_PlayCDtrack (byte track, qboolean looping)
 	{
 		q_snprintf(tmp, sizeof(tmp), "%s/track%02d.%s",
 				MUSIC_DIRNAME, (int)track, ext);
-		bgmstream = S_CodecOpenStreamType(tmp, type, bgmloop);
+		bgmstream = BGM_OpenStream(tmp, type, bgmloop);
 		if (! bgmstream)
 			Con_Printf("Couldn't handle music file %s\n", tmp);
 		else if (bgmpreview_exclusive)
@@ -736,18 +756,13 @@ static qboolean BGM_UpdateStream(snd_stream_t *stream, qboolean loop, float gain
 		}
 
 		/* decide how much data needs to be read from the file */
-		fileSamples = bufferSamples * stream->info.rate / shm->speed;
-		if (!fileSamples)
+		/* capped to our max buffer size; very high rates would overflow an int */
+		fileSamples = (int) q_min ((int64_t)bufferSamples * stream->info.rate / shm->speed,
+					(int64_t)sizeof(raw) / (stream->info.width * stream->info.channels));
+		if (fileSamples <= 0)
 			return true;
 
-		/* our max buffer size */
 		fileBytes = fileSamples * (stream->info.width * stream->info.channels);
-		if (fileBytes > (int) sizeof(raw))
-		{
-			fileBytes = (int) sizeof(raw);
-			fileSamples = fileBytes /
-					  (stream->info.width * stream->info.channels);
-		}
 
 		/* Read */
 		res = S_CodecReadStream(stream, fileBytes, raw);

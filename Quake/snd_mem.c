@@ -25,6 +25,43 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "f_modified.h"
 #include "snd_codec.h"
 
+// Longest resampled sound: paintedtime (up to 0x40000000) plus this, and the
+// 16-bit cache size in bytes, both have to fit an int
+#define MAX_SFX_SAMPLES	0x08000000
+
+/*
+================
+ResampleSfx_Outcount
+
+How many samples inlength frames make at the output rate, or 0 if the sound
+can't be used. The cache is sized by this count and ResampleSfx fills it.
+================
+*/
+static int ResampleSfx_Outcount (const char *name, int inlength, int inrate)
+{
+	double	outcount;
+
+	if (inrate <= 0)
+	{
+		Con_Printf ("%s has a bad sample rate (%i)\n", name, inrate);
+		return 0;
+	}
+
+	outcount = inlength / ((double)inrate / shm->speed);
+	if (outcount >= MAX_SFX_SAMPLES + 1.0)
+	{
+		Con_Printf ("%s is too long to load\n", name);
+		return 0;
+	}
+	if (outcount < 1)
+	{
+		Con_Printf ("%s has zero samples\n", name);
+		return 0;
+	}
+
+	return (int)outcount;
+}
+
 static int ResampleSfx_SafeOutcount (int outcount, int inlength, double stepscale)
 {
 	while (outcount > 0 && (int)((outcount - 1) * stepscale) >= inlength)
@@ -59,9 +96,8 @@ static int ResampleSfx_GetStereoSample (const byte *data, int inwidth, int srcsa
 ResampleSfx
 ================
 */
-static void ResampleSfx (sfx_t *sfx, int inrate, int inwidth, const byte *data)
+static void ResampleSfx (sfx_t *sfx, int inrate, int inwidth, int outcount, const byte *data)
 {
-	int		outcount;
 	int		safe_outcount;
 	int		srcsample;
 	int		inlength;
@@ -77,12 +113,15 @@ static void ResampleSfx (sfx_t *sfx, int inrate, int inwidth, const byte *data)
 	inlength = sc->length;
 	stepscale = (double)inrate / shm->speed;	// this is usually 0.5, 1, or 2
 
-	outcount = sc->length / stepscale;
 	/* resampling math can round the last output sample past the source buffer */
 	safe_outcount = ResampleSfx_SafeOutcount(outcount, inlength, stepscale);
 	sc->length = outcount;
 	if (sc->loopstart != -1)
+	{
 		sc->loopstart = sc->loopstart / stepscale;
+		if (sc->loopstart >= outcount)	// rounded onto the end, nothing left to loop
+			sc->loopstart = -1;
+	}
 
 	sc->speed = shm->speed;
 	if (loadas8bit.value)
@@ -210,7 +249,6 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 	wavinfo_t	info;
 	int		len;
 	qofs_t	sound_filelen;
-	double	stepscale;
 	sfxcache_t	*sc;
 
 // see if still in memory, resampled for the current output rate
@@ -220,6 +258,8 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 	if (sc)
 		Cache_Free (&s->cache);
 	s->source = NULL;
+	if (!shm || shm->speed <= 0)
+		return NULL;	// no output rate to resample to
 
 //	Con_Printf ("S_LoadSound: %x\n", (int)stackbuf);
 
@@ -239,7 +279,6 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 			int decodedsize = 1024*1024*16;
 			void *decoded = malloc(decodedsize);
 			int res;
-			int len;
 
 			if (!decoded)
 			{
@@ -257,19 +296,24 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 				return NULL;
 			}
 
+			if ((streaminfo.width != 1 && streaminfo.width != 2) ||
+				(streaminfo.channels != 1 && streaminfo.channels != 2))
+			{
+				Con_Printf("%s is not 8 or 16 bit mono or stereo\n", s->name);
+				free(decoded);
+				return NULL;
+			}
+
 			res /= streaminfo.width * streaminfo.channels;
 
-			stepscale = (double)streaminfo.rate / shm->speed;
-			len = res / stepscale;
-			len = len * streaminfo.width;// * info.channels;
-
-			if (res == 0 || len == 0)
+			len = ResampleSfx_Outcount (s->name, res, streaminfo.rate);
+			if (!len)
 			{
 				free(decoded);
 				return NULL;
 			}
 
-			sc = (sfxcache_t *) Cache_Alloc ( &s->cache, len + sizeof(sfxcache_t), s->name, NULL);
+			sc = (sfxcache_t *) Cache_Alloc ( &s->cache, len * streaminfo.width + sizeof(sfxcache_t), s->name, NULL);
 			if (!sc)
 			{
 				free(decoded);
@@ -282,7 +326,7 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 			sc->width = streaminfo.width;
 			sc->stereo = streaminfo.channels-1;
 
-			ResampleSfx (s, sc->speed, sc->width, decoded);
+			ResampleSfx (s, sc->speed, sc->width, len, decoded);
 			free(decoded);
 			return sc;
 		}
@@ -323,7 +367,7 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 	info = GetWavinfo (s->name, data, sound_filelen);
 	if (info.channels != 1 && info.channels != 2)
 	{
-		Con_Printf ("%s is a stereo sample\n",s->name);
+		Con_Printf ("%s is not a usable mono or stereo WAV\n",s->name);
 		free (data);
 		return NULL;
 	}
@@ -335,32 +379,27 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 		return NULL;
 	}
 
-	stepscale = (double)info.rate / shm->speed;
-	len = info.samples / stepscale;
-
-	len = len * info.width;// * info.channels;
-
-	if (info.samples == 0 || len == 0)
+	len = ResampleSfx_Outcount (s->name, info.samples, info.rate);
+	if (!len)
 	{
-		Con_Printf("%s has zero samples\n", s->name);
 		free (data);
 		return NULL;
 	}
 
-	sc = (sfxcache_t *) Cache_Alloc ( &s->cache, len + sizeof(sfxcache_t), s->name, NULL);
+	sc = (sfxcache_t *) Cache_Alloc ( &s->cache, len * info.width + sizeof(sfxcache_t), s->name, NULL);
 	if (!sc)
 	{
 		free (data);
 		return NULL;
 	}
 
-	sc->length = info.samples / info.channels;
+	sc->length = info.samples;
 	sc->loopstart = info.loopstart;
 	sc->speed = info.rate;
 	sc->width = info.width;
 	sc->stereo = info.channels-1;
 
-	ResampleSfx (s, sc->speed, sc->width, data + info.dataofs);
+	ResampleSfx (s, sc->speed, sc->width, len, data + info.dataofs);
 
 	free (data);
 	return sc;
@@ -522,6 +561,8 @@ wavinfo_t GetWavinfo (const char *name, byte *wav, qofs_t wavlength)
 	if (i != 8 && i != 16)
 		return info;
 	info.width = i / 8;
+	if (info.channels != 1 && info.channels != 2)
+		return info;
 
 // get cue chunk
 	info.loopstart = -1;
@@ -547,7 +588,7 @@ wavinfo_t GetWavinfo (const char *name, byte *wav, qofs_t wavlength)
 				{	// this is not a proper parse, but it works with cooledit...
 					data_p += 24;
 					i = GetLittleLong();	// samples in loop
-					if (i >= 0 && i <= INT_MAX - info.loopstart)
+					if (i > 0 && i <= INT_MAX - info.loopstart)
 						info.samples = info.loopstart + i;
 			//		Con_Printf("looped length: %i\n", i);
 				}
@@ -560,11 +601,12 @@ wavinfo_t GetWavinfo (const char *name, byte *wav, qofs_t wavlength)
 	if (!data_p)
 	{
 		Con_Printf("%s is missing data chunk\n", name);
+		memset (&info, 0, sizeof(info));	// a loop mark may have set a length already
 		return info;
 	}
 
 	data_p += 4;
-	samples = GetLittleLong() / info.width;
+	samples = GetLittleLong() / info.width / info.channels;	// frames, like the loop marks
 
 	if (info.samples)
 	{

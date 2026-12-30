@@ -191,6 +191,15 @@ int main(void) {
     snd_channels[0].rightvol = snd_channels[1].rightvol;
     S_PaintChannels(paintedtime + 4);
     assert(captured[captured_count - 1] == audible * 2 && snd_channels[0].pos == 6);
+    /* A loop with nothing left to play stops instead of spinning forever. */
+    cache->length = cache->loopstart = 50;
+    start(0, SND_LOOP_DEFAULT); snd_channels[0].end = paintedtime + 50;
+    S_PaintChannels(paintedtime + 100);
+    assert(!snd_channels[0].sfx);
+    cache->length = 0;
+    start(0, SND_LOOP_FORCE); snd_channels[0].end = paintedtime;
+    S_PaintChannels(paintedtime + 100);
+    assert(!snd_channels[0].sfx);
     free(cache);
     puts("world sound pause and per-sound mute: PASS");
 }
