@@ -1491,6 +1491,17 @@ static const float *SV_NetOrigin (client_t *client, edict_t *ent)
 	return ent->predthinkpos;
 }
 
+// colormod and glowmod are sent as bytes, with 32 for 1.0
+static void SV_EncodeColormod (const vec3_t color, byte out[3])
+{
+	int i;
+	for (i = 0; i < 3; i++)
+	{
+		float value = color[i] * 32.0f;
+		out[i] = isfinite(value) ? (byte)CLAMP(0.0f, value, 255.0f) : 0;
+	}
+}
+
 /*
 SV_BuildEntityState
 copies edict state into a more compact entity_state_t with all the extension fields etc sorted out and neatened up for network precision.
@@ -1516,23 +1527,12 @@ void SV_BuildEntityState(client_t *client, edict_t *ent, entity_state_t *state)
 	else
 		state->alpha = ent->alpha;
 	if ((val = GetEdictFieldValue(ent, qcvm->extfields.colormod)) && (val->vector[0]||val->vector[1]||val->vector[2]))
-	{
-		state->colormod[0] = val->vector[0]*32;
-		state->colormod[1] = val->vector[1]*32;
-		state->colormod[2] = val->vector[2]*32;
-	}
+		SV_EncodeColormod (val->vector, state->colormod);
 	else
 		state->colormod[0] = state->colormod[1] = state->colormod[2] = 32;
 	if ((val = GetEdictFieldValue(ent, qcvm->extfields.glowmod)) &&
 		(val->vector[0] || val->vector[1] || val->vector[2]))
-	{
-		int i;
-		for (i = 0; i < 3; i++)
-		{
-			float glow = val->vector[i] * 32.0f;
-			state->glowmod[i] = isfinite(glow) ? (byte)CLAMP(0.0f, glow, 255.0f) : 0;
-		}
-	}
+		SV_EncodeColormod (val->vector, state->glowmod);
 	if ((val = GetEdictFieldValue(ent, qcvm->extfields.drawflags)) && isfinite(val->_float))
 		state->drawflags = (byte)CLAMP(0.0f, val->_float, 255.0f);
 	if ((state->drawflags & MLS_MASK) >= MLS_ADDLIGHT &&

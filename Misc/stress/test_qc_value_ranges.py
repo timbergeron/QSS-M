@@ -1,6 +1,7 @@
-"""Run the real QuakeC vector scaling.
+"""Run the real QuakeC vector scaling and entity byte encoders.
 
-fteqcc compiles v = v * v_x to one statement that overwrites its own scalar.
+fteqcc compiles v = v * v_x to one statement that overwrites its own scalar, and
+QuakeC can set colormod or scale to values a byte can't hold.
 
 Run: python3 Misc/stress/test_qc_value_ranges.py
 """
@@ -12,6 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 execute = (ROOT / "Quake/pr_exec.c").read_text()
+server = (ROOT / "Quake/sv_main.c").read_text()
 
 source = r'''
 #include "quakedef.h"
@@ -31,9 +33,14 @@ static void run(int op, int a, int b, int c) {
 '''
 source += execute[execute.index("\tcase OP_MUL_FV:"):execute.index("\tcase OP_DIV_F:")]
 source += "    }\n}\n"
+start = server.index("static void SV_EncodeColormod (")
+source += server[start:server.index("\n}", start) + 2]
 source += r'''
 int main(void) {
     static const vec3_t v = {2, 3, 4};
+    vec3_t color = {10, -1, 0.5f}, bad = {NAN, INFINITY, 1};
+    float scale;
+    byte out[3], encoded;
 
     for (int component = 0; component < 3; component++)
     for (int swap = 0; swap < 2; swap++)
@@ -45,7 +52,18 @@ int main(void) {
             assert(globals[target + i] == v[i] * v[component]);
     }
 
-    puts("PASS: vector scaling reads its scalar once");
+    SV_EncodeColormod(color, out);
+    assert(out[0] == 255 && out[1] == 0 && out[2] == 16);
+    SV_EncodeColormod(bad, out);
+    assert(out[0] == 0 && out[1] == 0 && out[2] == 32);
+
+    scale = 0; encoded = ENTSCALE_ENCODE(scale); assert(encoded == ENTSCALE_DEFAULT);
+    scale = 2; encoded = ENTSCALE_ENCODE(scale); assert(encoded == 32);
+    scale = 16; encoded = ENTSCALE_ENCODE(scale); assert(encoded == 255);
+    scale = -1; encoded = ENTSCALE_ENCODE(scale); assert(encoded == 0);
+    scale = NAN; encoded = ENTSCALE_ENCODE(scale); assert(encoded == ENTSCALE_DEFAULT);
+    scale = INFINITY; encoded = ENTSCALE_ENCODE(scale); assert(encoded == ENTSCALE_DEFAULT);
+    puts("PASS: vector scaling reads its scalar once and entity bytes don't wrap");
     return 0;
 }
 '''

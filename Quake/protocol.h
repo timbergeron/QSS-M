@@ -262,7 +262,14 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 //johnfitz
 
 #define ENTSCALE_DEFAULT	16 // Equivalent to float 1.0f due to byte packing.
-#define ENTSCALE_ENCODE(a)	((a) ? ((a) * ENTSCALE_DEFAULT) : ENTSCALE_DEFAULT) // Convert to byte
+static inline byte ENTSCALE_ENCODE (float a)
+{
+	float value;
+	if (!a || !isfinite (a))
+		return ENTSCALE_DEFAULT;
+	value = a * ENTSCALE_DEFAULT;
+	return (byte)CLAMP (0.0f, value, 255.0f);
+}
 #define ENTSCALE_DECODE(a)	((float)(a) / ENTSCALE_DEFAULT) // Convert to float for rendering
 
 #define CL_SetStati(stat, val) cl.statsf[stat] = (cl.stats[stat] = val) // woods moved from cl_parse.c (iw) #democontrols
