@@ -143,8 +143,6 @@ void Chase_UpdateForDrawing (void)
 	vec3_t	forward, up, right;
 	vec3_t	ideal, crosshair, temp;
 	vec3_t	lookangles;
-	float	alpha = 1, alphadist = 1;
-	float	absdist;
 
 	VectorCopy (cl.lerpangles, lookangles); // woods added lerpangles for #smoothcam
 	if (Chase_IsTopDownMode (mode))
@@ -170,15 +168,17 @@ void Chase_UpdateForDrawing (void)
 	TraceLine (r_refdef.vieworg, temp, 0, crosshair);
 
 	if (VectorLength(temp) != 0)
-	{	alphadist = VecLength2(r_refdef.vieworg, ideal); // chase_transparent from Qrack
-		absdist = fabsf(chase_back.value);
-		alpha = bound(0, (alphadist / absdist), 1);
+	{	// chase_transparent from Qrack: hide the player when the camera is too close, fade when it's nearly so
+		byte	*alpha = &cl.entities[cl.viewentity].alpha;
+		float	dist = VecLength2(r_refdef.vieworg, ideal);
+		float	fulldist = fabsf(chase_back.value);
 
-
-		if ((alpha < 1 && alpha > 0.6) || alpha < 0.09)
-			alpha = (alpha < 0.09) ? 0 : 1;
-
-		cl.entities[cl.viewentity].alpha = ENTALPHA_ENCODE((q_min(alpha, 1)));
+		if (dist <= fulldist * 0.09f)
+			*alpha = ENTALPHA_ZERO;	// encoding 0 would give the default, which is opaque
+		else if (dist > fulldist * 0.6f)
+			*alpha = ENTALPHA_ONE;
+		else
+			*alpha = ENTALPHA_ENCODE(dist / fulldist);
 	}
 	
 	// place camera
