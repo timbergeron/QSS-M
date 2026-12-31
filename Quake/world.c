@@ -344,6 +344,8 @@ World_AreaAddEntsToPmove ( edict_t *ignore, areanode_t *node, vec3_t boxminmax[2
 
 		pmove.physents[pmove.numphysent].info = NUM_FOR_EDICT(other);
 		pmove.physents[pmove.numphysent].model = (other->v.solid == SOLID_BSP)?qcvm->GetModel(other->v.modelindex):NULL;
+		if (pmove.physents[pmove.numphysent].model && pmove.physents[pmove.numphysent].model->type != mod_brush)
+			pmove.physents[pmove.numphysent].model = NULL;	// no hulls, so it's a box as in SV_HullForEntityAtOrigin
 		VectorCopy(other->v.origin, pmove.physents[pmove.numphysent].origin);
 		VectorCopy(other->v.mins, pmove.physents[pmove.numphysent].mins);
 		VectorCopy(other->v.maxs, pmove.physents[pmove.numphysent].maxs);

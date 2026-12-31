@@ -2,7 +2,7 @@
 
 Starting inside a rotated brush has to be reported like an unrotated one, and
 a brush has to be ignored outside of its own rotated bounds, however solid its
-hull is out there.
+hull is out there. A SOLID_BSP entity without a brush model is a box.
 
 Run: python3 Misc/stress/test_pmove_rotated_brush.py
 """
@@ -40,7 +40,13 @@ source += "\n" + world[trace_start:trace_end]
 for declaration in ("void AngleVectors (", "void CrossProduct (", "void VectorScale ("):
     start = mathlib.index(declaration)
     source += mathlib[start:mathlib.index("\n}", start) + 2] + "\n"
+start = world.index("static void\nWorld_AreaAddEntsToPmove (")
+source += "int NUM_FOR_EDICT(edict_t *e) { (void)e; return 1; }\n"
+source += world[start:world.index("\n}", start) + 2]
 source += r'''
+static qmodel_t *test_model;
+static qmodel_t *get_model(int index) { (void)index; return test_model; }
+
 /* An empty world and a solid 64 unit cube: six planes, solid inside. */
 static mplane_t planes[6], air_plane = {{0, 0, 1}, -4096, 2};
 static mclipnode_t cube_nodes[6], air_node = {0, {CONTENTS_EMPTY, CONTENTS_EMPTY}};
@@ -165,6 +171,48 @@ int main(void) {
         assert(PM_PointContents(p) & CONTENTBIT_LAVA);
         along(turns[i], 0, -120, p);
         assert(!(PM_PointContents(p) & CONTENTBIT_LAVA));
+    }
+    /* A 20 unit SOLID_BSP box with an alias model, next to a much larger box. */
+    {
+        static edict_t ents[2];
+        static areanode_t node;
+        static qmodel_t alias;
+        vec3_t bounds[2] = {{-4096, -4096, -4096}, {4096, 4096, 4096}};
+        vec3_t inside = {300, 0, 0}, near_box = {345, 0, 0}, start = {500, 0, 0};
+        trace_t trace;
+
+        PM_InitBoxHull();
+        memset(&pmove, 0, sizeof(pmove));
+        VectorSet(pmove.player_mins, -16, -16, -24);
+        VectorSet(pmove.player_maxs, 16, 16, 32);
+        pmove.skipent = -1;
+        pmove.physents[0].model = &air;
+        pmove.numphysent = 1;
+        alias.type = mod_alias;
+        test_model = &alias;
+        vm.GetModel = get_model;
+        vm.edicts = ents;
+        node.axis = -1;
+        node.solid_edicts.next = node.solid_edicts.prev = &node.solid_edicts;
+        for (int i = 0; i < 2; i++) {
+            float size = i ? 10 : 200;
+            ents[i].v.solid = i ? SOLID_BSP : SOLID_BBOX;
+            VectorSet(ents[i].v.origin, i ? 300 : -1000, 0, 0);
+            VectorSet(ents[i].v.mins, -size, -size, -size);
+            VectorSet(ents[i].v.maxs, size, size, size);
+            VectorAdd(ents[i].v.origin, ents[i].v.mins, ents[i].v.absmin);
+            VectorAdd(ents[i].v.origin, ents[i].v.maxs, ents[i].v.absmax);
+            ents[i].area.next = &node.solid_edicts;
+            ents[i].area.prev = node.solid_edicts.prev;
+            node.solid_edicts.prev->next = &ents[i].area;
+            node.solid_edicts.prev = &ents[i].area;
+        }
+        World_AreaAddEntsToPmove(NULL, &node, bounds);
+        assert(pmove.numphysent == 3);
+        assert(!PM_TestPlayerPosition(inside));
+        assert(PM_TestPlayerPosition(near_box) && "used another entity's box");
+        trace = PM_PlayerTrace(start, inside, MASK_PLAYERSOLID);
+        assert(trace.entnum == 2 && fabs(trace.endpos[0] - 326) < 0.1);
     }
     puts("PASS: rotated and unrotated brushes give the same player traces");
     return 0;
