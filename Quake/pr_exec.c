@@ -468,6 +468,7 @@ void PR_ExecuteProgram (func_t fnum)
 	int profile, startprofile;
 	edict_t		*ed;
 	int		exitdepth;
+	float		scale;
 
 	if (!fnum || ((unsigned)fnum >= (unsigned)qcvm->progs->numfunctions))
 	{
@@ -532,15 +533,19 @@ void PR_ExecuteProgram (func_t fnum)
 			      OPA->vector[1] * OPB->vector[1] +
 			      OPA->vector[2] * OPB->vector[2];
 		break;
+	// The result can overwrite the scalar: fteqcc compiles v = v * v_x to one
+	// statement that writes v in place.
 	case OP_MUL_FV:
-		OPC->vector[0] = OPA->_float * OPB->vector[0];
-		OPC->vector[1] = OPA->_float * OPB->vector[1];
-		OPC->vector[2] = OPA->_float * OPB->vector[2];
+		scale = OPA->_float;
+		OPC->vector[0] = scale * OPB->vector[0];
+		OPC->vector[1] = scale * OPB->vector[1];
+		OPC->vector[2] = scale * OPB->vector[2];
 		break;
 	case OP_MUL_VF:
-		OPC->vector[0] = OPB->_float * OPA->vector[0];
-		OPC->vector[1] = OPB->_float * OPA->vector[1];
-		OPC->vector[2] = OPB->_float * OPA->vector[2];
+		scale = OPB->_float;
+		OPC->vector[0] = scale * OPA->vector[0];
+		OPC->vector[1] = scale * OPA->vector[1];
+		OPC->vector[2] = scale * OPA->vector[2];
 		break;
 
 	case OP_DIV_F:
