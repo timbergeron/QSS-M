@@ -1093,6 +1093,27 @@ qboolean SV_BoxInPVS (vec3_t mins, vec3_t maxs, byte* pvs, mnode_t* node)
 	return SV_BoxInPVS_Scan (mins, maxs, pvs, node, qcvm->worldmodel->leafs);
 }
 
+// expand for rotation the lame way. hopefully there's an origin brush in there.
+static void World_RotatedBounds (const vec3_t origin, const vec3_t mins, const vec3_t maxs, vec3_t absmin, vec3_t absmax)
+{
+	int i;
+	float v1,v2;
+	vec3_t max;
+	//q2 method
+	for (i=0 ; i<3 ; i++)
+	{
+		v1 = fabs(mins[i]);
+		v2 = fabs(maxs[i]);
+		max[i] = q_max(v1,v2);
+	}
+	v1 = sqrt(DotProduct(max,max));
+	for (i=0 ; i<3 ; i++)
+	{
+		absmin[i] = origin[i] - v1;
+		absmax[i] = origin[i] + v1;
+	}
+}
+
 /*
 ===============
 SV_LinkEdict
@@ -1118,24 +1139,7 @@ void SV_LinkEdict (edict_t *ent, qboolean touch_triggers)
 	if ((ent->v.solid == SOLID_BSP||ent->v.solid == SOLID_EXT_BSPTRIGGER) && (ent->v.angles[0] || ent->v.angles[1] || ent->v.angles[2]))
 	{
 		if (qcvm->rotatingbmodelmode != ROTATINGBMODEL_DISABLED)
-		{	// expand for rotation the lame way. hopefully there's an origin brush in there.
-			int i;
-			float v1,v2;
-			vec3_t max;
-			//q2 method
-			for (i=0 ; i<3 ; i++)
-			{
-				v1 = fabs(ent->v.mins[i]);
-				v2 = fabs(ent->v.maxs[i]);
-				max[i] = q_max(v1,v2);
-			}
-			v1 = sqrt(DotProduct(max,max));
-			for (i=0 ; i<3 ; i++)
-			{
-				ent->v.absmin[i] = ent->v.origin[i] - v1;
-				ent->v.absmax[i] = ent->v.origin[i] + v1;
-			}
-		}
+			World_RotatedBounds (ent->v.origin, ent->v.mins, ent->v.maxs, ent->v.absmin, ent->v.absmax);
 		else if (!qcvm->warned_rotatingbmodel)
 		{
 			Con_Warning("%s(\"%s\") has angles set, but DP_SV_ROTATINGBMODEL is not enabled\n", (ent->v.solid == SOLID_EXT_BSPTRIGGER)?"SOLID_BSPTRIGGER":"SOLID_BSP", PR_GetString(ent->v.classname));
@@ -2154,10 +2158,44 @@ static void SV_ClipToLaggedPlayers(moveclip_t *clip)
 	}
 }
 
+// The box SV_LinkEdict would give a networked entity. For a rotated brush model that's
+// looser than its hull in places and tighter in others, but QC physics run in CSQC has
+// to hit and miss the same things as on the server.
+static void World_NetworkedBounds (const entity_t *ent, vec3_t absmin, vec3_t absmax)
+{
+	int i;
+
+	if (ent->netstate.solidsize == ES_SOLID_BSP)
+	{
+		if ((ent->angles[0]||ent->angles[1]||ent->angles[2]) && qcvm->rotatingbmodelmode != ROTATINGBMODEL_DISABLED)
+			World_RotatedBounds (ent->origin, ent->model->mins, ent->model->maxs, absmin, absmax);
+		else
+		{
+			VectorAdd (ent->origin, ent->model->mins, absmin);
+			VectorAdd (ent->origin, ent->model->maxs, absmax);
+		}
+	}
+	else
+	{
+		absmax[0] = absmax[1] = ent->netstate.solidsize & 255;
+		absmin[0] = absmin[1] = -absmax[0];
+		absmin[2] = -(int)((ent->netstate.solidsize >>8) & 255);
+		absmax[2] = (int)((ent->netstate.solidsize>>16) & 65535) - 32768;
+		VectorAdd (ent->origin, absmin, absmin);
+		VectorAdd (ent->origin, absmax, absmax);
+	}
+	for (i=0 ; i<3 ; i++)
+	{
+		absmin[i] -= 1;
+		absmax[i] += 1;
+	}
+}
+
 static void World_ClipToNetwork ( moveclip_t *clip )
 {
 	entity_t	*touch;
 	trace_t		trace;
+	vec3_t		absmin, absmax;
 	int i, skip = World_NetworkedEntityNumber (clip->passedict);
 
 	for (i=1,touch=cl.entities+1 ; i<cl.num_entities ; i++,touch++)
@@ -2182,14 +2220,18 @@ static void World_ClipToNetwork ( moveclip_t *clip )
 				continue;
 		}
 
-/*		if (clip->boxmins[0] > touch->v.absmax[0]
-		|| clip->boxmins[1] > touch->v.absmax[1]
-		|| clip->boxmins[2] > touch->v.absmax[2]
-		|| clip->boxmaxs[0] < touch->v.absmin[0]
-		|| clip->boxmaxs[1] < touch->v.absmin[1]
-		|| clip->boxmaxs[2] < touch->v.absmin[2] )
+		if (touch->netstate.solidsize == ES_SOLID_BSP && (touch->model->type != mod_brush || touch->model->needload))
+			continue;	// no hulls to clip against
+
+		// a hull can be solid outside of its model's bounds, so skip what the server would
+		World_NetworkedBounds (touch, absmin, absmax);
+		if (clip->boxmins[0] > absmax[0]
+		|| clip->boxmins[1] > absmax[1]
+		|| clip->boxmins[2] > absmax[2]
+		|| clip->boxmaxs[0] < absmin[0]
+		|| clip->boxmaxs[1] < absmin[1]
+		|| clip->boxmaxs[2] < absmin[2] )
 			continue;
-*/
 
 	// might intersect, so do an exact clip
 		if (clip->trace.allsolid)
