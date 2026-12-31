@@ -93,20 +93,29 @@ static hull_t	*PM_HullForBox (vec3_t mins, vec3_t maxs)
 }
 
 
+/*returns 0 when the point is outside of the model's bounds, or it has no hulls*/
 static unsigned int PM_TransformedModelPointContents (qmodel_t *mod, vec3_t p, vec3_t origin, vec3_t angles)
 {
 	vec3_t p_l, axis[3], p_t;
+	int i;
+
+	if (mod->needload || mod->type != mod_brush)
+		return 0;
+
 	VectorSubtract (p, origin, p_l);
 
-	if (mod->type != mod_brush)
-		return CONTENTMASK_FROMQ1(CONTENTS_EMPTY);
-
-	// rotate start and end into the models frame of reference
+	// rotate the point into the model's frame of reference, which its bounds and hulls are in
 	if (angles[0] || angles[1] || angles[2])
 	{
 		AngleVectors (angles, axis[0], axis[1], axis[2]);
 		QAxisTransform(axis, p_l, p_t);
-		return CONTENTMASK_FROMQ1(SV_HullPointContents(&mod->hulls[0], mod->hulls[0].firstclipnode, p_t));
+		VectorCopy (p_t, p_l);
+	}
+
+	for (i = 0; i < 3; i++)
+	{
+		if (p_l[i] < mod->mins[i] || p_l[i] > mod->maxs[i])
+			return 0;
 	}
 
 	return CONTENTMASK_FROMQ1(SV_HullPointContents(&mod->hulls[0], mod->hulls[0].firstclipnode, p_l));
@@ -144,18 +153,14 @@ int PM_PointContents (vec3_t p)
 		pm = pe->model;
 		if (pm)
 		{
-			if (p[0] >= pe->origin[0]+pm->mins[0] && p[0] <= pe->origin[0]+pm->maxs[0] &&
-				p[1] >= pe->origin[1]+pm->mins[1] && p[1] <= pe->origin[1]+pm->maxs[1] &&
-				p[2] >= pe->origin[2]+pm->mins[2] && p[2] <= pe->origin[2]+pm->maxs[2])
+			unsigned int c = PM_TransformedModelPointContents(pm, p, pe->origin, pe->angles);
+			if (pe->forcecontentsmask)
 			{
-				if (pe->forcecontentsmask)
-				{
-					if (PM_TransformedModelPointContents(pm, p, pe->origin, pe->angles) != CONTENTBIT_EMPTY)
-						pc |= pe->forcecontentsmask;
-				}
-				else
-					pc |= PM_TransformedModelPointContents(pm, p, pe->origin, pe->angles);
+				if (c && c != CONTENTBIT_EMPTY)
+					pc |= pe->forcecontentsmask;
 			}
+			else
+				pc |= c;
 		}
 		else if (pe->forcecontentsmask)
 		{
@@ -184,7 +189,7 @@ int PM_ExtraBoxContents (vec3_t p)
 		pm = pe->model;
 		if (pm)
 		{
-			if (pe->forcecontentsmask)
+			if (!pm->needload && pe->forcecontentsmask)
 			{
 				if (!PM_TransformedHullCheck(pm, p, p, pmove.player_mins, pmove.player_maxs, &tr, pe->origin, pe->angles))
 					continue;
@@ -215,64 +220,65 @@ LINE TESTING IN HULLS
 /*returns if it actually did a trace*/
 static qboolean PM_TransformedHullCheck (qmodel_t *model, vec3_t start, vec3_t end, vec3_t player_mins, vec3_t player_maxs, trace_t *trace, vec3_t origin, vec3_t angles)
 {
-	vec3_t		start_l, end_l;
-	int i;
-	vec3_t		axis[3], start_t, end_t;
+	vec3_t		start_l, end_l, mins, maxs;
+	vec3_t		axis[3], tmp;
+	hull_t		*hull;
+	qboolean	rotated = false;
+	int			i;
 
 	// subtract origin offset
 	VectorSubtract (start, origin, start_l);
 	VectorSubtract (end, origin, end_l);
 
-	// sweep the box through the model
 	if (model && model->type == mod_brush)
 	{
-		hull_t *hull = &model->hulls[(player_maxs[0]-player_mins[0] < 3)?0:1];
+		hull = &model->hulls[(player_maxs[0]-player_mins[0] < 3)?0:1];
+		VectorCopy (model->mins, mins);
+		VectorCopy (model->maxs, maxs);
+
 		if (angles[0] || angles[1] || angles[2])
 		{
+			rotated = true;
 			AngleVectors (angles, axis[0], axis[1], axis[2]);
-			QAxisTransform(axis, start_l, start_t);
-			QAxisTransform(axis, end_l, end_t);
-
-			// callers reuse or don't initialise the trace, and starting in solid
-			// is only noticed when allsolid is set beforehand
-			memset (trace, 0, sizeof(trace_t));
-			trace->fraction = 1;
-			trace->allsolid = true;
-			VectorCopy (end_t, trace->endpos);
-			SV_RecursiveHullCheck(hull, start_t, end_t, trace, MASK_PLAYERSOLID);
-			VectorCopy(trace->plane.normal, end_t);	QAxisDeTransform(axis, end_t, trace->plane.normal);
-			VectorCopy(trace->endpos, end_t);		QAxisDeTransform(axis, end_t, trace->endpos);
-		}
-		else
-		{
-			for (i = 0; i < 3; i++)
-			{
-				if (start_l[i]+player_mins[i] > model->maxs[i] && end_l[i] + player_mins[i] > model->maxs[i])
-					return false;
-				if (start_l[i]+player_maxs[i] < model->mins[i] && end_l[i] + player_maxs[i] < model->mins[i])
-					return false;
-			}
-
-			memset (trace, 0, sizeof(trace_t));
-			trace->fraction = 1;
-			trace->allsolid = true;
-			SV_RecursiveHullCheck(hull, start_l, end_l, trace, MASK_PLAYERSOLID);
+			QAxisTransform(axis, start_l, tmp);	VectorCopy (tmp, start_l);
+			QAxisTransform(axis, end_l, tmp);	VectorCopy (tmp, end_l);
 		}
 	}
 	else
 	{
+		hull = &box_hull;
 		for (i = 0; i < 3; i++)
 		{
-			if (start_l[i]+player_mins[i] > box_planes[0+i*2].dist && end_l[i] + player_mins[i] > box_planes[0+i*2].dist)
-				return false;
-			if (start_l[i]+player_maxs[i] < box_planes[1+i*2].dist && end_l[i] + player_maxs[i] < box_planes[1+i*2].dist)
-				return false;
+			maxs[i] = box_planes[0+i*2].dist;
+			mins[i] = box_planes[1+i*2].dist;
 		}
+	}
 
-		memset (trace, 0, sizeof(trace_t));
-		trace->fraction = 1;
-		trace->allsolid = true;
-		SV_RecursiveHullCheck (&box_hull, start_l, end_l, trace, MASK_PLAYERSOLID);
+	// A hull can be solid outside of its model's bounds, so skip what the move
+	// doesn't reach. The player's box isn't rotated with the model: the hull was
+	// expanded by it in the model's frame, so that is where it has to be compared.
+	for (i = 0; i < 3; i++)
+	{
+		if (start_l[i]+player_mins[i] > maxs[i] && end_l[i] + player_mins[i] > maxs[i])
+			return false;
+		if (start_l[i]+player_maxs[i] < mins[i] && end_l[i] + player_maxs[i] < mins[i])
+			return false;
+	}
+
+	// callers reuse or don't initialise the trace, and starting in solid
+	// is only noticed when allsolid is set beforehand
+	memset (trace, 0, sizeof(trace_t));
+	trace->fraction = 1;
+	trace->allsolid = true;
+	VectorCopy (end_l, trace->endpos);
+
+	// sweep the box through the model
+	SV_RecursiveHullCheck(hull, start_l, end_l, trace, MASK_PLAYERSOLID);
+
+	if (rotated)
+	{
+		VectorCopy(trace->plane.normal, tmp);	QAxisDeTransform(axis, tmp, trace->plane.normal);
+		VectorCopy(trace->endpos, tmp);			QAxisDeTransform(axis, tmp, trace->endpos);
 	}
 
 	trace->endpos[0] += origin[0];
@@ -307,7 +313,7 @@ qboolean PM_TestPlayerPosition (vec3_t pos)
 			continue;
 
 	// get the clipping hull
-		if (pe->model)
+		if (pe->model && !pe->model->needload)
 		{
 			if (!PM_TransformedHullCheck (pe->model, pos, pos, pmove.player_mins, pmove.player_maxs, &trace, pe->origin, pe->angles))
 				continue;
