@@ -4042,7 +4042,8 @@ void SV_WriteEntitiesToClient (client_t *client, sizebuf_t *msg)
 		if (sv.protocol == PROTOCOL_VERSION_BJP3)
 		{
 			//alpha+fullbright can be sent, but they're too hideous...
-			if (ent->baseline.alpha != ent->alpha) bits |= U_TRANS;
+			//baselines are sent without an alpha, so compare with the default. fullbright is only read along with U_TRANS.
+			if (ent->alpha != ENTALPHA_DEFAULT || ((unsigned)ent->v.effects & EF_FULLBRIGHT)) bits |= U_TRANS;
 		}
 		else
 		//johnfitz -- PROTOCOL_FITZQUAKE
@@ -4122,16 +4123,14 @@ void SV_WriteEntitiesToClient (client_t *client, sizebuf_t *msg)
 		if (sv.protocol == PROTOCOL_VERSION_BJP3)
 		{
 			//this protocol is shite
-			if ((unsigned)ent->v.effects & EF_FULLBRIGHT)
+			if (bits & U_TRANS)
 			{
-				MSG_WriteFloat(msg, 2);
-				MSG_WriteFloat(msg, ENTALPHA_DECODE(ent->alpha));
-				MSG_WriteFloat(msg, 1);
-			}
-			else if (bits & U_TRANS)
-			{
-				MSG_WriteFloat(msg, 1);
-				MSG_WriteFloat(msg, ENTALPHA_DECODE(ent->alpha));
+				qboolean fullbright = ((unsigned)ent->v.effects & EF_FULLBRIGHT) != 0;
+				MSG_WriteFloat(msg, fullbright ? 2 : 1);
+				//0 would be read as the default alpha, so send something that rounds to ENTALPHA_ZERO
+				MSG_WriteFloat(msg, (ent->alpha == ENTALPHA_ZERO) ? 1.0f/512 : ENTALPHA_DECODE(ent->alpha));
+				if (fullbright)
+					MSG_WriteFloat(msg, 1);
 			}
 		}
 		else
