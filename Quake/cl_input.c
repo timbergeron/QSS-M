@@ -263,7 +263,7 @@ void IN_Impulse(void)
 		switch (imp)
 		{
 		case 1:
-			if (cl.items & IT_AXE)
+			if (cl.items & (rogue ? RIT_AXE : IT_AXE))
 				best = 1;
 			break;
 		case 2:
