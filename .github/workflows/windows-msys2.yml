@@ -74,8 +74,19 @@ jobs:
             mingw-w64-${{ matrix.package_arch }}-binutils
             mingw-w64-${{ matrix.package_arch }}-cmake
             mingw-w64-${{ matrix.package_arch }}-ninja
-            mingw-w64-${{ matrix.package_arch }}-python
+            mingw-w64-x86_64-python
             mingw-w64-${{ matrix.package_arch }}-pkgconf
+
+      # MSYS2 dropped its 32-bit Python. Only python3 is made available, as the
+      # rest of /mingw64/bin could end up in a 32-bit build.
+      - name: Use 64-bit Python
+        if: matrix.arch == 'x86'
+        shell: msys2 {0}
+        run: |
+          mkdir -p /usr/local/bin
+          printf '#!/bin/sh\nexec /mingw64/bin/python3 "$@"\n' > /usr/local/bin/python3
+          chmod +x /usr/local/bin/python3
+          python3 --version
 
       - name: Identify compiler
         id: compiler
