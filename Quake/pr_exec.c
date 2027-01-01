@@ -467,7 +467,7 @@ void PR_ExecuteProgram (func_t fnum)
 	dfunction_t	*f, *newf;
 	int profile, startprofile;
 	edict_t		*ed;
-	int		exitdepth;
+	int		exitdepth, startself;
 	float		scale;
 
 	if (!fnum || ((unsigned)fnum >= (unsigned)qcvm->progs->numfunctions))
@@ -488,6 +488,7 @@ void PR_ExecuteProgram (func_t fnum)
 
 // make a stack frame
 	exitdepth = qcvm->depth;
+	startself = pr_global_struct ? pr_global_struct->self : 0;	// menuqc has no globalvars_t
 
 	st = &qcvm->statements[PR_EnterFunction(f)];
 	startprofile = profile = 0;
@@ -757,6 +758,19 @@ void PR_ExecuteProgram (func_t fnum)
 			if (i >= qcvm->numbuiltins)
 				i = 0;	//just invoke the fixme builtin.
 			qcvm->builtins[i]();
+			if (qcvm->abortcall)
+			{	// objerror. end this call only: the engine may have made it from a builtin of another one
+				qcvm->abortcall = false;
+				while (qcvm->depth > exitdepth)
+					PR_LeaveFunction();
+				// qc that swapped self didn't get to put it back
+				if (pr_global_struct)
+					pr_global_struct->self = startself;
+				qcvm->globals[OFS_RETURN] = 0;
+				qcvm->globals[OFS_RETURN + 1] = 0;
+				qcvm->globals[OFS_RETURN + 2] = 0;
+				return;
+			}
 			break;
 		}
 		// Normal function

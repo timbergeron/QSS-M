@@ -110,7 +110,7 @@ static void PF_error (void)
 PF_objerror
 
 Dumps out self, then an error message.  The program is aborted and self is
-removed, but the level can continue.
+removed, but the level can continue.  The world and client slots are kept.
 
 objerror(value)
 =================
@@ -123,11 +123,16 @@ static void PF_objerror (void)
 	s = PF_VarString(0);
 	Con_Printf ("======OBJECT ERROR in %s:\n%s\n",
 			PR_GetString(qcvm->xfunction->s_name), s);
-	ed = PROG_TO_EDICT(pr_global_struct->self);
-	ED_Print (ed);
-	ED_Free (ed);
+	if (qcvm != &cls.menu_qcvm)	// menuqc has no globalvars_t, so no self to find
+	{
+		ed = PROG_TO_EDICT(pr_global_struct->self);
+		ED_Print (ed);
+		if (NUM_FOR_EDICT(ed) >= qcvm->reserved_edicts)
+			ED_Free (ed);
+	}
 
 	//Host_Error ("Program error"); //johnfitz -- by design, this should not be fatal
+	qcvm->abortcall = true;	// but the qc must not carry on with the entity it gave up on
 }
 
 

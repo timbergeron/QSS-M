@@ -558,6 +558,7 @@ struct qcvm_s
 	qboolean		implicitpause;	// CSQC single-player pause request
 
 	qboolean	trace;
+	qboolean	abortcall;	// a builtin wants the current PR_ExecuteProgram call to end early
 	dfunction_t	*xfunction;
 	int			xstatement;
 
