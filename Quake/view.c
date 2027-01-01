@@ -575,18 +575,88 @@ static void CShift_SetFromTextureColor (cshift_t *cshift, const vec3_t color)
 	cshift->destcolor[2] = CShift_ColorByte(color[2]);
 }
 
-static void CShift_ApplyAutoLiquidColor (texliquid_t liquid_type, cshift_t *cshift, qboolean worldspawn_set)
+/*
+=============
+V_SetupLiquidColor -- woods #autocshift
+
+Called once per view, before the fog and the contents tint, so both use the same
+color: a map's own cshift key, else the texture of the pool the view is in, else
+a blend of the map's textures for that liquid, else the classic color. The tint
+only uses it with gl_cshift_contents_auto on.
+
+The fade between two connected liquids is from JoeQuake (Jozsef Szalontai).
+=============
+*/
+#define LIQUID_COLOR_FADE_SPEED	6.0		// higher is faster
+
+static qboolean	cshift_liquid_set[TEXLIQUID_LAVA + 1];	// the map has its own cshift key
+static vec3_t	liquid_color;		// of the current view
+static vec3_t	liquid_fade_color;	// of the player's view, fading
+static qboolean	liquid_fading;		// the player's previous view was in a liquid
+
+static cshift_t *CShift_ForLiquid (texliquid_t liquid_type)
 {
-	vec3_t color;
+	switch (liquid_type)
+	{
+	case TEXLIQUID_LAVA:
+		return &cshift_lava;
+	case TEXLIQUID_SLIME:
+		return &cshift_slime;
+	default:
+		return &cshift_water;
+	}
+}
 
-	if (gl_cshift_contents_auto.value <= 0.0f)
+void V_SetupLiquidColor (int contents, const qmodel_t *model, const mleaf_t *leaf)
+{
+	static int fade_framecount = -1;
+	texliquid_t liquid_type = Mod_ContentsLiquidType(contents);
+	// only the player's view fades, not the views drawn beside or behind it, or a HUD model (no bsp)
+	qboolean fade = model && !r_powcam_drawing && !skyroom_drawing && fade_framecount != host_framecount;
+	const cshift_t *cshift;
+	const texture_t *tx;
+	int i;
+
+	if (fade)
+		fade_framecount = host_framecount;
+
+	if (liquid_type == TEXLIQUID_NONE)
+	{
+		if (fade)
+			liquid_fading = false;
 		return;
-	if (gl_cshift_contents_auto.value < 2.0f && worldspawn_set)
-		return;
-	if (!CShift_GetTextureLiquidColor(liquid_type, color))
+	}
+
+	cshift = CShift_ForLiquid(liquid_type);
+	for (i = 0; i < 3; i++)
+		liquid_color[i] = CLAMP(0, cshift->destcolor[i], 255) / 255.0f;
+
+	if (!cshift_liquid_set[liquid_type] || gl_cshift_contents_auto.value >= 2.0f)
+	{
+		tx = Mod_LeafLiquidTexture(model, leaf);
+		if (tx && tx->liquid_type == liquid_type && tx->liquid_color_valid)
+			VectorCopy(tx->liquid_color, liquid_color);
+		else
+			CShift_GetTextureLiquidColor(liquid_type, liquid_color);
+	}
+
+	if (!fade)
 		return;
 
-	CShift_SetFromTextureColor(cshift, color);
+	if (liquid_fading)
+	{
+		float frac = (float)(1.0 - exp(-LIQUID_COLOR_FADE_SPEED * host_frametime));
+		for (i = 0; i < 3; i++)
+			liquid_color[i] = liquid_fade_color[i] + (liquid_color[i] - liquid_fade_color[i]) * frac;
+	}
+	VectorCopy(liquid_color, liquid_fade_color);
+	liquid_fading = true;
+}
+
+/* Color of the liquid the current view is in. Only valid in a liquid. */
+const float *V_GetLiquidColor (void)
+{
+	return liquid_color;
 }
 
 /*
@@ -601,14 +671,13 @@ void CShift_ParseWorldspawn(void)
 {
 	char key[128], value[4096];
 	const char* data;
-	qboolean water_set = false;
-	qboolean slime_set = false;
-	qboolean lava_set = false;
 
 	// reset default cshift values
 	cshift_water = (cshift_t){ {130,80,50}, 128 };
 	cshift_slime = (cshift_t){ {0,25,5}, 150 };
 	cshift_lava = (cshift_t){ {255,80,0}, 150 };
+	memset(cshift_liquid_set, 0, sizeof(cshift_liquid_set));
+	liquid_fading = false;
 
 	data = COM_Parse(cl.worldmodel->entities);
 	if (!data)
@@ -637,35 +706,23 @@ void CShift_ParseWorldspawn(void)
 		{
 			sscanf(value, "%d %d %d", &cshift_water.destcolor[0], &cshift_water.destcolor[1], &cshift_water.destcolor[2]);
 			cshift_water.percent = 128;
-			water_set = true;
+			cshift_liquid_set[TEXLIQUID_WATER] = true;
 		}
 
 		if (!strcmp("cshiftslime", key))
 		{
 			sscanf(value, "%d %d %d", &cshift_slime.destcolor[0], &cshift_slime.destcolor[1], &cshift_slime.destcolor[2]);
 			cshift_slime.percent = 150;
-			slime_set = true;
+			cshift_liquid_set[TEXLIQUID_SLIME] = true;
 		}
 
 		if (!strcmp("cshiftlava", key))
 		{
 			sscanf(value, "%d %d %d", &cshift_lava.destcolor[0], &cshift_lava.destcolor[1], &cshift_lava.destcolor[2]);
 			cshift_lava.percent = 150;
-			lava_set = true;
+			cshift_liquid_set[TEXLIQUID_LAVA] = true;
 		}
 	}
-
-	CShift_ApplyAutoLiquidColor(TEXLIQUID_WATER, &cshift_water, water_set);
-	CShift_ApplyAutoLiquidColor(TEXLIQUID_SLIME, &cshift_slime, slime_set);
-	CShift_ApplyAutoLiquidColor(TEXLIQUID_LAVA, &cshift_lava, lava_set);
-}
-
-static void V_CShiftContentsAuto_Callback_f (cvar_t *cvar)
-{
-	(void)cvar;
-
-	if (cl.worldmodel && cl.worldmodel->entities)
-		CShift_ParseWorldspawn();
 }
 
 /*
@@ -693,6 +750,9 @@ void V_SetContentsColor (int contents)
 	default:
 		cl.cshifts[CSHIFT_CONTENTS] = cshift_water;
 	}
+
+	if (gl_cshift_contents_auto.value > 0.0f && Mod_ContentsLiquidType(contents) != TEXLIQUID_NONE) // woods #autocshift
+		CShift_SetFromTextureColor(&cl.cshifts[CSHIFT_CONTENTS], liquid_color);
 }
 
 /*
@@ -1756,7 +1816,6 @@ void V_Init (void)
 	Cvar_RegisterVariable (&gl_cshiftpercent_dead); // woods #cdead
 	Cvar_RegisterVariable (&gl_cshift_contents_auto); // woods #autocshift
 	Cvar_SetCompletion (&gl_cshift_contents_auto, &V_CShiftContentsAuto_Completion_f); // woods #autocshift
-	Cvar_SetCallback (&gl_cshift_contents_auto, &V_CShiftContentsAuto_Callback_f); // woods #autocshift
 
 	Cvar_RegisterVariable (&scr_ofsx);
 	Cvar_RegisterVariable (&scr_ofsy);

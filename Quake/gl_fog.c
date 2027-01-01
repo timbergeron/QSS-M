@@ -65,30 +65,11 @@ static float old_blue;
 static float fade_time; //duration of fade
 static float fade_done; //time when fade will be done
 
-static qboolean Fog_IsLiquidContents (int contents)
-{
-	switch (contents)
-	{
-	case CONTENTS_WATER:
-	case CONTENTS_SLIME:
-	case CONTENTS_LAVA:
-	case CONTENTS_CURRENT_0:
-	case CONTENTS_CURRENT_90:
-	case CONTENTS_CURRENT_180:
-	case CONTENTS_CURRENT_270:
-	case CONTENTS_CURRENT_UP:
-	case CONTENTS_CURRENT_DOWN:
-		return true;
-	default:
-		return false;
-	}
-}
-
 static qboolean Fog_IsWaterFog (void)
 {
 	if (gl_waterfog.value <= 0.0f ||
 		CLAMP(0.0f, r_fogalpha.value, 1.0f) <= 0.0f ||
-		!Fog_IsLiquidContents(fog_viewcontents))
+		Mod_ContentsLiquidType(fog_viewcontents) == TEXLIQUID_NONE)
 		return false;
 
 	if (waterfog_set)
@@ -119,19 +100,6 @@ static void Fog_SetWaterFog (float density, float red, float green, float blue)
 	waterfog_red = CLAMP(0.0f, red, 1.0f);
 	waterfog_green = CLAMP(0.0f, green, 1.0f);
 	waterfog_blue = CLAMP(0.0f, blue, 1.0f);
-}
-
-static const cshift_t *Fog_GetContentsCShift (void)
-{
-	switch (fog_viewcontents)
-	{
-	case CONTENTS_LAVA:
-		return &cshift_lava;
-	case CONTENTS_SLIME:
-		return &cshift_slime;
-	default:
-		return &cshift_water;
-	}
 }
 
 static qboolean Fog_ParseWaterFogString (const char *value)
@@ -555,7 +523,7 @@ calculates fog color for this frame, taking into account fade times
 float *Fog_GetColor (void)
 {
 	static float c[4];
-	const cshift_t *cshift;
+	const float *liquid;
 	int i;
 
 	if (!Fog_IsWaterFog())
@@ -572,13 +540,10 @@ float *Fog_GetColor (void)
 		return c;
 	}
 
-	cshift = Fog_GetContentsCShift();
-	c[0] = cshift->destcolor[0] / 255.0f;
-	c[1] = cshift->destcolor[1] / 255.0f;
-	c[2] = cshift->destcolor[2] / 255.0f;
+	liquid = V_GetLiquidColor(); // the liquid's own texture color, shared with the screen tint
 	c[3] = 1.0f;
 	for (i = 0; i < 3; i++)
-		c[i] = (float)(Q_rint(CLAMP(0.0f, c[i], 1.0f) * 255)) / 255.0f;
+		c[i] = (float)(Q_rint(CLAMP(0.0f, liquid[i], 1.0f) * 255)) / 255.0f;
 	return c;
 }
 

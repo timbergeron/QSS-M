@@ -1981,6 +1981,8 @@ void R_SetupView (void)
 {
 	static qboolean dynamic_was_enabled;
 	int viewcontents;	//spike -- rewrote this a little
+	const qmodel_t *viewmodel = NULL;	// woods #autocshift -- the bsp and leaf viewcontents came from
+	const mleaf_t *viewleaf = NULL;
 	int i;
 
 	r_framecount++;
@@ -2004,6 +2006,8 @@ void R_SetupView (void)
 		r_oldviewleaf = r_viewleaf;
 		r_viewleaf = Mod_PointInLeaf (r_origin, cl.worldmodel);
 		viewcontents = r_viewleaf->contents;
+		viewmodel = cl.worldmodel;
+		viewleaf = r_viewleaf;
 
 		//spike -- FTE_ENT_SKIN_CONTENTS -- added this loop for moving water volumes, to avoid v_cshift etc hacks.
 		if (viewcontents == CONTENTS_EMPTY)
@@ -2041,6 +2045,8 @@ void R_SetupView (void)
 						viewcontents = ((subleaf->contents == CONTENTS_SOLID)?(char)ent->skinnum:CONTENTS_EMPTY);
 					else
 						viewcontents = subleaf->contents;
+					viewmodel = ent->model;
+					viewleaf = subleaf;
 				}
 			}
 		}
@@ -2048,6 +2054,7 @@ void R_SetupView (void)
 	else
 		viewcontents = CONTENTS_EMPTY;
 
+	V_SetupLiquidColor (viewcontents, viewmodel, viewleaf); // woods #autocshift
 	Fog_SetupFrame (viewcontents); //johnfitz
 	V_SetContentsColor (viewcontents);
 	V_CalcBlend ();

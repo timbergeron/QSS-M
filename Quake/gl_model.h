@@ -224,6 +224,7 @@ typedef struct mleaf_s
 	int			nummarksurfaces;
 	int			key;			// BSP sequence number for leaf's contents
 	byte		ambient_sound_level[NUM_AMBIENTS];
+	int			liquidtexture;	// woods #autocshift -- texture number + 1 of the liquid here, 0 if unknown
 } mleaf_t;
 
 //johnfitz -- for clipnodes>32k
@@ -702,6 +703,8 @@ qboolean Mod_FindExternalEntFile (const char *bspname, unsigned int entcrc, char
 
 mleaf_t *Mod_PointInLeaf (vec3_t p, qmodel_t *model);
 mleaf_t *Mod_PointInLeafMargin (vec3_t p, qmodel_t *model, float *margin);
+texliquid_t Mod_ContentsLiquidType (int contents); // woods #autocshift
+const texture_t *Mod_LeafLiquidTexture (const qmodel_t *model, const mleaf_t *leaf); // woods #autocshift
 byte	*Mod_LeafPVS (mleaf_t *leaf, qmodel_t *model);
 byte	*Mod_LeafPVSTable (mleaf_t *leaf, qmodel_t *model, qboolean bspvis);
 byte	*Mod_NoVisPVS (qmodel_t *model);

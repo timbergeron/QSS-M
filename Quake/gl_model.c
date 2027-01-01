@@ -1357,9 +1357,34 @@ static void Mod_SetLiquidTextureColor (texture_t *tx, double rsum, double gsum, 
 	tx->liquid_color_valid = true;
 }
 
+/* Big images are split into square cells this wide, reading one pixel of each. */
+static unsigned int Mod_LiquidSampleStride (unsigned int width, unsigned int height)
+{
+	unsigned int stride = 1;
+
+	while ((size_t)((width + stride - 1) / stride) * ((height + stride - 1) / stride) > 65536)
+		stride++;
+	return stride;
+}
+
+/* A scattered pixel of the cell at x,y: always the same spot would only see one part of a repeating pattern. */
+static size_t Mod_LiquidSamplePixel (unsigned int x, unsigned int y, unsigned int stride, unsigned int width, unsigned int height, unsigned int *seed)
+{
+	if (stride > 1)
+	{
+		*seed ^= *seed << 13;
+		*seed ^= *seed >> 17;
+		*seed ^= *seed << 5;
+		x += (*seed & 0xffff) % q_min(stride, width - x);
+		y += (*seed >> 16) % q_min(stride, height - y);
+	}
+	return (size_t)y * width + x;
+}
+
 static void Mod_DetectLiquidTextureIndexed (texture_t *tx, const byte *data, unsigned int width, unsigned int height)
 {
-	size_t i, pixels, step, tested;
+	size_t tested, glowing;
+	unsigned int x, y, stride, seed = 1;
 	liquid_color_bucket_t buckets[256];
 	int best_index;
 	qboolean allow_fullbright = (tx->liquid_type == TEXLIQUID_LAVA); // lava lives in the fullbright palette range
@@ -1367,22 +1392,34 @@ static void Mod_DetectLiquidTextureIndexed (texture_t *tx, const byte *data, uns
 	if (!data || !width || !height)
 		return;
 
-	pixels = (size_t)width * (size_t)height;
-	step = pixels > 65536 ? pixels / 65536 : 1;
-	tested = 0;
+	stride = Mod_LiquidSampleStride(width, height);
+retry:
+	tested = glowing = 0;
 	best_index = -1;
 	memset(buckets, 0, sizeof(buckets));
 
-	for (i = 0; i < pixels; i += step)
+	for (y = 0; y < height; y += stride)
+	for (x = 0; x < width; x += stride)
 	{
-		byte index = data[i];
+		byte index = data[Mod_LiquidSamplePixel(x, y, stride, width, height, &seed)];
 		byte *rgba = (byte *)&d_8to24table[index];
 
-		if ((index > 223 && !allow_fullbright) || !Mod_IsLiquidColorPixel(rgba[0], rgba[1], rgba[2], rgba[3]))
+		if (!Mod_IsLiquidColorPixel(rgba[0], rgba[1], rgba[2], rgba[3]))
 			continue;
+		if (index > 223 && !allow_fullbright)
+		{
+			glowing++;
+			continue;
+		}
 
 		tested++;
 		Mod_AddLiquidColorBucket(&buckets[index], rgba);
+	}
+
+	if (glowing / 8 > tested)
+	{	// not sparkles on water: the liquid itself glows
+		allow_fullbright = true;
+		goto retry;
 	}
 
 	if (tested >= 8)
@@ -1396,9 +1433,11 @@ static void Mod_DetectLiquidTextureIndexed (texture_t *tx, const byte *data, uns
 static void Mod_DetectLiquidTextureRGBA (texture_t *tx, const byte *data, unsigned int width, unsigned int height)
 {
 	enum { bucket_count = 16 * 16 * 16 };
-	size_t i, pixels, step, tested;
+	size_t tested, faint;
+	unsigned int x, y, stride, seed = 1;
 	liquid_color_bucket_t *buckets;
 	int best_bucket;
+	qboolean ignore_alpha = false;
 
 	if (!data || !width || !height)
 		return;
@@ -1407,22 +1446,35 @@ static void Mod_DetectLiquidTextureRGBA (texture_t *tx, const byte *data, unsign
 	if (!buckets)
 		return;
 
-	pixels = (size_t)width * (size_t)height;
-	step = pixels > 65536 ? pixels / 65536 : 1;
-	tested = 0;
+	stride = Mod_LiquidSampleStride(width, height);
+retry:
+	tested = faint = 0;
 	best_bucket = -1;
 
-	for (i = 0; i < pixels; i += step)
+	for (y = 0; y < height; y += stride)
+	for (x = 0; x < width; x += stride)
 	{
-		const byte *rgba = data + i * 4;
+		const byte *rgba = data + Mod_LiquidSamplePixel(x, y, stride, width, height, &seed) * 4;
 		int bucket;
 
-		if (!Mod_IsLiquidColorPixel(rgba[0], rgba[1], rgba[2], rgba[3]))
+		if (!rgba[3] || !Mod_IsLiquidColorPixel(rgba[0], rgba[1], rgba[2], 255))
+			continue;	// invisible pixels can hold any color
+		if (rgba[3] < 128 && !ignore_alpha)
+		{
+			faint++;
 			continue;
+		}
 
 		tested++;
 		bucket = ((rgba[0] >> 4) << 8) | ((rgba[1] >> 4) << 4) | (rgba[2] >> 4);
 		Mod_AddLiquidColorBucket(&buckets[bucket], rgba);
+	}
+
+	if (faint / 8 > tested)
+	{	// not just holes: the whole picture is see-through
+		ignore_alpha = true;
+		memset(buckets, 0, bucket_count * sizeof(*buckets));
+		goto retry;
 	}
 
 	if (tested >= 8)
@@ -2332,6 +2384,8 @@ static void Mod_UploadBrushTexture (texture_t *tx, mod_texture_batch_t *batch, q
 		{
 			q_strlcpy (texturename, filename, sizeof(texturename));
 			Mod_DetectLiquidTexture(tx, rfmt, data, fwidth, fheight); // woods #autocshift
+			if (!tx->liquid_color_valid) // compressed replacement, so go by the map's own pixels
+				Mod_DetectLiquidTexture(tx, fmt, (byte *)(tx+1), imgwidth, imgheight);
 			tx->gltexture = TexMgr_LoadImage (loadmodel, texturename, fwidth, fheight,
 				rfmt, data, filename, 0, TEXPREF_MIPMAP); // woods #watermip
 		}
@@ -4435,6 +4489,460 @@ static void Mod_LoadLeafs (lump_t *l, int bsp2)
 		Mod_ProcessLeafs_S  ((dsleaf_t *) in, l->filelen);
 }
 
+/*
+==============================================================================
+
+LIQUID LEAFS -- woods #autocshift
+
+The bsp doesn't say which texture belongs to a body of liquid, so work it out
+once at load: leafs touching a liquid surface take that surface's texture and
+pass it on to the submerged leafs connected to them. Only the texture number is
+kept; its color stays in texture_t, where texture reloads refresh it.
+
+Ported from JoeQuake by Jozsef Szalontai, with the color taken from
+Mod_DetectLiquidTexture instead of a separate average:
+https://github.com/j0zzz/JoeQuake/commit/e25000666d712151d0753c131ae3cbb183119173
+
+==============================================================================
+*/
+
+#define MAX_LIQUID_WINDING		72
+#define MAX_LIQUID_DEPTH		256		// nested splits, so a hostile tree can't exhaust the stack
+#define MAX_LIQUID_WORK			100000000	// planes tested, so it can't stall the load either
+#define LIQUID_WINDING_EPSILON	0.1f
+#define LIQUID_ON_EPSILON		0.001f	// points this close to a plane are on it, not split again beside it
+
+typedef struct
+{
+	int		numpoints;
+	vec3_t	points[MAX_LIQUID_WINDING];
+} liquidwinding_t;
+
+typedef struct
+{
+	mnode_t	*node;
+	float	dist;		// from the plane to the middle of the leaf
+	int		side;		// of the plane the leaf is on
+} liquidside_t;
+
+typedef struct
+{
+	mnode_t	**nodeparent;
+	mnode_t	**leafparent;
+	int		*unknown;	// per node: liquid leafs below it that have no texture yet
+	float	*area;		// per leaf: the biggest liquid surface touching it
+	int		*queue;		// leafs whose texture still has to be passed on
+	int		numqueued;
+	liquidside_t *sides;	// scratch: planes around the current leaf
+	int		work;		// planes tested so far
+} liquidspread_t;
+
+texliquid_t Mod_ContentsLiquidType (int contents)
+{
+	switch (contents)
+	{
+	case CONTENTS_WATER:
+	case CONTENTS_CURRENT_0:
+	case CONTENTS_CURRENT_90:
+	case CONTENTS_CURRENT_180:
+	case CONTENTS_CURRENT_270:
+	case CONTENTS_CURRENT_UP:
+	case CONTENTS_CURRENT_DOWN:
+		return TEXLIQUID_WATER;
+	case CONTENTS_SLIME:
+		return TEXLIQUID_SLIME;
+	case CONTENTS_LAVA:
+		return TEXLIQUID_LAVA;
+	default:
+		return TEXLIQUID_NONE;
+	}
+}
+
+/* The liquid texture around a leaf of this model, or NULL if none was found. */
+const texture_t *Mod_LeafLiquidTexture (const qmodel_t *model, const mleaf_t *leaf)
+{
+	if (!model || !model->textures || !leaf || leaf->liquidtexture <= 0 || leaf->liquidtexture > model->numtextures)
+		return NULL;
+	return model->textures[leaf->liquidtexture - 1];
+}
+
+/* Keeps the part of the winding on one side of the plane; false if none is left. */
+static qboolean Mod_ClipLiquidWinding (const liquidwinding_t *in, const mplane_t *plane, int side, liquidwinding_t *out)
+{
+	int i, j;
+	qboolean inside = false;
+
+	out->numpoints = 0;
+	for (i = 0; i < in->numpoints; i++)
+	{
+		const float *p1 = in->points[i];
+		const float *p2 = in->points[(i + 1) % in->numpoints];
+		float d1 = DotProduct (p1, plane->normal) - plane->dist;
+		float d2 = DotProduct (p2, plane->normal) - plane->dist;
+
+		if (side)
+		{
+			d1 = -d1;
+			d2 = -d2;
+		}
+		if (d1 > LIQUID_WINDING_EPSILON)
+			inside = true;
+		if (out->numpoints > MAX_LIQUID_WINDING - 2)
+			return false;
+		if (d1 >= -LIQUID_ON_EPSILON)
+		{
+			VectorCopy (p1, out->points[out->numpoints]);
+			out->numpoints++;
+		}
+		if ((d1 > LIQUID_ON_EPSILON && d2 < -LIQUID_ON_EPSILON) || (d1 < -LIQUID_ON_EPSILON && d2 > LIQUID_ON_EPSILON))
+		{
+			float frac = d1 / (d1 - d2);
+			for (j = 0; j < 3; j++)
+				out->points[out->numpoints][j] = p1[j] + frac * (p2[j] - p1[j]);
+			out->numpoints++;
+		}
+	}
+
+	return inside && out->numpoints >= 3;
+}
+
+static float Mod_LiquidWindingArea (const liquidwinding_t *w)
+{
+	vec3_t v1, v2, cross;
+	float area = 0;
+	int i;
+
+	for (i = 2; i < w->numpoints; i++)
+	{
+		VectorSubtract (w->points[i - 1], w->points[0], v1);
+		VectorSubtract (w->points[i], w->points[0], v2);
+		CrossProduct (v1, v2, cross);
+		area += 0.5f * VectorLength (cross);
+	}
+	return area;
+}
+
+/* Counts a liquid leaf in or out of every node above it. */
+static void Mod_CountUnknownLiquid (liquidspread_t *spread, int leafnum, int add)
+{
+	mnode_t *node;
+
+	for (node = spread->leafparent[leafnum]; node; node = spread->nodeparent[node - loadmodel->nodes])
+	{
+		if (++spread->work > MAX_LIQUID_WORK)
+			return;
+		spread->unknown[node - loadmodel->nodes] += add;
+	}
+}
+
+/* Whether a liquid leaf without a texture may touch the given bounds. */
+static qboolean Mod_UnknownLiquidNear (liquidspread_t *spread, const mnode_t *node, const float *minmaxs, int depth)
+{
+	int i;
+
+	for (; depth <= MAX_LIQUID_DEPTH; depth++)
+	{
+		if (++spread->work > MAX_LIQUID_WORK)
+			return false;
+		if (node->contents < 0)
+		{
+			if (((const mleaf_t *)node)->liquidtexture || Mod_ContentsLiquidType (node->contents) == TEXLIQUID_NONE)
+				return false;
+		}
+		else if (!spread->unknown[node - loadmodel->nodes])
+			return false;
+		for (i = 0; i < 3; i++)	// bounds are rounded
+			if (node->minmaxs[i] > minmaxs[3 + i] + 2 || node->minmaxs[3 + i] < minmaxs[i] - 2)
+				return false;
+		if (node->contents < 0)
+			return true;
+		if (Mod_UnknownLiquidNear (spread, node->children[0], minmaxs, depth + 1))
+			return true;
+		node = node->children[1];
+	}
+	return true;
+}
+
+/*
+=================
+Mod_SpreadLiquidWinding
+
+Gives the texture to every leaf the winding touches that holds the same kind of
+liquid. A liquid surface has no normal: both of its sides count, and the biggest
+surface wins. A leaf side looks along its normal and only fills unknown leafs.
+=================
+*/
+static void Mod_SpreadLiquidWinding (liquidspread_t *spread, mnode_t *node, const liquidwinding_t *w,
+	const float *normal, texliquid_t type, int texnum, int depth)
+{
+	liquidwinding_t clipped;
+	mleaf_t *leaf;
+	float area;
+	int i, leafnum;
+
+	if (depth > MAX_LIQUID_DEPTH)
+		return;
+
+	while (node->contents >= 0)
+	{
+		const mplane_t *plane = node->plane;
+		float mindist = FLT_MAX, maxdist = -FLT_MAX;
+
+		if (++spread->work > MAX_LIQUID_WORK)
+			return;
+		if (normal && !spread->unknown[node - loadmodel->nodes])
+			return;	// nothing left to fill down here
+		for (i = 0; i < w->numpoints; i++)
+		{
+			float d = DotProduct (w->points[i], plane->normal) - plane->dist;
+			mindist = q_min (mindist, d);
+			maxdist = q_max (maxdist, d);
+		}
+
+		if (mindist >= -LIQUID_WINDING_EPSILON && maxdist <= LIQUID_WINDING_EPSILON)
+		{	// lies on the plane
+			if (normal)
+				node = node->children[DotProduct (normal, plane->normal) > 0 ? 0 : 1];
+			else
+			{
+				Mod_SpreadLiquidWinding (spread, node->children[0], w, normal, type, texnum, depth + 1);
+				node = node->children[1];
+			}
+		}
+		else if (mindist >= -LIQUID_WINDING_EPSILON)
+			node = node->children[0];
+		else if (maxdist <= LIQUID_WINDING_EPSILON)
+			node = node->children[1];
+		else
+		{
+			for (i = 0; i < 2; i++)
+				if (Mod_ClipLiquidWinding (w, plane, i, &clipped))
+					Mod_SpreadLiquidWinding (spread, node->children[i], &clipped, normal, type, texnum, depth + 1);
+			return;
+		}
+	}
+
+	if (Mod_ContentsLiquidType (node->contents) != type)
+		return;
+
+	leaf = (mleaf_t *)node;
+	leafnum = (int)(leaf - loadmodel->leafs);
+	if (!leaf->liquidtexture)
+	{
+		spread->queue[spread->numqueued++] = leafnum;
+		Mod_CountUnknownLiquid (spread, leafnum, -1);
+	}
+	else if (normal)
+		return;
+
+	area = normal ? 0 : Mod_LiquidWindingArea (w);
+	if (!leaf->liquidtexture || area > spread->area[leafnum])
+	{
+		leaf->liquidtexture = texnum;
+		spread->area[leafnum] = area;
+	}
+}
+
+/*
+=================
+Mod_SpreadLiquidLeaf
+
+Passes the texture of a leaf on to its neighbors. Every side of a leaf lies on
+the plane of one of the nodes above it, so cut those planes down to the leaf.
+=================
+*/
+static void Mod_SpreadLiquidLeaf (liquidspread_t *spread, mleaf_t *leaf)
+{
+	liquidwinding_t windings[2];
+	vec3_t center, right, up, normal;
+	mnode_t *node, *child;
+	float size = 16;
+	int i, j, k, cur, numsides = 0;
+
+	for (i = 0; i < 3; i++)
+	{
+		center[i] = (leaf->minmaxs[i] + leaf->minmaxs[3 + i]) * 0.5f;
+		size += leaf->minmaxs[3 + i] - leaf->minmaxs[i];
+	}
+
+	// only planes that reach the leaf's bounds can be its sides
+	for (child = (mnode_t *)leaf, node = spread->leafparent[leaf - loadmodel->leafs]; node;
+		child = node, node = spread->nodeparent[node - loadmodel->nodes])
+	{
+		float dist = DotProduct (center, node->plane->normal) - node->plane->dist;
+		float extent = 2;	// leaf bounds are rounded
+
+		if (++spread->work > MAX_LIQUID_WORK)
+			return;
+		for (i = 0; i < 3; i++)
+			extent += fabsf (node->plane->normal[i]) * (leaf->minmaxs[3 + i] - leaf->minmaxs[i]) * 0.5f;
+		if (fabsf (dist) > extent)
+			continue;
+		spread->sides[numsides].node = node;
+		spread->sides[numsides].dist = dist;
+		spread->sides[numsides].side = (node->children[0] == child) ? 0 : 1;
+		numsides++;
+	}
+
+	for (j = 0; j < numsides; j++)
+	{
+		const float dist = spread->sides[j].dist;
+		const int side = spread->sides[j].side;
+
+		node = spread->sides[j].node;
+		if (!Mod_UnknownLiquidNear (spread, node->children[!side], leaf->minmaxs, 0))
+			continue;
+
+		// a square on the plane, bigger than the leaf
+		VectorCopy (node->plane->normal, normal);
+		up[0] = up[1] = up[2] = 0;
+		up[fabsf (normal[2]) > 0.7f ? 0 : 2] = 1;
+		CrossProduct (normal, up, right);
+		VectorNormalize (right);
+		CrossProduct (right, normal, up);
+
+		cur = 0;
+		windings[cur].numpoints = 4;
+		for (i = 0; i < 3; i++)
+		{
+			float c = center[i] - dist * normal[i];
+
+			windings[cur].points[0][i] = c - size * right[i] - size * up[i];
+			windings[cur].points[1][i] = c - size * right[i] + size * up[i];
+			windings[cur].points[2][i] = c + size * right[i] + size * up[i];
+			windings[cur].points[3][i] = c + size * right[i] - size * up[i];
+		}
+
+		for (k = 0; k < numsides; k++)
+		{
+			if (k == j)
+				continue;
+			if (++spread->work > MAX_LIQUID_WORK)
+				return;
+			if (!Mod_ClipLiquidWinding (&windings[cur], spread->sides[k].node->plane, spread->sides[k].side, &windings[!cur]))
+				break;
+			cur = !cur;
+		}
+		if (k < numsides)
+			continue;	// this plane isn't a side of the leaf
+
+		if (side == 0)	// look away from the leaf
+			VectorScale (normal, -1, normal);
+		Mod_SpreadLiquidWinding (spread, node->children[!side], &windings[cur], normal,
+			Mod_ContentsLiquidType (leaf->contents), leaf->liquidtexture, 0);
+	}
+}
+
+/*
+=================
+Mod_FindLiquidLeafs
+
+Runs while numleafs still counts the leafs of every submodel, so liquid brush
+entities are covered too. Most maps use one texture per kind of liquid, which
+needs no search at all.
+=================
+*/
+static void Mod_FindLiquidLeafs (void)
+{
+	liquidspread_t spread = {0};
+	liquidwinding_t w;
+	int only[TEXLIQUID_LAVA + 1] = {0};	// the texture every surface of this kind uses, or -1 if they differ
+	int i, j, m;
+
+	if (loadmodel->numleafs <= 0 || loadmodel->numnodes <= 0)
+		return;
+
+	for (i = 0; i < loadmodel->numsurfaces; i++)
+	{
+		const msurface_t *surf = &loadmodel->surfaces[i];
+		const texture_t *tx = surf->texinfo->texture;
+
+		if (!(surf->flags & SURF_DRAWTURB) || !tx || tx->liquid_type == TEXLIQUID_NONE)
+			continue;
+		if (!only[tx->liquid_type])
+			only[tx->liquid_type] = surf->texinfo->materialidx + 1;
+		else if (only[tx->liquid_type] != surf->texinfo->materialidx + 1)
+			only[tx->liquid_type] = -1;
+	}
+
+	for (i = 0; i < loadmodel->numleafs; i++)
+	{
+		int texnum = only[Mod_ContentsLiquidType (loadmodel->leafs[i].contents)];
+		if (texnum > 0)
+			loadmodel->leafs[i].liquidtexture = texnum;
+	}
+	for (i = 0; i < (int)Q_COUNTOF(only) && only[i] >= 0; i++)
+		;
+	if (i == (int)Q_COUNTOF(only))
+		return;
+
+	spread.nodeparent = (mnode_t **) calloc ((size_t)loadmodel->numnodes, sizeof(*spread.nodeparent));
+	spread.leafparent = (mnode_t **) calloc ((size_t)loadmodel->numleafs, sizeof(*spread.leafparent));
+	spread.unknown = (int *) calloc ((size_t)loadmodel->numnodes, sizeof(*spread.unknown));
+	spread.area = (float *) calloc ((size_t)loadmodel->numleafs, sizeof(*spread.area));
+	spread.queue = (int *) malloc ((size_t)loadmodel->numleafs * sizeof(*spread.queue));
+	spread.sides = (liquidside_t *) malloc ((size_t)loadmodel->numnodes * sizeof(*spread.sides));
+	if (!spread.nodeparent || !spread.leafparent || !spread.unknown || !spread.area || !spread.queue || !spread.sides)
+		goto done;	// liquids fall back to one color per type
+
+	for (i = 0; i < loadmodel->numnodes; i++)
+		for (j = 0; j < 2; j++)
+		{
+			mnode_t *child = loadmodel->nodes[i].children[j];
+			if (child->contents < 0)
+				spread.leafparent[(mleaf_t *)child - loadmodel->leafs] = &loadmodel->nodes[i];
+			else
+				spread.nodeparent[child - loadmodel->nodes] = &loadmodel->nodes[i];
+		}
+	for (i = 0; i < loadmodel->numleafs; i++)
+		if (only[Mod_ContentsLiquidType (loadmodel->leafs[i].contents)] < 0)
+			Mod_CountUnknownLiquid (&spread, i, 1);
+
+	for (m = 0; m < loadmodel->numsubmodels; m++)
+	{
+		const mmodel_t *bm = &loadmodel->submodels[m];
+
+		if (bm->headnode[0] < 0 || bm->headnode[0] >= loadmodel->numnodes ||
+			bm->firstface < 0 || bm->numfaces < 0 || bm->firstface > loadmodel->numsurfaces ||
+			bm->numfaces > loadmodel->numsurfaces - bm->firstface)
+			continue;
+
+		for (i = 0; i < bm->numfaces; i++)
+		{
+			const msurface_t *surf = &loadmodel->surfaces[bm->firstface + i];
+			const texture_t *tx = surf->texinfo->texture;
+
+			if (!(surf->flags & SURF_DRAWTURB) || !tx || only[tx->liquid_type] >= 0 ||
+				surf->numedges < 3 || surf->numedges > MAX_LIQUID_WINDING)
+				continue;
+
+			w.numpoints = surf->numedges;
+			for (j = 0; j < surf->numedges; j++)
+			{
+				int e = loadmodel->surfedges[surf->firstedge + j];
+				unsigned int v = (e >= 0) ? loadmodel->edges[e].v[0] : loadmodel->edges[-e].v[1];
+				VectorCopy (loadmodel->vertexes[v].position, w.points[j]);
+			}
+			Mod_SpreadLiquidWinding (&spread, loadmodel->nodes + bm->headnode[0], &w, NULL,
+				tx->liquid_type, surf->texinfo->materialidx + 1, 0);
+		}
+	}
+
+	for (i = 0; i < spread.numqueued && spread.work <= MAX_LIQUID_WORK; i++)
+		Mod_SpreadLiquidLeaf (&spread, &loadmodel->leafs[spread.queue[i]]);
+
+	if (spread.work > MAX_LIQUID_WORK)
+		Con_DWarning ("%s: gave up matching liquids to textures\n", loadmodel->name);
+
+done:
+	free (spread.nodeparent);
+	free (spread.leafparent);
+	free (spread.unknown);
+	free (spread.area);
+	free (spread.queue);
+	free (spread.sides);
+}
+
 void Mod_CheckWaterVis(void)
 {
 	mleaf_t		*leaf, *other;
@@ -6301,7 +6809,7 @@ static void Mod_LoadBrushModel (qmodel_t *mod, void *buffer)
 visdone:
 	{
 	qboolean profile = developer.value != 0;
-	double t0 = 0, t_nodes = 0, t_wvis;
+	double t0 = 0, t_nodes = 0, t_liquids = 0, t_wvis;
 
 	if (profile)
 		t0 = Sys_DoubleTime ();
@@ -6315,12 +6823,19 @@ visdone:
 	if (profile)
 		t_nodes = Sys_DoubleTime ();
 	if (!isDedicated)
+	{
+		Mod_FindLiquidLeafs (); // woods #autocshift
+		if (profile)
+			t_liquids = Sys_DoubleTime ();
 		Mod_CheckWaterVis();
+	}
+	else
+		t_liquids = t_nodes;
 	if (profile)
 	{
 		t_wvis = Sys_DoubleTime ();
-		Con_DPrintf ("Mod_LoadBrushModel %s: nodes %.1fms watervis %.1fms\n",
-			mod->name, (t_nodes-t0)*1000.0, (t_wvis-t_nodes)*1000.0);
+		Con_DPrintf ("Mod_LoadBrushModel %s: nodes %.1fms watervis %.1fms liquids %.1fms\n",
+			mod->name, (t_nodes-t0)*1000.0, (t_wvis-t_liquids)*1000.0, (t_liquids-t_nodes)*1000.0);
 	}
 	}
 
