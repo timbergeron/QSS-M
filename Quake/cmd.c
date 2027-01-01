@@ -2487,7 +2487,7 @@ void Cmd_ForwardToServer (void)
 					//R00k: added to show armor type					
 					if (cl.stats[STAT_ARMOR] > 0)
 					{
-						for (item = IT_ARMOR1; item <= IT_ARMOR3; item *= 2)
+						for (item = rogue ? RIT_ARMOR1 : IT_ARMOR1; item <= (rogue ? RIT_ARMOR3 : IT_ARMOR3); item *= 2)
 						{
 							if (*ch != ':' && (cl.items & item))
 							{
