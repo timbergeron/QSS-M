@@ -11843,6 +11843,12 @@ static void Give_AddItem (unsigned int item)
 	sv_player->v.items = (unsigned)sv_player->v.items | item;
 }
 
+static void Give_AddAxe (void)
+{
+	// Rogue moved the axe, IT_AXE is its lava nailgun
+	Give_AddItem(rogue ? RIT_AXE : IT_AXE);
+}
+
 static unsigned int Give_SigilFlagsFromItems (unsigned int sigils)
 {
 	unsigned int flags = 0;
@@ -12011,7 +12017,8 @@ static void Give_SetArmor (int amt, qboolean has_amount, const char *color)
 
 static void Give_SetBaseWeapons (int ammo)
 {
-	Give_AddItem(IT_AXE | IT_SHOTGUN | IT_SUPER_SHOTGUN | IT_NAILGUN | IT_SUPER_NAILGUN |
+	Give_AddAxe();
+	Give_AddItem(IT_SHOTGUN | IT_SUPER_SHOTGUN | IT_NAILGUN | IT_SUPER_NAILGUN |
 		IT_GRENADE_LAUNCHER | IT_ROCKET_LAUNCHER | IT_LIGHTNING);
 	sv_player->v.weapon = IT_SHOTGUN;
 	sv_player->v.weaponframe = 0;
@@ -12148,7 +12155,7 @@ static qboolean Give_GrantItem (const char *item, int amt, qboolean has_amount, 
 			msg = va("mjolnir + %d cells", amt);
 			goto DONE;
 		case '1':
-			Give_AddItem(IT_AXE);
+			Give_AddAxe();
 			msg = "axe";
 			goto DONE;
 		case '2':
@@ -12409,7 +12416,7 @@ static qboolean Give_GrantItem (const char *item, int amt, qboolean has_amount, 
 	/*----- Individual Weapons ----------------------------------*/
 	else if (!q_strcasecmp(item, "axe"))
 	{
-		Give_AddItem(IT_AXE);
+		Give_AddAxe();
 		msg = "axe";
 	}
 	else if (!q_strcasecmp(item, "shotgun") || !q_strcasecmp(item, "sg"))
