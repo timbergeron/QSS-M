@@ -39,9 +39,11 @@ int main(void)
 {
     const char *hrot = "https://www.slipseer.com/index.php?resources/hrot-jam.687/download";
     const char *mc = "https://www.slipseer.com/index.php?resources/minecraft-jam-2.648/download";
+    const char *quad = "https://www.slipseer.com/index.php?resources/hrot-jam-quad-pack-update.687/version/1387/download&file=9052";
     const char *hash = "1aa0bb3866567868aec19d6b521affa4ef7c903e293544bca017a06c22a7f8f6";
     assert(M_DownloadMods_SlipseerAssetAllowed(hrot, "hrot_jam.zip", hash));
     assert(M_DownloadMods_SlipseerAssetAllowed(mc, "mcj2_upd1.zip", hash));
+    assert(M_DownloadMods_SlipseerAssetAllowed(quad, "hrot_jam.zip", hash));
     assert(!M_DownloadMods_SlipseerAssetAllowed(hrot, "foo.zip", ""));
     assert(!M_DownloadMods_SlipseerAssetAllowed(hrot, "foo.zip", "invalid"));
     assert(!M_DownloadMods_SlipseerAssetAllowed(hrot, "../foo.zip", hash));
@@ -55,6 +57,15 @@ int main(void)
     assert(!M_DownloadMods_SlipseerUrlAllowed("https://www.slipseer.com/index.php?resources/hrot-jam.687/download#extra"));
     assert(!M_DownloadMods_SlipseerUrlAllowed("https://www.slipseer.com/index.php?resources/%2e%2e.687/download"));
     assert(!M_DownloadMods_SlipseerUrlAllowed("https://www.slipseer.com/index.php?resources/hrot-jam.687/"));
+    assert(!M_DownloadMods_SlipseerUrlAllowed("https://www.slipseer.com/index.php?resources/hrot-jam.687/version/1387/download"));
+    assert(!M_DownloadMods_SlipseerUrlAllowed("https://www.slipseer.com/index.php?resources/hrot-jam.687/version/1387/download&file="));
+    assert(!M_DownloadMods_SlipseerUrlAllowed("https://www.slipseer.com/index.php?resources/hrot-jam.687/version//download&file=9052"));
+    assert(!M_DownloadMods_SlipseerUrlAllowed("https://www.slipseer.com/index.php?resources/hrot-jam.687/version/1387/download&file=9052&next=x"));
+    assert(!M_DownloadMods_SlipseerUrlAllowed("https://www.slipseer.com/index.php?resources/hrot-jam.687/version/1387/download&file=9052#extra"));
+    assert(!M_DownloadMods_SlipseerUrlAllowed("https://www.slipseer.com/index.php?resources/hrot-jam.687/version/1387/download&file=../9052"));
+    assert(!M_DownloadMods_SlipseerUrlAllowed("https://www.slipseer.com/index.php?resources/hrot-jam.687/version/13x7/download&file=9052"));
+    assert(!M_DownloadMods_SlipseerUrlAllowed("https://www.slipseer.com/index.php?resources/hrot-jam.687/download&file=9052"));
+    assert(!M_DownloadMods_SlipseerUrlAllowed("https://www.slipseer.com/index.php?resources/hrot-jam.687/version/1387"));
     trusted = false;
     assert(!M_DownloadMods_SlipseerAssetAllowed(hrot, "hrot_jam.zip", hash));
     return 0;

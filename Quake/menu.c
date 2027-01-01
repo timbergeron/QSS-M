@@ -42072,10 +42072,13 @@ static qboolean M_DownloadMods_RepoAssetUrlAllowed(const char *url)
 }
 
 /* Slipseer serves these resource downloads directly, without a redirect.
- * Restrict the scheme, host, and full route; do not accept extra query data. */
+ * Restrict the scheme, host, and full route; the only query data accepted is
+ * the numeric file id. */
 static qboolean M_DownloadMods_SlipseerUrlAllowed(const char *url)
 {
 	static const char prefix[] = "https://www.slipseer.com/index.php?resources/";
+	static const char version[] = "/version/";
+	static const char file[] = "/download&file=";
 	const char *p;
 	const char *start;
 
@@ -42089,7 +42092,23 @@ static qboolean M_DownloadMods_SlipseerUrlAllowed(const char *url)
 	start = ++p;
 	while (*p >= '0' && *p <= '9')
 		p++;
-	return p > start && !strcmp(p, "/download");
+	if (p == start)
+		return false;
+	if (!strcmp(p, "/download"))
+		return true;
+
+	/* Updates with several files need the version and file named. */
+	if (strncmp(p, version, sizeof(version) - 1))
+		return false;
+	start = p += sizeof(version) - 1;
+	while (*p >= '0' && *p <= '9')
+		p++;
+	if (p == start || strncmp(p, file, sizeof(file) - 1))
+		return false;
+	start = p += sizeof(file) - 1;
+	while (*p >= '0' && *p <= '9')
+		p++;
+	return p > start && !*p;
 }
 
 static qboolean M_DownloadMods_SlipseerFilenameOkay(const char *name)

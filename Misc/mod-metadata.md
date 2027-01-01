@@ -43,7 +43,10 @@ An optional manifest filename also checks a downloaded copy of the live data.
 The default q1tools catalog can also supply an official Slipseer resource
 download for a single ZIP. For this case use an `asset` object with an exact
 `https://www.slipseer.com/index.php?resources/<slug>.<id>/download` URL, a
-plain ZIP `filename`, and the official archive's `sha256`. The client
+plain ZIP `filename`, and the official archive's `sha256`. When a Slipseer
+version holds several files, name the one to use with
+`https://www.slipseer.com/index.php?resources/<slug>.<id>/version/<n>/download&file=<n>`
+(builds before 2027-01-01 skip that form). The client
 does not follow redirects for these external downloads, and it verifies
 the hash before extracting. Split archives and non-q1tools catalogs retain
 the existing repository-only rules. Older clients skip these entries.
