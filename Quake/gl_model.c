@@ -7473,7 +7473,7 @@ static void *Mod_LoadAllSkins (int numskins, daliasskintype_t *pskintype)
 
 				if (data)
 					pheader->textures[i][0].luma = TexMgr_LoadImage (loadmodel, filename2, fwidth, fheight,
-						fmt, data, filename, 0, TEXPREF_ALPHA|texflags|TEXPREF_MIPMAP );
+						fmt, data, filename2, 0, TEXPREF_ALPHA|texflags|TEXPREF_MIPMAP );
 				else
 					pheader->textures[i][0].luma = NULL;
 
