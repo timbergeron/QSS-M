@@ -672,18 +672,23 @@ TODO: search order: tga png jpg pcx lmp
 double image_load_time;	//tb -- load profiling
 unsigned int image_load_calls;
 
-static byte *Image_LoadImage_impl (const char *name, int *width, int *height, enum srcformat *fmt, qboolean *malloced);
+static byte *Image_LoadImage_impl (const char *name, unsigned int min_path_id, int *width, int *height, enum srcformat *fmt, qboolean *malloced);
 
 byte *Image_LoadImage (const char *name, int *width, int *height, enum srcformat *fmt, qboolean *malloced)
+{
+	return Image_LoadImageFrom (name, 0, width, height, fmt, malloced);
+}
+
+byte *Image_LoadImageFrom (const char *name, unsigned int min_path_id, int *width, int *height, enum srcformat *fmt, qboolean *malloced)
 {
 	double t;
 	byte *ret;
 
 	if (!developer.value)
-		return Image_LoadImage_impl (name, width, height, fmt, malloced);
+		return Image_LoadImage_impl (name, min_path_id, width, height, fmt, malloced);
 
 	t = Sys_DoubleTime ();
-	ret = Image_LoadImage_impl (name, width, height, fmt, malloced);
+	ret = Image_LoadImage_impl (name, min_path_id, width, height, fmt, malloced);
 	image_load_time += Sys_DoubleTime () - t;
 	image_load_calls++;
 	return ret;
@@ -699,7 +704,7 @@ Finds the first image file Image_LoadImage would load for this name and
 returns its format with the file open.  loadfilename is left set to the hit.
 ============
 */
-static enum imgkind Image_Locate (const char *name, fshandle_t *out)
+static enum imgkind Image_Locate (const char *name, unsigned int min_path_id, fshandle_t *out)
 {
 	static const char *const prefixes[] = {"", "textures/", "textures/"};
 	static const char *const extensions[] = {"dds", "tga", "png", "jpeg", "jpg", "pcx"};
@@ -745,15 +750,15 @@ static enum imgkind Image_Locate (const char *name, fshandle_t *out)
 	q_snprintf (paths[count], sizeof(paths[count]), "%s.lmp", origname);
 	candidates[count] = paths[count];
 	formats[count++] = IMG_LMP;
-	hit = COM_FOpenFileCandidates (candidates, count, out, NULL);
+	hit = COM_FOpenFileCandidates (candidates, count, out, NULL, min_path_id);
 	q_strlcpy (loadfilename, paths[hit >= 0 ? hit : count - 1], sizeof(loadfilename));
 	return hit >= 0 ? formats[hit] : IMG_NONE;
 }
 
-static qboolean Image_PrefetchTake (const char *name, byte **data, int *width, int *height, qboolean *malloced);
+static qboolean Image_PrefetchTake (const char *name, unsigned int min_path_id, byte **data, int *width, int *height, qboolean *malloced);
 static qboolean Image_PreloadTake (const char *name, byte **data, int *width, int *height, qboolean *malloced);
 
-static byte *Image_LoadImage_impl (const char *name, int *width, int *height, enum srcformat *fmt, qboolean *malloced)
+static byte *Image_LoadImage_impl (const char *name, unsigned int min_path_id, int *width, int *height, enum srcformat *fmt, qboolean *malloced)
 {
 	fshandle_t f;
 	byte	*prefetched;
@@ -761,12 +766,12 @@ static byte *Image_LoadImage_impl (const char *name, int *width, int *height, en
 	*malloced = false;
 	*fmt = SRC_RGBA;
 
-	if (Image_PreloadTake (name, &prefetched, width, height, malloced))
+	if (!min_path_id && Image_PreloadTake (name, &prefetched, width, height, malloced))
 		return prefetched;
-	if (Image_PrefetchTake (name, &prefetched, width, height, malloced))
+	if (Image_PrefetchTake (name, min_path_id, &prefetched, width, height, malloced))
 		return prefetched;
 
-	switch (Image_Locate (name, &f))
+	switch (Image_Locate (name, min_path_id, &f))
 	{
 	case IMG_DDS:	return Image_LoadDDS (&f, width, height, fmt);
 	case IMG_TGA:	return Image_LoadTGA (&f, width, height);
@@ -822,6 +827,7 @@ typedef struct
 static struct
 {
 	qboolean	active;
+	unsigned int	min_path_id;	// game directories below this were left out
 	imgpf_group_t	*groups;
 	int		numgroups, maxgroups;
 	int		scanned;	// groups below this index have entries
@@ -849,12 +855,13 @@ void Image_PrefetchEnd (void)
 	memset (&imgpf, 0, sizeof(imgpf));
 }
 
-qboolean Image_PrefetchBegin (void)
+qboolean Image_PrefetchBegin (unsigned int min_path_id)
 {
 	Image_PreloadRelease ();	// a map is loading; the startup images weren't wanted
 	if (imgpf.active)	// one at a time; the caller that began it ends it
 		return false;
 	imgpf.active = true;
+	imgpf.min_path_id = min_path_id;
 	return true;
 }
 
@@ -903,7 +910,7 @@ static qboolean Image_PrefetchLocate (const char *name)
 	enum imgkind kind;
 	fshandle_t f;
 
-	kind = Image_Locate (name, &f);
+	kind = Image_Locate (name, imgpf.min_path_id, &f);
 	if (kind == IMG_NONE)
 	{
 		e->state = IMGPF_MISS;
@@ -1027,11 +1034,11 @@ static void Image_PrefetchFill (void)
 	free (jobs);
 }
 
-static qboolean Image_PrefetchTake (const char *name, byte **data, int *width, int *height, qboolean *malloced)
+static qboolean Image_PrefetchTake (const char *name, unsigned int min_path_id, byte **data, int *width, int *height, qboolean *malloced)
 {
 	int pass, i;
 
-	if (!imgpf.active)
+	if (!imgpf.active || imgpf.min_path_id != min_path_id)
 		return false;
 
 	for (pass = 0; pass < 2; pass++)
@@ -1204,7 +1211,7 @@ void Image_PreloadStart (const char **names, int count)
 		enum imgkind kind;
 		fshandle_t f;
 
-		kind = Image_Locate (names[i], &f);
+		kind = Image_Locate (names[i], 0, &f);
 		if (kind == IMG_NONE)
 			continue;
 		if ((kind == IMG_PNG || kind == IMG_JPEG) && com_filesize > 0 &&
@@ -1316,7 +1323,7 @@ static qboolean Image_PreloadTake (const char *name, byte **data, int *width, in
 
 	e->taken = true;
 	imgpl.untaken--;
-	kind = Image_Locate (name, &f);
+	kind = Image_Locate (name, 0, &f);
 	same = (kind == IMG_PNG || kind == IMG_JPEG) && com_filesize == e->filesize &&
 		file_from_pak == e->from_pak && !strcmp (loadfilename, e->file);
 	if (FS_IsOpen(&f))

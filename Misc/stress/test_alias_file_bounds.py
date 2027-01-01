@@ -55,7 +55,10 @@ int Hunk_LowMark(void) { return (int)arena_used; }
 void Hunk_FreeToLowMark(int n) { arena_used = n; }
 static void Mod_AliasBadFile(const char *s) { (void)s; abort(); }
 static qboolean Mod_CheckFullbrights(byte *pixels, int count) { (void)pixels; (void)count; return false; }
-byte *Image_LoadImage(const char *n, int *w, int *h, enum srcformat *f, qboolean *m) {
+unsigned int Mod_TextureStrictFlag(const qmodel_t *m) { (void)m; return 0; }
+static unsigned int Mod_TextureMinPathID(const qmodel_t *m) { (void)m; return 0; }
+byte *Image_LoadImageFrom(const char *n, unsigned int p, int *w, int *h, enum srcformat *f, qboolean *m) {
+    (void)p;
     (void)n; (void)w; (void)h; (void)f; (void)m; return NULL;
 }
 int q_snprintf(char *out, size_t size, const char *fmt, ...) {

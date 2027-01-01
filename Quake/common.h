@@ -548,7 +548,7 @@ qboolean COM_OpenPackEntry(const pack_t *pack, const packfile_t *entry, fshandle
 qboolean COM_WriteFile (const char *filename, const void *data, int len);
 int COM_OpenFile (const char *filename, int *handle, unsigned int *path_id);
 int COM_FOpenFile (const char *filename, fshandle_t *file, unsigned int *path_id);
-int COM_FOpenFileCandidates (const char *const *filenames, int count, fshandle_t *file, unsigned int *path_id);
+int COM_FOpenFileCandidates (const char *const *filenames, int count, fshandle_t *file, unsigned int *path_id, unsigned int min_path_id);
 void COM_BeginLoadCache (void);
 void COM_EndLoadCache (void);
 void COM_AbortLoadCache (void);

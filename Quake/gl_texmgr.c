@@ -777,10 +777,16 @@ static byte *TexMgr_LoadIndexedLMPFile (const char *filename, gltexture_t *glt, 
 	byte		*data;
 	int		mark, width, height;
 	enum srcformat	fmt;
+	unsigned int	path_id = 0;
 
-	COM_FOpenFile (filename, &f, NULL);
+	COM_FOpenFile (filename, &f, &path_id);
 	if (!FS_IsOpen(&f))
 		return NULL;
+	if (path_id < glt->source_min_path_id)
+	{
+		FS_fclose(&f);
+		return NULL;
+	}
 
 	mark = Hunk_LowMark ();
 	data = Image_LoadLMP (&f, &width, &height, &fmt);
@@ -803,7 +809,7 @@ static byte *TexMgr_LoadIndexedFileSource (gltexture_t *glt, size_t size)
 	mark = Hunk_LowMark ();
 	fmt = SRC_RGBA;
 	width = height = 0;
-	data = Image_LoadImage (glt->source_file, &width, &height, &fmt, &malloced);
+	data = Image_LoadImageFrom (glt->source_file, glt->source_min_path_id, &width, &height, &fmt, &malloced);
 	out = TexMgr_CopyLoadedIndexedSource (data, width, height, fmt, malloced, mark, glt, size);
 	if (out || ext[0])
 		return out;
@@ -3538,6 +3544,11 @@ static const char *TexPrep_StatusName (texprep_status_t status)
 	}
 }
 
+static unsigned int TexMgr_MinPathID (const qmodel_t *owner, unsigned int flags)
+{
+	return (owner && (flags & TEXPREF_STRICTPATH)) ? owner->path_id : 0;
+}
+
 static gltexture_t *TexPrep_Commit (const texprep_jobstate_t *state, gltexture_t *glt)
 {
 	const texmgr_loadjob_t *job = state->job;
@@ -3552,6 +3563,7 @@ static gltexture_t *TexPrep_Commit (const texprep_jobstate_t *state, gltexture_t
 	glt->source_format = job->format;
 	q_strlcpy (glt->source_file, job->source_file, sizeof(glt->source_file));
 	glt->source_offset = job->source_offset;
+	glt->source_min_path_id = TexMgr_MinPathID (job->owner, job->flags);
 	glt->source_crc = state->source_crc;
 	glt->shirt.type = 0;
 	glt->pants.type = 0;
@@ -3760,7 +3772,7 @@ static gltexture_t *TexMgr_LoadImage_impl (qmodel_t *owner, const char *name, in
 	mark = Hunk_LowMark();
 	if (format == SRC_EXTERNAL)
 	{
-		data = Image_LoadImage (source_file, &width, &height, &fmt, &malloced); //simple file
+		data = Image_LoadImageFrom (source_file, TexMgr_MinPathID (owner, flags), &width, &height, &fmt, &malloced); //simple file
 		if (!data && (flags & TEXPREF_ALLOWMISSING))
 		{
 			Hunk_FreeToLowMark(mark);
@@ -3783,6 +3795,7 @@ static gltexture_t *TexMgr_LoadImage_impl (qmodel_t *owner, const char *name, in
 	glt->pants.type = 0;
 	q_strlcpy (glt->source_file, source_file, sizeof(glt->source_file));
 	glt->source_offset = source_offset;
+	glt->source_min_path_id = TexMgr_MinPathID (owner, flags);
 	glt->source_format = format;
 	glt->source_width = width;
 	glt->source_height = height;
@@ -3886,7 +3899,7 @@ void TexMgr_ReloadImage (gltexture_t *glt, plcolour_t shirt, plcolour_t pants)
 	else if (glt->source_file[0] && !glt->source_offset)
 	{
 		int width, height;
-		data = Image_LoadImage (glt->source_file, &width, &height, &fmt, &malloced); //simple file
+		data = Image_LoadImageFrom (glt->source_file, glt->source_min_path_id, &width, &height, &fmt, &malloced); //simple file
 		if (data)
 		{
 			glt->source_width = (unsigned int)width;
@@ -4152,6 +4165,7 @@ struct gltexture_s *TexMgr_ColormapTexture(struct gltexture_s *basetex, plcolour
 	glt->pants = lower;
 	q_strlcpy (glt->source_file, basetex->source_file, sizeof(glt->source_file));
 	glt->source_offset = basetex->source_offset;
+	glt->source_min_path_id = basetex->source_min_path_id;	//the copy has no owner to ask
 	glt->source_format = basetex->source_format;
 	glt->source_width = basetex->source_width;
 	glt->source_height = basetex->source_height;

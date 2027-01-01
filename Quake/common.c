@@ -3827,26 +3827,27 @@ static int COM_FileTypeForSearch (const char *path)
 }
 
 static int COM_FindFile_impl (const char *filename, int *handle, fshandle_t *file,
-							unsigned int *path_id, const searchpath_t **source);
+							unsigned int *path_id, const searchpath_t **source, unsigned int min_path_id);
 
+// Game directories with a path_id below min_path_id are not searched; 0 searches them all.
 static int COM_FindFile (const char *filename, int *handle, fshandle_t *file,
-							unsigned int *path_id, const searchpath_t **source)
+							unsigned int *path_id, const searchpath_t **source, unsigned int min_path_id)
 {
 	double t;
 	int ret;
 
 	if (!developer.value)
-		return COM_FindFile_impl (filename, handle, file, path_id, source);
+		return COM_FindFile_impl (filename, handle, file, path_id, source, min_path_id);
 
 	t = Sys_DoubleTime ();
-	ret = COM_FindFile_impl (filename, handle, file, path_id, source);
+	ret = COM_FindFile_impl (filename, handle, file, path_id, source, min_path_id);
 	com_findfile_time += Sys_DoubleTime () - t;
 	com_findfile_calls++;
 	return ret;
 }
 
 static int COM_FindFile_impl (const char *filename, int *handle, fshandle_t *file,
-							unsigned int *path_id, const searchpath_t **source)
+							unsigned int *path_id, const searchpath_t **source, unsigned int min_path_id)
 {
 	searchpath_t	*search;
 	char		netpath[MAX_OSPATH];
@@ -3884,6 +3885,8 @@ static int COM_FindFile_impl (const char *filename, int *handle, fshandle_t *fil
 //
 	for (search = com_searchpaths; search; search = search->next)
 	{
+		if (search->path_id < min_path_id)
+			continue;
 		if (search->pack)	/* look through all the pak file elements */
 		{
 			pak = search->pack;
@@ -4011,7 +4014,7 @@ Returns whether the file is found in the quake filesystem.
 */
 qboolean COM_FileExists (const char *filename, unsigned int *path_id)
 {
-	int ret = COM_FindFile (filename, NULL, NULL, path_id, NULL);
+	int ret = COM_FindFile (filename, NULL, NULL, path_id, NULL, 0);
 	return (ret == -1) ? false : true;
 }
 
@@ -4021,7 +4024,7 @@ const searchpath_t *COM_FileSearchPath (const char *filename)
 {
 	const searchpath_t *source;
 
-	COM_FindFile(filename, NULL, NULL, NULL, &source);
+	COM_FindFile(filename, NULL, NULL, NULL, &source, 0);
 	return source;
 }
 
@@ -4804,7 +4807,7 @@ it may actually be inside a pak file
 */
 int COM_OpenFile (const char *filename, int *handle, unsigned int *path_id)
 {
-	return COM_FindFile (filename, handle, NULL, path_id, NULL);
+	return COM_FindFile (filename, handle, NULL, path_id, NULL, 0);
 }
 
 /*
@@ -4816,12 +4819,12 @@ Opens an independent read stream bounded by the virtual file size.
 */
 int COM_FOpenFile (const char *filename, fshandle_t *file, unsigned int *path_id)
 {
-	return COM_FindFile (filename, NULL, file, path_id, NULL);
+	return COM_FindFile (filename, NULL, file, path_id, NULL, 0);
 }
 
 // Return the first candidate index with an open file, preserving filename-first
-// precedence.
-int COM_FOpenFileCandidates (const char *const *filenames, int count, fshandle_t *file, unsigned int *path_id)
+// precedence. Game directories below min_path_id are left out of the search.
+int COM_FOpenFileCandidates (const char *const *filenames, int count, fshandle_t *file, unsigned int *path_id, unsigned int min_path_id)
 {
 	int i;
 
@@ -4829,7 +4832,7 @@ int COM_FOpenFileCandidates (const char *const *filenames, int count, fshandle_t
 	COM_BeginLoadCache ();
 	for (i = 0; i < count; i++)
 	{
-		COM_FindFile (filenames[i], NULL, file, path_id, NULL);
+		COM_FindFile (filenames[i], NULL, file, path_id, NULL, min_path_id);
 		if (FS_IsOpen(file))
 			break;
 	}

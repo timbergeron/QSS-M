@@ -1984,28 +1984,31 @@ qboolean Sky_LoadExternalTextures (qmodel_t* mod, texture_t* mt)
 	enum srcformat rfmt_back = SRC_EXTERNAL, rfmt_front = SRC_EXTERNAL;
 	qboolean malloced_back = false, malloced_front = false;
 
+	const unsigned int strict = Mod_TextureStrictFlag(mod);
+	const unsigned int min_path_id = strict ? mod->path_id : 0;
+
 	int mark = Hunk_LowMark();
 
 	COM_StripExtension(mod->name + 5, mapname, sizeof(mapname));
 
 	q_snprintf(texturename_back, sizeof(texturename_back), "textures/%s/%s_back", mapname, mt->name);
-	back_data = Image_LoadImage(texturename_back, &fwidth_back, &fheight_back, &rfmt_back, &malloced_back);
+	back_data = Image_LoadImageFrom(texturename_back, min_path_id, &fwidth_back, &fheight_back, &rfmt_back, &malloced_back);
 	if (!back_data) {
 		q_snprintf(texturename_back, sizeof(texturename_back), "textures/%s_back", mt->name);
-		back_data = Image_LoadImage(texturename_back, &fwidth_back, &fheight_back, &rfmt_back, &malloced_back);
+		back_data = Image_LoadImageFrom(texturename_back, min_path_id, &fwidth_back, &fheight_back, &rfmt_back, &malloced_back);
 	}
 
 	q_snprintf(texturename_front, sizeof(texturename_front), "textures/%s/%s_front", mapname, mt->name);
-	front_data = Image_LoadImage(texturename_front, &fwidth_front, &fheight_front, &rfmt_front, &malloced_front);
+	front_data = Image_LoadImageFrom(texturename_front, min_path_id, &fwidth_front, &fheight_front, &rfmt_front, &malloced_front);
 	if (!front_data) {
 		q_snprintf(texturename_front, sizeof(texturename_front), "textures/%s_front", mt->name);
-		front_data = Image_LoadImage(texturename_front, &fwidth_front, &fheight_front, &rfmt_front, &malloced_front);
+		front_data = Image_LoadImageFrom(texturename_front, min_path_id, &fwidth_front, &fheight_front, &rfmt_front, &malloced_front);
 	}
 
 	if (back_data && front_data) // If both textures loaded successfully
 	{
-		mt->gltexture = solidskytexture = TexMgr_LoadImage(mod, texturename_back, fwidth_back, fheight_back, rfmt_back, back_data, texturename_back, 0, TEXPREF_NONE);
-		mt->fullbright = alphaskytexture = TexMgr_LoadImage(mod, texturename_front, fwidth_front, fheight_front, rfmt_front, front_data, texturename_front, 0, TEXPREF_ALPHA);
+		mt->gltexture = solidskytexture = TexMgr_LoadImage(mod, texturename_back, fwidth_back, fheight_back, rfmt_back, back_data, texturename_back, 0, TEXPREF_NONE | strict);
+		mt->fullbright = alphaskytexture = TexMgr_LoadImage(mod, texturename_front, fwidth_front, fheight_front, rfmt_front, front_data, texturename_front, 0, TEXPREF_ALPHA | strict);
 
 		// fast-sky colour: average the external front if its pixels are addressable,
 		// otherwise (compressed DDS etc.) fall back to the BSP miptex using the
@@ -2156,7 +2159,7 @@ static void Sky_LoadSkyBoxInternal (const char *name, qboolean quiet) // woods #
 
 	//load textures
 	mark = Hunk_LowMark ();
-	if (TexMgr_ParallelWorkers () > 1 && Image_PrefetchBegin ())
+	if (TexMgr_ParallelWorkers () > 1 && Image_PrefetchBegin (0))
 	{	// decode the faces side by side rather than one after another
 		prefetching = true;
 		for (i = 0; i < 6; i++)

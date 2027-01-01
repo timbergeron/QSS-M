@@ -52,10 +52,12 @@ typedef unsigned char byte;typedef int qboolean;typedef float vec3_t[3];typedef 
 #define CHECK(c,m) do {if(!(c)){puts("FAIL: " m);exit(1);}}while(0)
 typedef struct {int type;} color_t;
 typedef struct gltexture_s {
+ unsigned int source_min_path_id;
  void *owner;char name[80],source_file[80];int source_width,source_height,source_format,source_offset,source_crc,width,height,flags;
  color_t shirt,pants;int itemcolor_valid;vec3_t itemcolor;
 } gltexture_t;
 typedef struct {void *owner;const char *name,*source_file;unsigned int width,height,format,source_offset,flags;const byte *data;gltexture_t **destination;} texmgr_loadjob_t;
+static unsigned int TexMgr_MinPathID(const void *owner,unsigned int flags) {(void)owner;(void)flags;return 0;}
 static gltexture_t texture;
 static int worker_phase,worker_samples,commit_samples;
 static const int gl_alpha_format=7,gl_solid_format=8;

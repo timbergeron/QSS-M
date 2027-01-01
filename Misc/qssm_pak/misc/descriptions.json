@@ -1,8 +1,8 @@
 {
  "schema": 1,
  "source": "https://docs.google.com/spreadsheets/d/1ubOuromaXpZonfL-eJ-KA7q-xSRiBBuSvxahzF-uFOY/gviz/tq?tqx=out:csv&sheet=All",
- "generated_at": 1798407881,
- "digest": "5612d42445bb8b1bbb803a4d3a1aea7961e818b0e775f2baa93f97c45403813a",
+ "generated_at": 1798834432,
+ "digest": "865fb04bdbad21a7361c85f9d123cf6d1d63b14c0b61f6ab353923a00afa3d54",
  "entries": [
   {
    "name": "+altmodifier",
@@ -1976,6 +1976,11 @@
    "name": "gl_load24bit_skins",
    "short": "Loads external player skins such as player.mdl_0. Set to 0 to skip them",
    "long": "If player skins in textures as player.mdl_0 they auto load, toggle this to stop loading"
+  },
+  {
+   "name": "gl_load24bit_strict",
+   "short": "Keeps replacement textures in id1 off maps and models that belong to a mod",
+   "long": "With 1, replacement images for maps, other BSP models, MDL skins and sprites are only used if they come from the same game directory as the file they replace, or a higher-priority one. id1's maps keep id1's textures while a mod is running. Ammo and health boxes, skyboxes, the HUD, and MD3, IQM and MD5 skins are not affected"
   },
   {
    "name": "gl_loadlitfiles",

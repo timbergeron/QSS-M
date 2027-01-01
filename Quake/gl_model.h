@@ -699,6 +699,7 @@ void Mod_ReloadLighting (void);
 void	*Mod_Extradata (qmodel_t *mod);	// handles caching
 void	Mod_TouchModel (const char *name);
 qboolean Mod_CalcBSPFileSurfaceAreas (const char *path, map_surface_areas_t *areas);
+unsigned int Mod_TextureStrictFlag (const qmodel_t *mod);
 qboolean Mod_FindExternalEntFile (const char *bspname, unsigned int entcrc, char *out, size_t outsize, unsigned int *path_id);
 
 mleaf_t *Mod_PointInLeaf (vec3_t p, qmodel_t *model);

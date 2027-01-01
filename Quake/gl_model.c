@@ -54,7 +54,8 @@ static qboolean mod_lighting_reload_pending;
 static unsigned int mod_lighting_generation;
 static unsigned int mod_texture_changes;
 enum { MOD_CHANGE_24BIT = 1, MOD_CHANGE_HUD = 2, MOD_CHANGE_FASTTURB = 4,
-	MOD_CHANGE_SIZE = 8, MOD_CHANGE_REPLACEMENTS = 16 };
+	MOD_CHANGE_SIZE = 8, MOD_CHANGE_REPLACEMENTS = 16,
+	MOD_CHANGE_STRICT = 32 };
 static void Mod_LightingChanged (cvar_t *var)
 {
 	if (host_initialized && !isDedicated)
@@ -62,13 +63,14 @@ static void Mod_LightingChanged (cvar_t *var)
 }
 static void Mod_TextureModeChanged (cvar_t *var)
 {
-	extern cvar_t gl_load24bit;
+	extern cvar_t gl_load24bit, gl_load24bit_strict;
 	if (host_initialized && !isDedicated)
 	{
 		mod_texture_reload_pending = true;
 		mod_texture_changes |= var == &gl_load24bit ? MOD_CHANGE_24BIT :
+			var == &gl_load24bit_strict ? MOD_CHANGE_STRICT :
 			var == &r_fastturb ? MOD_CHANGE_FASTTURB : MOD_CHANGE_HUD;
-		if (var == &gl_load24bit || var == &r_fastturb)
+		if (var == &gl_load24bit || var == &gl_load24bit_strict || var == &r_fastturb)
 			mod_model_texture_reload_pending = true;
 	}
 }
@@ -101,6 +103,7 @@ static cvar_t	external_ents = {"external_ents", "1", CVAR_ARCHIVE};
 static cvar_t	external_ents_dir = {"external_ents_dir", "", CVAR_ARCHIVE};
 static cvar_t   external_lits_dir = {"external_lits_dir", "", CVAR_ARCHIVE}; // woods #litdir
 cvar_t	gl_load24bit = {"gl_load24bit", "1", CVAR_ARCHIVE};
+cvar_t	gl_load24bit_strict = {"gl_load24bit_strict", "0", CVAR_ARCHIVE};	// don't let id1's replacement textures into a mod's own maps and models
 static cvar_t	mod_retain_textures = {"mod_retain_textures", "1", CVAR_NONE};	// tb -- keep item model textures across maps
 static cvar_t	mod_ignorelmscale = {"mod_ignorelmscale", "0"};
 static cvar_t	mod_lightscale_broken = {"mod_lightscale_broken", "1"};	//match vanilla's brokenness bug with dlights and scaled textures. decoupled_lm bypasses this obviously buggy setting because zomgletmefixstuffffs
@@ -195,6 +198,8 @@ void Mod_Init (void)
 	Cvar_SetCompletion (&external_lits_dir, &Con_MapsSubdir_Completion_f); // woods #iwtabcomplete
 	Cvar_RegisterVariable (&gl_load24bit);
 	Cvar_SetCallback (&gl_load24bit, Mod_TextureModeChanged);
+	Cvar_RegisterVariable (&gl_load24bit_strict);
+	Cvar_SetCallback (&gl_load24bit_strict, Mod_TextureModeChanged);
 	Cvar_RegisterVariable (&mod_retain_textures);
 	Cvar_RegisterVariable (&r_replacemodels);
 	Cvar_SetCallback (&r_replacemodels, Mod_ReplacementModelsChanged);
@@ -480,6 +485,36 @@ static byte *Mod_LeafVisData (int visofs)
 
 /*
 ===================
+Mod_TextureStrictFlag
+
+With gl_load24bit_strict, a model's replacement images have to come from its
+own game directory or a higher one, the rule .lit and .ent files follow. An
+id1 texture pack then still covers id1's maps while a mod is running, but not
+the mod's own. Returns TEXPREF_STRICTPATH if that applies to this model.
+===================
+*/
+unsigned int Mod_TextureStrictFlag (const qmodel_t *mod)
+{
+	char base[MAX_QPATH];
+
+	if (!gl_load24bit_strict.value)
+		return 0;
+	if (!q_strncasecmp (mod->name, "maps/b_", 7))
+	{	// ammo and health boxes are id's in nearly every mod, so packs for them carry over
+		COM_FileBase (mod->name, base, sizeof(base));
+		if (isSpecialMap (base))
+			return 0;
+	}
+	return TEXPREF_STRICTPATH;
+}
+
+static unsigned int Mod_TextureMinPathID (const qmodel_t *mod)
+{
+	return Mod_TextureStrictFlag (mod) ? mod->path_id : 0;
+}
+
+/*
+===================
 Mod_RetainTextures -- tb
 
 The small external brush models (ammo boxes, health, ...) load the same
@@ -495,7 +530,8 @@ static int Mod_RetainSignature (void)
 {
 	/* Compare image selection, not numeric spelling or preparation policy. */
 	return (!gl_load24bit.value ? 0 : gl_load24bit.value == 2 ? 2 : 1) |
-		(r_fastturb.value ? 4 : 0);
+		(r_fastturb.value ? 4 : 0) |
+		(gl_load24bit.value && gl_load24bit_strict.value ? 8 : 0);
 }
 
 static qboolean Mod_RetainTextures (qmodel_t *mod)
@@ -2242,7 +2278,7 @@ static qboolean Mod_PrefetchTextureImages (const dmiptexlump_t *m, const size_t 
 	char name[17];
 	int i;
 
-	if (isDedicated || gl_load24bit.value != 1 || TexMgr_ParallelWorkers () <= 1 || !Image_PrefetchBegin ())
+	if (isDedicated || gl_load24bit.value != 1 || TexMgr_ParallelWorkers () <= 1 || !Image_PrefetchBegin (Mod_TextureMinPathID (loadmodel)))
 		return false;
 
 	COM_StripExtension (loadmodel->name + 5, mapname, sizeof(mapname));
@@ -2329,6 +2365,8 @@ static void Mod_UploadBrushTexture (texture_t *tx, mod_texture_batch_t *batch, q
 	enum srcformat fmt = tx->source_format;
 	unsigned int imgwidth = tx->source_width, imgheight = tx->source_height;
 	unsigned int imgpixels = imgwidth * imgheight;
+	const unsigned int strict = Mod_TextureStrictFlag (loadmodel);
+	const unsigned int min_path_id = Mod_TextureMinPathID (loadmodel);
 
 	if (!q_strncasecmp(tx->name,"sky",3)) //sky texture //also note -- was Q_strncmp, changed to match qbsp
 	{
@@ -2354,20 +2392,20 @@ static void Mod_UploadBrushTexture (texture_t *tx, mod_texture_batch_t *batch, q
 
 		if (gl_load24bit.value == 2) // woods #load24bit2
 		{
-			data = /*!gl_load24bit.value ? NULL : */Image_LoadImage(filename, &fwidth, &fheight, &rfmt, &malloced); // woods load water
+			data = /*!gl_load24bit.value ? NULL : */Image_LoadImageFrom (filename, min_path_id, &fwidth, &fheight, &rfmt, &malloced); // woods load water
 			if (!data)
 			{
 				q_snprintf (filename, sizeof(filename), "textures/#%s", tx->name+1);
-				data = /*!gl_load24bit.value ? NULL : */Image_LoadImage (filename, &fwidth, &fheight, &rfmt, &malloced); // woods load water
+				data = /*!gl_load24bit.value ? NULL : */Image_LoadImageFrom (filename, min_path_id, &fwidth, &fheight, &rfmt, &malloced); // woods load water
 			}
 		}
 		else
 		{
-			data = !gl_load24bit.value ? NULL : Image_LoadImage(filename, &fwidth, &fheight, &rfmt, &malloced);
+			data = !gl_load24bit.value ? NULL : Image_LoadImageFrom (filename, min_path_id, &fwidth, &fheight, &rfmt, &malloced);
 			if (!data)
 			{
 				q_snprintf (filename, sizeof(filename), "textures/#%s", tx->name + 1);
-				data = !gl_load24bit.value ? NULL : Image_LoadImage (filename, &fwidth, &fheight, &rfmt, &malloced);
+				data = !gl_load24bit.value ? NULL : Image_LoadImageFrom (filename, min_path_id, &fwidth, &fheight, &rfmt, &malloced);
 			}
 		}
 
@@ -2387,7 +2425,7 @@ static void Mod_UploadBrushTexture (texture_t *tx, mod_texture_batch_t *batch, q
 			if (!tx->liquid_color_valid) // compressed replacement, so go by the map's own pixels
 				Mod_DetectLiquidTexture(tx, fmt, (byte *)(tx+1), imgwidth, imgheight);
 			tx->gltexture = TexMgr_LoadImage (loadmodel, texturename, fwidth, fheight,
-				rfmt, data, filename, 0, TEXPREF_MIPMAP); // woods #watermip
+				rfmt, data, filename, 0, TEXPREF_MIPMAP | strict); // woods #watermip
 		}
 		else //use the texture from the bsp file
 		{
@@ -2434,25 +2472,25 @@ static void Mod_UploadBrushTexture (texture_t *tx, mod_texture_batch_t *batch, q
 			qboolean brushbsp = isSpecialMap(mapname);
 
 			if (brushbsp)
-				data = Image_LoadImage(filename, &fwidth, &fheight, &rfmt, &malloced);
+				data = Image_LoadImageFrom (filename, min_path_id, &fwidth, &fheight, &rfmt, &malloced);
 			else
-				data = (!gl_load24bit.value || gl_load24bit.value == 2) ? NULL : Image_LoadImage(filename, &fwidth, &fheight, &rfmt, &malloced);
+				data = (!gl_load24bit.value || gl_load24bit.value == 2) ? NULL : Image_LoadImageFrom (filename, min_path_id, &fwidth, &fheight, &rfmt, &malloced);
 			if (!data)
 			{
 				q_snprintf(filename, sizeof(filename), "textures/%s", tx->name);
 				if (brushbsp)
-					data = Image_LoadImage(filename, &fwidth, &fheight, &rfmt, &malloced);
+					data = Image_LoadImageFrom (filename, min_path_id, &fwidth, &fheight, &rfmt, &malloced);
 				else
-					data = (!gl_load24bit.value || gl_load24bit.value == 2) ? NULL : Image_LoadImage(filename, &fwidth, &fheight, &rfmt, &malloced);
+					data = (!gl_load24bit.value || gl_load24bit.value == 2) ? NULL : Image_LoadImageFrom (filename, min_path_id, &fwidth, &fheight, &rfmt, &malloced);
 			}
 		}
 		else
 		{
-			data = (!gl_load24bit.value || gl_load24bit.value == 2) ? NULL : Image_LoadImage(filename, &fwidth, &fheight, &rfmt, &malloced);
+			data = (!gl_load24bit.value || gl_load24bit.value == 2) ? NULL : Image_LoadImageFrom (filename, min_path_id, &fwidth, &fheight, &rfmt, &malloced);
 			if (!data)
 			{
 				q_snprintf (filename, sizeof(filename), "textures/#%s", tx->name + 1);
-				data = (!gl_load24bit.value || gl_load24bit.value == 2) ? NULL : Image_LoadImage (filename, &fwidth, &fheight, &rfmt, &malloced);
+				data = (!gl_load24bit.value || gl_load24bit.value == 2) ? NULL : Image_LoadImageFrom (filename, min_path_id, &fwidth, &fheight, &rfmt, &malloced);
 			}
 		}
 
@@ -2474,14 +2512,14 @@ static void Mod_UploadBrushTexture (texture_t *tx, mod_texture_batch_t *batch, q
 					(unsigned int)fheight, rfmt, &malloced);
 				Mod_AddTextureBatchJob (batch, loadmodel, filename,
 					(unsigned int)fwidth, (unsigned int)fheight, rfmt, owned_data,
-					filename, 0, TEXPREF_MIPMAP | extraflags, &tx->gltexture, true, 0);
+					filename, 0, TEXPREF_MIPMAP | extraflags | strict, &tx->gltexture, true, 0);
 				data = NULL;
 			}
 			else
 			{
 				Mod_FlushTextureBatch (batch);
 				tx->gltexture = TexMgr_LoadImage (loadmodel, filename, fwidth, fheight,
-					rfmt, data, filename, 0, TEXPREF_MIPMAP | extraflags );
+					rfmt, data, filename, 0, TEXPREF_MIPMAP | extraflags | strict );
 			}
 
 			//now try to load glow/luma image from the same place
@@ -2491,11 +2529,11 @@ static void Mod_UploadBrushTexture (texture_t *tx, mod_texture_batch_t *batch, q
 			malloced = false;
 			Mod_FreeTextureBatchHunkToMark (batch, mark);
 			q_snprintf (filename2, sizeof(filename2), "%s_glow", filename);
-			data = (!gl_load24bit.value || gl_load24bit.value == 2)?NULL:Image_LoadImage (filename2, &fwidth, &fheight, &rfmt, &malloced);
+			data = (!gl_load24bit.value || gl_load24bit.value == 2)?NULL:Image_LoadImageFrom (filename2, min_path_id, &fwidth, &fheight, &rfmt, &malloced);
 			if (!data)
 			{
 				q_snprintf (filename2, sizeof(filename2), "%s_luma", filename);
-				data = (!gl_load24bit.value || gl_load24bit.value == 2)?NULL:Image_LoadImage (filename2, &fwidth, &fheight, &rfmt, &malloced);
+				data = (!gl_load24bit.value || gl_load24bit.value == 2)?NULL:Image_LoadImageFrom (filename2, min_path_id, &fwidth, &fheight, &rfmt, &malloced);
 			}
 
 			if (data)
@@ -2509,14 +2547,14 @@ static void Mod_UploadBrushTexture (texture_t *tx, mod_texture_batch_t *batch, q
 						(unsigned int)fheight, rfmt, &malloced);
 					Mod_AddTextureBatchJob (batch, loadmodel, filename2,
 						(unsigned int)fwidth, (unsigned int)fheight, rfmt, owned_data,
-						filename2, 0, TEXPREF_MIPMAP | extraflags, &tx->fullbright, true, 0);
+						filename2, 0, TEXPREF_MIPMAP | extraflags | strict, &tx->fullbright, true, 0);
 					data = NULL;
 				}
 				else
 				{
 					Mod_FlushTextureBatch (batch);
 					tx->fullbright = TexMgr_LoadImage (loadmodel, filename2, fwidth, fheight,
-						rfmt, data, filename2, 0, TEXPREF_MIPMAP | extraflags );
+						rfmt, data, filename2, 0, TEXPREF_MIPMAP | extraflags | strict );
 				}
 			}
 		}
@@ -7391,6 +7429,8 @@ static void *Mod_LoadAllSkins (int numskins, daliasskintype_t *pskintype)
 	char			fbr_mask_name[MAX_QPATH]; //johnfitz -- added for fullbright support
 	src_offset_t		offset; //johnfitz
 	unsigned int		texflags = TEXPREF_PAD;
+	const unsigned int	strict = Mod_TextureStrictFlag (loadmodel);
+	const unsigned int	min_path_id = Mod_TextureMinPathID (loadmodel);
 
 	if (numskins < 1 || numskins > MAX_SKINS)
 		Mod_AliasBadFile (va("invalid number of skins (%d)", numskins));
@@ -7443,37 +7483,37 @@ static void *Mod_LoadAllSkins (int numskins, daliasskintype_t *pskintype)
 			enum srcformat fmt = SRC_RGBA;
 			q_snprintf (filename, sizeof(filename), "%s_%i", loadmodel->name, i);
 			if (gl_load24bit.value == 2) // woods #load24bit2
-				data = /*!gl_load24bit.value ? NULL : */Image_LoadImage(filename, &fwidth, &fheight, &fmt, &malloced);
+				data = /*!gl_load24bit.value ? NULL : */Image_LoadImageFrom (filename, min_path_id, &fwidth, &fheight, &fmt, &malloced);
 			else
-				data = !gl_load24bit.value ? NULL : Image_LoadImage(filename, &fwidth, &fheight, &fmt, &malloced);
+				data = !gl_load24bit.value ? NULL : Image_LoadImageFrom (filename, min_path_id, &fwidth, &fheight, &fmt, &malloced);
 			//now load whatever we found
 			if (data) //load external image
 			{
 				pheader->textures[i][0].base = TexMgr_LoadImage (loadmodel, filename, fwidth, fheight,
-					fmt, data, filename, 0, TEXPREF_ALPHA|texflags|TEXPREF_MIPMAP );
+					fmt, data, filename, 0, TEXPREF_ALPHA|texflags|TEXPREF_MIPMAP|strict );
 
 				if (malloced)
 					free(data);
 				Hunk_FreeToLowMark (mark);
 
 				q_snprintf (filename2, sizeof(filename2), "%s_pants", filename);
-				pheader->textures[i][0].lower = TexMgr_LoadImage(loadmodel, filename2, fwidth, fheight, SRC_EXTERNAL, NULL, filename2, 0, TEXPREF_ALLOWMISSING|TEXPREF_MIPMAP);
+				pheader->textures[i][0].lower = TexMgr_LoadImage(loadmodel, filename2, fwidth, fheight, SRC_EXTERNAL, NULL, filename2, 0, TEXPREF_ALLOWMISSING|TEXPREF_MIPMAP|strict);
 
 				q_snprintf (filename2, sizeof(filename2), "%s_shirt", filename);
-				pheader->textures[i][0].upper = TexMgr_LoadImage(loadmodel, filename2, fwidth, fheight, SRC_EXTERNAL, NULL, filename2, 0, TEXPREF_ALLOWMISSING|TEXPREF_MIPMAP);
+				pheader->textures[i][0].upper = TexMgr_LoadImage(loadmodel, filename2, fwidth, fheight, SRC_EXTERNAL, NULL, filename2, 0, TEXPREF_ALLOWMISSING|TEXPREF_MIPMAP|strict);
 
 				//now try to load glow/luma image from the same place
 				q_snprintf (filename2, sizeof(filename2), "%s_glow", filename);
-				data = (!gl_load24bit.value || gl_load24bit.value == 2) ?NULL:Image_LoadImage (filename2, &fwidth, &fheight, &fmt, &malloced); // woods #load24bit2
+				data = (!gl_load24bit.value || gl_load24bit.value == 2) ?NULL:Image_LoadImageFrom (filename2, min_path_id, &fwidth, &fheight, &fmt, &malloced); // woods #load24bit2
 				if (!data)
 				{
 					q_snprintf (filename2, sizeof(filename2), "%s_luma", filename);
-					data = (!gl_load24bit.value || gl_load24bit.value == 2) ?NULL:Image_LoadImage (filename2, &fwidth, &fheight, &fmt, &malloced); // woods #load24bit2
+					data = (!gl_load24bit.value || gl_load24bit.value == 2) ?NULL:Image_LoadImageFrom (filename2, min_path_id, &fwidth, &fheight, &fmt, &malloced); // woods #load24bit2
 				}
 
 				if (data)
 					pheader->textures[i][0].luma = TexMgr_LoadImage (loadmodel, filename2, fwidth, fheight,
-						fmt, data, filename2, 0, TEXPREF_ALPHA|texflags|TEXPREF_MIPMAP );
+						fmt, data, filename2, 0, TEXPREF_ALPHA|texflags|TEXPREF_MIPMAP|strict );
 				else
 					pheader->textures[i][0].luma = NULL;
 
@@ -8242,6 +8282,8 @@ static void Mod_UploadSpriteFrame (mspriteframe_t *pspriteframe, byte *pixels)
 	byte *data = NULL;
 	qboolean malloced = false;
 	int fwidth = 0, fheight = 0, hunkmark;
+	const unsigned int strict = Mod_TextureStrictFlag (loadmodel);
+	const unsigned int min_path_id = Mod_TextureMinPathID (loadmodel);
 	//johnfitz -- image might be padded
 	pspriteframe->smax = (float)width/(float)TexMgr_PadConditional(width);
 	pspriteframe->tmax = (float)height/(float)TexMgr_PadConditional(height);
@@ -8261,16 +8303,16 @@ static void Mod_UploadSpriteFrame (mspriteframe_t *pspriteframe, byte *pixels)
 		// the old flattened name when only one frame can claim it.
 		if (subframe >= 0 &&
 			(size_t)q_snprintf (name, sizeof(name), "%s_%i_%i", loadmodel->name, framenum, subframe) < sizeof(name))
-			data = Image_LoadImage (name, &fwidth, &fheight, &rfmt, &malloced);
+			data = Image_LoadImageFrom (name, min_path_id, &fwidth, &fheight, &rfmt, &malloced);
 		if (!data && legacy_framenum >= 0 &&
 			(size_t)q_snprintf (name, sizeof(name), "%s_%i", loadmodel->name, legacy_framenum) < sizeof(name))
-			data = Image_LoadImage (name, &fwidth, &fheight, &rfmt, &malloced);
+			data = Image_LoadImageFrom (name, min_path_id, &fwidth, &fheight, &rfmt, &malloced);
 
 		if (data)
 		{
 			pspriteframe->gltexture =
 				TexMgr_LoadImage(loadmodel, name, fwidth, fheight, rfmt,
-					data, name, 0, TEXPREF_PAD | TEXPREF_NOPICMIP | TEXPREF_LINEAR | TEXPREF_ALPHA);
+					data, name, 0, TEXPREF_PAD | TEXPREF_NOPICMIP | TEXPREF_LINEAR | TEXPREF_ALPHA | strict);
 
 			//the replacement can be any resolution, so the padded texcoords must come
 			//from what we actually uploaded, not from the 8bit original. only matters
@@ -8875,6 +8917,8 @@ void Mod_ReloadTextures (void)
 	scr_disabled_for_loading = saved_loading;
 	if (changes & MOD_CHANGE_24BIT)
 		Con_DPrintf ("Textures refreshed: gl_load24bit %g\n", gl_load24bit.value);
+	if (changes & MOD_CHANGE_STRICT)
+		Con_DPrintf ("Textures refreshed: gl_load24bit_strict %g\n", gl_load24bit_strict.value);
 	if (changes & MOD_CHANGE_HUD)
 		Con_DPrintf ("Textures refreshed: gl_load24bit_hud %g\n", gl_load24bit_hud.value);
 	if (changes & MOD_CHANGE_FASTTURB)

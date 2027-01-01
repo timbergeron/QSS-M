@@ -35,11 +35,13 @@ typedef int qboolean;
 #define CHECK(c,m) do {if(!(c)){puts("FAIL: " m);exit(1);}}while(0)
 typedef struct {int type;} color_t;
 typedef struct gltexture_s {
+ unsigned int source_min_path_id;
  struct gltexture_s *next;GLuint texnum;void *owner;char name[80],source_file[80];
  int source_width,source_height,source_format,source_offset,source_crc,width,height,flags;
  color_t shirt,pants;int itemcolor_valid,retained,grass_stored;vec3_t itemcolor;
 } gltexture_t;
 typedef struct {void *owner;const char *name,*source_file;int width,height,format,source_offset,flags;gltexture_t **destination;} texmgr_loadjob_t;
+static unsigned int TexMgr_MinPathID(const void *owner,unsigned int flags) {(void)owner;(void)flags;return 0;}
 typedef struct {unsigned int width,height;size_t offset;} texprep_level_t;
 typedef struct {unsigned int width,height,effective_flags,num_levels;unsigned char *pixels;texprep_level_t levels[2];qboolean itemcolor_valid;vec3_t itemcolor;} texprep_result_t;
 typedef struct {texmgr_loadjob_t *job;texprep_result_t result;unsigned int source_crc;} texprep_jobstate_t;

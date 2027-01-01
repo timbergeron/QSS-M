@@ -32,7 +32,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 extern cvar_t cl_maxpitch; //johnfitz -- variable pitch clamping
 extern cvar_t cl_minpitch; //johnfitz -- variable pitch clamping
 extern cvar_t cl_maxroll;  // configurable roll clamping
-extern cvar_t gl_load24bit; // woods #weaponwheel
+extern cvar_t gl_load24bit, gl_load24bit_strict; // woods #weaponwheel
 
 cvar_t	cl_iDrive = {"cl_iDrive", "1", CVAR_ARCHIVE}; // woods #idrive
 
@@ -2878,7 +2878,7 @@ static qpic_t *Wheel_LoadAxeIcon (void)
 	wheel_axe_model_t mdl;
 	wheel_glpic_t gl;
 	size_t filesize;
-	unsigned int flags;
+	unsigned int flags, path_id = 0;
 	enum srcformat icon_format = SRC_INDEXED;
 	byte *icon_pixels = wheel_axe_icon_pixels;
 
@@ -2886,11 +2886,11 @@ static qpic_t *Wheel_LoadAxeIcon (void)
 		return wheel_axe_icon_pic;
 	wheel_axe_icon_attempted = true;
 
-	model = COM_LoadMallocFile (model_path, NULL);
+	model = COM_LoadMallocFile (model_path, &path_id);
 	if (!model)
 	{
 		model_path = "v_axe.mdl";
-		model = COM_LoadMallocFile (model_path, NULL);
+		model = COM_LoadMallocFile (model_path, &path_id);
 	}
 	if (!model || com_filesize < (qofs_t)sizeof(mdl_t))
 	{
@@ -2916,7 +2916,7 @@ static qpic_t *Wheel_LoadAxeIcon (void)
 		byte *data;
 
 		q_snprintf (filename, sizeof(filename), "%s_0", model_path);
-		data = Image_LoadImage (filename, &fwidth, &fheight, &fmt, &malloced);
+		data = Image_LoadImageFrom (filename, gl_load24bit_strict.value ? path_id : 0, &fwidth, &fheight, &fmt, &malloced);
 		if (data && fmt == SRC_RGBA &&
 			Wheel_BuildAxeIconPixels (&mdl, data, fwidth, fheight, true, wheel_axe_icon_rgba_pixels))
 		{

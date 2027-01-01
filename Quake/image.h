@@ -34,12 +34,15 @@ byte *Image_LoadLMP (fshandle_t *f, int *width, int *height, enum srcformat *fmt
 //Image_LoadImage may return hunk- or heap-allocated data. If *malloced is true,
 //the caller must release the result with free().
 byte *Image_LoadImage (const char *name, int *width, int *height, enum srcformat *fmt, qboolean *malloced);
+//As above, but leaves out game directories with a path_id below min_path_id.
+byte *Image_LoadImageFrom (const char *name, unsigned int min_path_id, int *width, int *height, enum srcformat *fmt, qboolean *malloced);
 
 //Decodes the named replacement textures in parallel ahead of the Image_LoadImage calls that follow.
 //Queue each texture in the order it will be requested: its primary name, then the fallback tried
 //if the primary is missing. End the prefetch when the batch of requests is done.
 //Begin returns false if a prefetch is already under way, which its owner will end.
-qboolean Image_PrefetchBegin (void);
+//Only requests with the same min_path_id are answered from it.
+qboolean Image_PrefetchBegin (unsigned int min_path_id);
 void Image_PrefetchTexture (const char *primary, const char *fallback);
 void Image_PrefetchImage (const char *name);	//a single image, with no fallback or glow variants
 void Image_PrefetchEnd (void);

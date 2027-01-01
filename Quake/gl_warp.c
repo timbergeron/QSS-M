@@ -379,6 +379,8 @@ void R_TeleportLoadNormal (qmodel_t *model, texture_t *texture, enum srcformat f
 	qboolean malloced = false;
 	enum srcformat fmt = SRC_RGBA;
 	byte *external = NULL;
+	const unsigned int strict = Mod_TextureStrictFlag(model);
+	const unsigned int min_path_id = strict ? model->path_id : 0;
 
 	/* Honor the same replacement normal-map name as FTE. */
 	mark = Hunk_LowMark();
@@ -386,16 +388,16 @@ void R_TeleportLoadNormal (qmodel_t *model, texture_t *texture, enum srcformat f
 	if (gl_load24bit.value)
 	{
 		q_snprintf(name, sizeof(name), "textures/%s/#%s_norm", mapname, texture->name + 1);
-		external = Image_LoadImage(name, &w, &h, &fmt, &malloced);
+		external = Image_LoadImageFrom(name, min_path_id, &w, &h, &fmt, &malloced);
 		if (!external)
 		{
 			q_snprintf(name, sizeof(name), "textures/#%s_norm", texture->name + 1);
-			external = Image_LoadImage(name, &w, &h, &fmt, &malloced);
+			external = Image_LoadImageFrom(name, min_path_id, &w, &h, &fmt, &malloced);
 		}
 	}
 	if (external)
 		texture->tele_normal = TexMgr_LoadImage(model, name, w, h, fmt, external,
-			name, 0, TEXPREF_LINEAR | TEXPREF_NOPICMIP);
+			name, 0, TEXPREF_LINEAR | TEXPREF_NOPICMIP | strict);
 	if (malloced)
 		free(external);
 	Hunk_FreeToLowMark(mark);

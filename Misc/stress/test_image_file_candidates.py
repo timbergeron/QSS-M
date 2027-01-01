@@ -114,7 +114,7 @@ static int Sys_FileType(const char *s) {
 static void put(const char *path,const char *s) { FILE *f=fopen(path,"wb"); CHECK(f,"write fixture"); fputs(s,f); fclose(f); }
 static void expect(const char *const *names,int n,int index,int byte,unsigned int path) {
     fshandle_t f; unsigned int id=999;
-    int got=COM_FOpenFileCandidates(names,n,&f,&id);
+    int got=COM_FOpenFileCandidates(names,n,&f,&id,0);
     CHECK(got==index,"candidate order"); CHECK(FS_IsOpen(&f),"successful open");
     CHECK(FS_fgetc(&f)==byte,"winning mount contents"); CHECK(id==path,"winning path id"); FS_fclose(&f);
 }
@@ -133,7 +133,7 @@ int main(void) {
     snprintf(namesbuf[n],MAX_OSPATH,"%s.lmp",stems[0]); names[n]=namesbuf[n]; n++;
     /* textures/ exists, so the basename fallback still probes each file. */
     type_calls=0;
-    CHECK(COM_FOpenFileCandidates(names,n,&f,&id)==-1 && !FS_IsOpen(&f),"missing image");
+    CHECK(COM_FOpenFileCandidates(names,n,&f,&id,0)==-1 && !FS_IsOpen(&f),"missing image");
     CHECK(com_filesize==-1 && !file_from_pak && id==123,"miss state matches ordinary find");
     CHECK(type_calls<=28,"missing parent suffix searches must share filesystem probes");
     /* Files that appear after a batch, including a newly-created parent, are visible. */
@@ -143,31 +143,46 @@ int main(void) {
     { const char *c[]={"textures/order.dds","textures/order.png"};
       put("low/textures/order.dds","L"); put("high/textures/order.png","H");
       expect(c,2,0,'L',1); put("high/textures/order.dds","U"); expect(c,2,0,'U',2); }
+    /* A floor leaves out lower game directories: the mod's PNG beats id1's DDS,
+     * an id1-only image is a miss, and a path_id equal to the floor is allowed. */
+    { const char *c[]={"textures/floor.dds","textures/floor.png"};
+      put("low/textures/floor.dds","L"); put("high/textures/floor.png","H");
+      CHECK(COM_FOpenFileCandidates(c,2,&f,&id,0)==0 && id==1,"no floor keeps format order"); FS_fclose(&f);
+      CHECK(COM_FOpenFileCandidates(c,2,&f,&id,1)==0 && id==1,"equal path id allowed"); FS_fclose(&f);
+      CHECK(COM_FOpenFileCandidates(c,2,&f,&id,2)==1 && id==2 && FS_fgetc(&f)=='H',"mod image under a lower format"); FS_fclose(&f);
+      CHECK(COM_FOpenFileCandidates(c,1,&f,NULL,2)==-1 && !FS_IsOpen(&f) && com_filesize==-1,"lower-only image is a miss"); }
+    { const char *c[]={"textures/start/pack.png"};
+      CHECK(COM_FOpenFileCandidates(c,1,&f,NULL,8)==-1,"floor applies to PACK files");
+      CHECK(COM_FOpenFileCandidates(c,1,&f,NULL,4)==0,"PACK at the floor"); FS_fclose(&f); }
+    /* id1's per-map folder must not hide the mod's general texture of that name. */
+    mkdir_one("low/textures/start"); put("low/textures/start/clash.tga","L"); put("high/textures/clash.png","H");
+    CHECK(Image_Locate("textures/start/clash",0,&f)==IMG_TGA && FS_fgetc(&f)=='L',"unfiltered map folder wins"); FS_fclose(&f);
+    CHECK(Image_Locate("textures/start/clash",2,&f)==IMG_PNG && FS_fgetc(&f)=='H',"filtered map folder falls through"); FS_fclose(&f);
     /* PACK hits are not filtered by the absence of a loose parent directory. */
     { const char *c[]={"textures/start/pack.dds","textures/start/pack.png"};
       expect(c,2,1,'P',4); CHECK(file_from_pak,"PACK origin retained"); }
     /* Invalid member lengths cannot produce a bounded stream. */
     { const char *c[]={"textures/start/pack.png"};
-      entry.filelen=-1; CHECK(COM_FOpenFileCandidates(c,1,&f,NULL)==-1 && !FS_IsOpen(&f),"invalid archive bounds"); entry.filelen=1; }
+      entry.filelen=-1; CHECK(COM_FOpenFileCandidates(c,1,&f,NULL,0)==-1 && !FS_IsOpen(&f),"invalid archive bounds"); entry.filelen=1; }
     /* Empty files count as a successful open, just like COM_FOpenFile. */
     { const char *c[]={"textures/empty.png"}; put("high/textures/empty.png","");
       expect(c,1,0,EOF,2); CHECK(com_filesize==0,"zero length retained"); }
     /* Existing parents never cache a missing filename across searches. */
-    { const char *c[]={"textures/later.png"}; CHECK(COM_FOpenFileCandidates(c,1,&f,NULL)==-1,"absent existing-parent file");
+    { const char *c[]={"textures/later.png"}; CHECK(COM_FOpenFileCandidates(c,1,&f,NULL,0)==-1,"absent existing-parent file");
       put("high/textures/later.png","N"); expect(c,1,0,'N',2); }
     /* A load scope shares missing-parent probes across searches, then forgets them. */
     { const char *c[]={"scoped/a.png"}, *d[]={"scoped/b.png"}; int before;
       COM_BeginLoadCache();
-      CHECK(COM_FOpenFileCandidates(c,1,&f,NULL)==-1 && !FS_IsOpen(&f),"scoped miss");
+      CHECK(COM_FOpenFileCandidates(c,1,&f,NULL,0)==-1 && !FS_IsOpen(&f),"scoped miss");
       before=type_calls;
-      CHECK(COM_FOpenFileCandidates(d,1,&f,NULL)==-1 && !FS_IsOpen(&f),"second scoped miss");
+      CHECK(COM_FOpenFileCandidates(d,1,&f,NULL,0)==-1 && !FS_IsOpen(&f),"second scoped miss");
       CHECK(type_calls==before,"missing parent probed once per load scope");
       COM_EndLoadCache();
       mkdir_one("high/scoped"); put("high/scoped/b.png","S"); expect(d,1,0,'S',2); }
     /* A directory created during a load (Sys_mkdir invalidates) is seen in the same scope. */
     { const char *c[]={"madenow/x.png"};
       COM_BeginLoadCache();
-      CHECK(COM_FOpenFileCandidates(c,1,&f,NULL)==-1,"miss before the directory exists");
+      CHECK(COM_FOpenFileCandidates(c,1,&f,NULL,0)==-1,"miss before the directory exists");
       mkdir_one("high/madenow"); put("high/madenow/x.png","M"); COM_MarkLoadCacheStale(); /* what Sys_mkdir does, from any thread */
       CHECK(com_dircache_depth==1,"invalidation keeps the load scope open");
       expect(c,1,0,'M',2);
@@ -175,41 +190,41 @@ int main(void) {
     /* Host_Error unwinds past open scopes; aborting must leave none behind. */
     { const char *c[]={"aborted/x.png"};
       COM_BeginLoadCache(); COM_BeginLoadCache();
-      CHECK(COM_FOpenFileCandidates(c,1,&f,NULL)==-1,"miss inside aborted scope");
+      CHECK(COM_FOpenFileCandidates(c,1,&f,NULL,0)==-1,"miss inside aborted scope");
       COM_AbortLoadCache(); CHECK(!com_dircache_depth && !com_dircache_count,"abort drops cache");
       mkdir_one("high/aborted"); put("high/aborted/x.png","A"); expect(c,1,0,'A',2); }
     /* A bounded cache must gracefully fall back when more parents are requested. */
     for(i=0;i<95;i++) { snprintf(namesbuf[i],MAX_OSPATH,"absent%d/file.png",i); names[i]=namesbuf[i]; }
     names[95]="textures/order.png"; expect(names,96,95,'H',2);
     /* Shareware directory restrictions are still enforced. */
-    registered.value=0; CHECK(COM_FOpenFileCandidates(names,96,&f,NULL)==-1 && !FS_IsOpen(&f),"shareware loose restrictions");
+    registered.value=0; CHECK(COM_FOpenFileCandidates(names,96,&f,NULL,0)==-1 && !FS_IsOpen(&f),"shareware loose restrictions");
     /* PACK lookup remains available under those same restrictions. */
     { const char *c[]={"textures/start/pack.png"}; expect(c,1,0,'P',4); }
     registered.value=1;
     /* Exercise Image_Locate itself, including all aliases and format mappings. */
     put("high/textures/start/formats.jpeg","J");
     put("high/textures/start/formats.jpg","j");
-    CHECK(Image_Locate("textures/start/formats",&f)==IMG_JPEG,"jpeg before jpg");
+    CHECK(Image_Locate("textures/start/formats",0,&f)==IMG_JPEG,"jpeg before jpg");
     CHECK(!strcmp(loadfilename,"textures/start/formats.jpeg") && FS_fgetc(&f)=='J',"located name and stream");
     FS_fclose(&f); put("high/textures/start/formats.dds","D");
-    CHECK(Image_Locate("textures/start/formats",&f)==IMG_DDS,"DDS priority retained"); FS_fclose(&f);
+    CHECK(Image_Locate("textures/start/formats",0,&f)==IMG_DDS,"DDS priority retained"); FS_fclose(&f);
     mkdir_one("high/textures/textures"); mkdir_one("high/textures/textures/start");
     put("high/textures/textures/start/prefix.png","T");
     put("high/textures/prefix.dds","B");
-    CHECK(Image_Locate("textures/start/prefix",&f)==IMG_PNG,"prefix before basename fallback");
+    CHECK(Image_Locate("textures/start/prefix",0,&f)==IMG_PNG,"prefix before basename fallback");
     CHECK(!strcmp(loadfilename,"textures/textures/start/prefix.png") && FS_fgetc(&f)=='T',"prefixed winner"); FS_fclose(&f);
     put("high/textures/onlybase.pcx","C");
-    CHECK(Image_Locate("textures/start/onlybase",&f)==IMG_PCX && FS_fgetc(&f)=='C',"basename fallback retained"); FS_fclose(&f);
+    CHECK(Image_Locate("textures/start/onlybase",0,&f)==IMG_PCX && FS_fgetc(&f)=='C',"basename fallback retained"); FS_fclose(&f);
     put("high/plain.lmp","L");
-    CHECK(Image_Locate("plain",&f)==IMG_LMP && FS_fgetc(&f)=='L',"original LMP last resort"); FS_fclose(&f);
+    CHECK(Image_Locate("plain",0,&f)==IMG_LMP && FS_fgetc(&f)=='L',"original LMP last resort"); FS_fclose(&f);
     mkdir_one("high/progs"); put("high/progs/player.mdl_0.png","S");
     gl_load24bit_skins.value=0;
-    CHECK(Image_Locate("progs/player.mdl_0",&f)==IMG_NONE && !FS_IsOpen(&f),"disabled player skins");
+    CHECK(Image_Locate("progs/player.mdl_0",0,&f)==IMG_NONE && !FS_IsOpen(&f),"disabled player skins");
     CHECK(!strcmp(loadfilename,"progs/player.mdl_0.lmp"),"last attempted name on miss");
     gl_load24bit_skins.value=1;
-    CHECK(Image_Locate("progs/player.mdl_0",&f)==IMG_PNG && FS_fgetc(&f)=='S',"enabled player skins"); FS_fclose(&f);
+    CHECK(Image_Locate("progs/player.mdl_0",0,&f)==IMG_PNG && FS_fgetc(&f)=='S',"enabled player skins"); FS_fclose(&f);
     mkdir_one("high/textures/portable"); put("high/textures/portable/name.png","B");
-    CHECK(Image_Locate("textures/portable\\name",&f)==IMG_PNG && FS_fgetc(&f)=='B',"backslash normalized to a path separator"); FS_fclose(&f);
+    CHECK(Image_Locate("textures/portable\\name",0,&f)==IMG_PNG && FS_fgetc(&f)=='B',"backslash normalized to a path separator"); FS_fclose(&f);
     puts("PASS: candidate priority, PACK and loose precedence, miss state, empty files, newly-added files, load scopes, creation during a load and abort, bounded cache, shareware restrictions, and probe budget");
     return 0;
 }
