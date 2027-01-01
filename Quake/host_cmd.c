@@ -11974,46 +11974,39 @@ static void Give_SetAmmo (give_ammo_t ammo, int amt)
 
 static void Give_SetArmor (int amt, qboolean has_amount, const char *color)
 {
-	if (color && !has_amount)
-		amt = 0;
-
-	amt = q_max(amt, 0);
+	static const int defaults[] = {100, 150, 200};
+	static const float types[] = {0.3f, 0.6f, 0.8f};
+	int tier;
 
 	if (color && !q_strcasecmp(color, "red"))
-	{
-		sv_player->v.armortype = 0.8f;
-		amt = q_max(amt, 200);
-	}
+		tier = 2;
 	else if (color && !q_strcasecmp(color, "yellow"))
-	{
-		sv_player->v.armortype = 0.6f;
-		amt = q_max(amt, 150);
-	}
+		tier = 1;
 	else if (color && !q_strcasecmp(color, "green"))
-	{
-		sv_player->v.armortype = 0.3f;
-		amt = q_max(amt, 100);
-	}
+		tier = 0;
 	else
-	{
-		if (amt > 150)
-			sv_player->v.armortype = 0.8f;
-		else if (amt > 100)
-			sv_player->v.armortype = 0.6f;
-		else
-			sv_player->v.armortype = 0.3f;
-	}
+		tier = amt > 150 ? 2 : amt > 100 ? 1 : 0;
 
+	amt = color && !has_amount ? defaults[tier] : q_max(amt, 0);
 	sv_player->v.armorvalue = amt;
-	sv_player->v.items = (unsigned)sv_player->v.items & ~(unsigned)(IT_ARMOR1 | IT_ARMOR2 | IT_ARMOR3);
-	if (sv_player->v.armortype == 0.8f)
-		Give_AddItem(IT_ARMOR3);
-	else if (sv_player->v.armortype == 0.6f)
-		Give_AddItem(IT_ARMOR2);
-	else
-		Give_AddItem(IT_ARMOR1);
+	sv_player->v.armortype = amt ? types[tier] : 0;
 
-	SV_StartSound(sv_player, NULL, 0, "items/armor1.wav", 255, 1.0f);
+	if (rogue)
+	{
+		// Rogue uses the normal armor bits for weapons. SV sends items2 shifted left by 23.
+		eval_t *items2 = GetEdictFieldValue(sv_player, qcvm->extfields.items2);
+		const unsigned mask = (RIT_ARMOR1 | RIT_ARMOR2 | RIT_ARMOR3) >> 23;
+		if (items2)
+			items2->_float = ((unsigned)items2->_float & ~mask) | (amt ? (RIT_ARMOR1 >> 23) << tier : 0);
+	}
+	else
+	{
+		const unsigned mask = IT_ARMOR1 | IT_ARMOR2 | IT_ARMOR3;
+		sv_player->v.items = ((unsigned)sv_player->v.items & ~mask) | (amt ? IT_ARMOR1 << tier : 0);
+	}
+
+	if (amt)
+		SV_StartSound(sv_player, NULL, 0, "items/armor1.wav", 255, 1.0f);
 }
 
 static void Give_SetBaseWeapons (int ammo)
