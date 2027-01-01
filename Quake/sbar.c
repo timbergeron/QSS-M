@@ -2870,6 +2870,7 @@ static void Sbar_DrawInternal (qboolean standalone_scores)
 		Sbar_SortFrags (false);
 		G_VECTORSET(OFS_PARM0, vid.width/s, vid.height/s, 0);
 		G_FLOAT(OFS_PARM1) = sb_showscores;
+		FRAMECAPTURE_BEGIN (FC_CSQC_DRAW);
 		PR_ExecuteProgram(cl.qcvm.extfuncs.CSQC_DrawHud);
 		if (cl.qcvm.extfuncs.CSQC_DrawScores)
 		{
@@ -2880,6 +2881,7 @@ static void Sbar_DrawInternal (qboolean standalone_scores)
 		}
 		else
 			deathmatchoverlay = (sb_showscores || cl.stats[STAT_HEALTH] <= 0);
+		FRAMECAPTURE_END ();
 		PR_SwitchQCVM(NULL);
 		glDisable (GL_BLEND);
 		glEnable (GL_ALPHA_TEST);
@@ -3692,7 +3694,9 @@ static void Sbar_DrawCSQCScores (void)
 	Sbar_SortFrags (false);
 	G_VECTORSET(OFS_PARM0, vid.width/s, vid.height/s, 0);
 	G_FLOAT(OFS_PARM1) = sb_showscores;
+	FRAMECAPTURE_BEGIN (FC_CSQC_DRAW);
 	PR_ExecuteProgram(cl.qcvm.extfuncs.CSQC_DrawScores);
+	FRAMECAPTURE_END ();
 	PR_SwitchQCVM(NULL);
 	glDisable (GL_BLEND);
 	glEnable (GL_ALPHA_TEST);

@@ -48,6 +48,7 @@ From [Ironwail](https://github.com/andrei-drexler/ironwail) by Andrei Drexler, a
 - Easier command discovery with `find`/apropos behavior improvements
 - Updated `version` command output
 - `imagelist` and `imagedump` filtering
+- Per-frame timing capture with `framecapture`, for finding stutters and comparing builds ([details](Misc/performance/framecapture.md))
 
 **Menus, Servers, and Map Browsing**
 

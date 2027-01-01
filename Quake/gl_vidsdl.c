@@ -2960,7 +2960,9 @@ void GL_EndRendering (void)
 
 	if (!scr_skipupdate)
 	{
+		FRAMECAPTURE_BEGIN (FC_SWAP);
 		SDL_GL_SwapWindow(draw_context);
+		FRAMECAPTURE_END ();
 		if ((int)gl_finish.value == 2 && !cls.demoplayback && !cls.timedemo)
 		{
 			if (vid_vsync.value || vid_vsync_applied)
@@ -2973,12 +2975,16 @@ void GL_EndRendering (void)
 			}
 			else if (GL_FenceSyncFunc && GL_ClientWaitSyncFunc && GL_DeleteSyncFunc)
 			{
-				GLsync sync = GL_FenceSyncFunc (GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+				GLsync sync;
+
+				FRAMECAPTURE_BEGIN (FC_FENCE);
+				sync = GL_FenceSyncFunc (GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 				if (sync)
 				{
 					GL_ClientWaitSyncFunc (sync, GL_SYNC_FLUSH_COMMANDS_BIT, 50000000ULL);
 					GL_DeleteSyncFunc (sync);
 				}
+				FRAMECAPTURE_END ();
 			}
 			else
 			{
@@ -2987,7 +2993,9 @@ void GL_EndRendering (void)
 					Con_Printf ("gl_finish 2: GL sync objects unavailable, falling back to glFinish\n");
 					gl_finish_fence_warned = true;
 				}
+				FRAMECAPTURE_BEGIN (FC_FENCE);
 				glFinish ();
+				FRAMECAPTURE_END ();
 			}
 		}
 	}

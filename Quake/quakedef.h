@@ -312,6 +312,7 @@ typedef struct
 #include "protocol.h"
 #include "net.h"
 #include "netgraph.h" // woods #netgraph
+#include "framecapture.h" // woods #framecapture
 #include "descriptions.h"
 
 #include "cmd.h"

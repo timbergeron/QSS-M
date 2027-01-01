@@ -10350,10 +10350,12 @@ void SCR_UpdateScreen (void)
 		R_SetSceneFBOCleared (false); // CSQC may draw 2D before calling renderscene
 		PR_CSQC_BeginRenderFrame ();
 
+		FRAMECAPTURE_BEGIN (FC_CSQC_DRAW);
 		if (cls.signon == SIGNONS||!cl.qcvm.extfuncs.CSQC_UpdateViewLoading)
 			PR_ExecuteProgram(cl.qcvm.extfuncs.CSQC_UpdateView);
 		else
 			PR_ExecuteProgram(cl.qcvm.extfuncs.CSQC_UpdateViewLoading);
+		FRAMECAPTURE_END ();
 
 		if (FXAA_Enabled ()) // woods #fxaa
 			FXAA_EndFrame();
@@ -10382,8 +10384,10 @@ void SCR_UpdateScreen (void)
 		if (FXAA_Enabled ()) // woods #fxaa begin FXAA frame for 3D rendering
 			FXAA_BeginFrame();
 
+		FRAMECAPTURE_BEGIN (FC_VIEW3D);
 		V_RenderView ();
 		SCR_RenderPowcam (); // woods #powcam
+		FRAMECAPTURE_END ();
 
 		if (FXAA_Enabled ()) // woods #fxaa end FXAA frame for 3D rendering
 			FXAA_EndFrame();

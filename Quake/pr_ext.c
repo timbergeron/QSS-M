@@ -12006,7 +12006,9 @@ static void PF_cl_renderscene(void)
 		r_refdef.csqc.draw_polygons = (cl.qcvm.extfuncs.CSQC_UpdateView != 0);
 		csqc_mainview = false;
 	}
+	FRAMECAPTURE_BEGIN (FC_VIEW3D);
 	R_RenderView();
+	FRAMECAPTURE_END ();
 	memset(&r_refdef.csqc, 0, sizeof(r_refdef.csqc));
 	if (qcvm == &cl.qcvm && r_refdef.drawworld)
 	{

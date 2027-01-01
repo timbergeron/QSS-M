@@ -1131,6 +1131,7 @@ void Host_InitLocal (void)
 	Cmd_AddCommand ("startup", Host_Startup_f); // woods #onload
 	Cmd_AddCommand ("__startupconfigdone", Host_FinishStartupConfig_f);
 	Cmd_AddCommand ("host_cvar_migrate", Host_RunCvarMigrations); // woods #migration
+	FrameCapture_Init (); // woods #framecapture
 	Cmd_AddCommand ("netfps_probe", Host_NetfpsProbe_f);
 	{
 		cmd_function_t *netfps_probe_cmd = Cmd_FindCommand ("netfps_probe");
@@ -4561,7 +4562,10 @@ void _Host_Frame (double time)
 	qboolean	remote_wakeup = false;
 
 	if (Host_Setjmp (host_abortserver) )
+	{
+		FrameCapture_Unwind ();
 		return;			// something bad happened, or the server disconnected
+	}
 
 // keep the random time dependent
 	rand ();
@@ -4575,6 +4579,7 @@ void _Host_Frame (double time)
 	{
 		int wake = host_last_wait_wake;
 		host_last_wait_wake = 0;
+		FrameCapture_FrameRejected ();
 
 		// JPG - if we're not doing a frame, still check for lagged moves to send // woods #pqlag
 		if (!isDedicated && CL_HasQueuedLagMoves ())
@@ -4592,6 +4597,7 @@ void _Host_Frame (double time)
 	host_last_wait_wake = 0;
 	host_early_wake_streak = 0;
 	host_framestart = Sys_DoubleTime ();
+	FrameCapture_FrameStart (); // woods #framecapture
 	if (!isDedicated && CL_HasQueuedLagMoves ()) // woods #pqlag -- drain due moves on accepted frames too (fixes uncapped FPS overshoot)
 		CL_SendLagMove ();
 	if (!isDedicated) // woods  -- don't call the input functions in dedicated servers (vkquake)
@@ -4599,16 +4605,20 @@ void _Host_Frame (double time)
 		Host_NetfpsProbe_Frame ();
 
 		// get new key events (Sys_SendKeyEvents also runs IN_Commands)
+		FRAMECAPTURE_BEGIN (FC_INPUT);
 		Key_UpdateForDest ();
 		IN_UpdateInputMode ();
 		Sys_SendKeyEvents ();
+		FRAMECAPTURE_END ();
 	}
 
 //check the stdin for commands (dedicated servers)
 	Host_GetConsoleCommands ();
 
 // process console commands
+	FRAMECAPTURE_BEGIN (FC_COMMANDS);
 	Cbuf_Execute ();
+	FRAMECAPTURE_END ();
 
 	if (!isDedicated)
 	{
@@ -4623,7 +4633,9 @@ void _Host_Frame (double time)
 	Con_FlushThreadPrints ();
 	Host_RunDeferredCalls ();	// run main-thread deferred calls (replaces unsafe SDL_AddTimer work)
 
+	FRAMECAPTURE_BEGIN (FC_NET);
 	NET_Poll();
+	FRAMECAPTURE_END ();
 	URI_Frame(); // woods #uri
 	CL_AsyncDownload_Frame();
 
@@ -4661,7 +4673,9 @@ void _Host_Frame (double time)
 
 		if (cl_lowlatency.value > 0 && !sv.active && !cls.demoplayback && cls.state == ca_connected)
 		{
+			FRAMECAPTURE_BEGIN (FC_NET);
 			CL_ReadFromServerPackets (true, true);
+			FRAMECAPTURE_END ();
 			read_before_send = true;
 		}
 
@@ -4670,12 +4684,18 @@ void _Host_Frame (double time)
 			host_net_accumtime >= host_netinterval &&
 			(Sys_HasPendingInput () || IN_HasPendingEvents ()))
 		{
+			FRAMECAPTURE_BEGIN (FC_INPUT);
 			IN_PollPendingEvents ();
+			FRAMECAPTURE_END ();
+			FRAMECAPTURE_BEGIN (FC_COMMANDS);
 			Cbuf_Execute ();
+			FRAMECAPTURE_END ();
 		}
 
 		remote_wakeup = Host_RemoteNetWakeupActive ();
+		FRAMECAPTURE_BEGIN (FC_INPUT);
 		Host_AccumulateInput (remote_wakeup);
+		FRAMECAPTURE_END ();
 	}
 
 	/* A local client signing on would wait for the next tick at every round
@@ -4686,20 +4706,24 @@ void _Host_Frame (double time)
 	//Run the server+networking (client->server->client), at a different rate from everything else
 	if (host_net_accumtime < host_netinterval && signon_steps)
 	{
+		FRAMECAPTURE_BEGIN (FC_SERVER);
 		CL_SendCmd ();
 		PR_SwitchQCVM(&sv.qcvm);
 		SV_RunClientMessages ();
 		SV_SendClientMessages ();
 		SV_ClearDatagram ();
 		PR_SwitchQCVM(NULL);
+		FRAMECAPTURE_END ();
 	}
 	else if (host_net_accumtime < host_netinterval && SV_NeedsSignonPump ())
 	{
+		FRAMECAPTURE_BEGIN (FC_SERVER);
 		PR_SwitchQCVM(&sv.qcvm);
 		SV_RunSignonClientMessages ();
 		if (sv.active)
 			SV_SendSignonMessages ();
 		PR_SwitchQCVM(NULL);
+		FRAMECAPTURE_END ();
 	}
 	else if (host_net_accumtime >= host_netinterval)
 	{
@@ -4727,31 +4751,41 @@ void _Host_Frame (double time)
 			host_net_accumtime -= host_netinterval;
 		if (!isDedicated)
 		{
+			FRAMECAPTURE_BEGIN (FC_NET);
 			CL_SendCmd ();
+			FRAMECAPTURE_END ();
 			if (remote_wakeup)
 				Host_ApplySendPhaseCorrection (realframetime);
 		}
 		if (sv.active)
 		{
+			FRAMECAPTURE_BEGIN (FC_SERVER);
 			PR_SwitchQCVM(&sv.qcvm);
 			Host_ServerFrame ();
 			PR_SwitchQCVM(NULL);
+			FRAMECAPTURE_END ();
 		}
 		host_frametime = realframetime;
 		Cbuf_Waited();
 	}
 
 	if (cl_lowlatency.value > 0 && !sv.active && !cls.demoplayback && cls.state == ca_connected)
+	{
+		FRAMECAPTURE_BEGIN (FC_NET);
 		CL_FlushReliable ();
+		FRAMECAPTURE_END ();
+	}
 
 	host_time += host_frametime; // woods smoothcam  #smoothcam
 
 	if (cl.qcvm.progs)
 	{
+		FRAMECAPTURE_BEGIN (FC_CSQC_PHYS);
 		PR_SwitchQCVM(&cl.qcvm);
 		SV_Physics(cl.time - qcvm->time);
 		pr_global_struct->time = cl.time;
 		PR_SwitchQCVM(NULL);
+		FRAMECAPTURE_END ();
 	}
 
 // fetch results from server
@@ -4759,6 +4793,7 @@ void _Host_Frame (double time)
 	{
 		qboolean demo_seek_activity;
 
+		FRAMECAPTURE_BEGIN (FC_NET);
 		CL_DemoSeekConsumeFrameActivity();
 
 			// Burn most of this frame parsing demo messages headlessly when a
@@ -4773,6 +4808,7 @@ void _Host_Frame (double time)
 				CL_ReadFromServer ();
 		}
 		demo_seek_activity |= CL_DemoSeekConsumeFrameActivity();
+		FRAMECAPTURE_END ();
 
 		// Seek work can advance cl.time by many seconds in a single host
 		// frame. Resync CSQC's qcvm clock only after seek-speed parsing;
@@ -4800,10 +4836,16 @@ void _Host_Frame (double time)
 		Mod_ReloadTextures (); // apply texture mode changes between simulation and drawing
 		Mod_ReloadLighting ();
 		R_ApplyLightmapSettings ();
+		FRAMECAPTURE_BEGIN (FC_INPUT);
 		Host_LateInputPoll ();
+		FRAMECAPTURE_END ();
+		FRAMECAPTURE_BEGIN (FC_DRAW2D);
 		SCR_UpdateScreen ();
+		FRAMECAPTURE_END ();
 		Image_PreloadRelease (); /* startup images no longer needed after the first draw */
+		FRAMECAPTURE_BEGIN (FC_PARTICLES);
 		CL_RunParticles (); //johnfitz -- seperated from rendering
+		FRAMECAPTURE_END ();
 		Sbar_PreloadFrame (); // spread 24-bit HUD decoding across post-launch/menu/connection frames
 	}
 
@@ -4813,6 +4855,7 @@ void _Host_Frame (double time)
 // update audio
 	if (!isDedicated)
 	{
+		FRAMECAPTURE_BEGIN (FC_SOUND);
 		S_ApplySettings ();
 		BGM_Update();	// adds music raw samples and/or advances midi driver
 		if (cl.listener_defined)
@@ -4824,6 +4867,7 @@ void _Host_Frame (double time)
 			S_Update (r_origin, vpn, vright, vup);
 		else
 			S_Update (vec3_origin, vec3_origin, vec3_origin, vec3_origin);
+		FRAMECAPTURE_END ();
 		CL_DecayLights ();
 
 		CDAudio_Update();
@@ -4851,6 +4895,7 @@ void _Host_Frame (double time)
 		netfps_probe.last_work_dt = Sys_DoubleTime () - host_framestart;
 
 	host_framecount++;
+	FrameCapture_FrameEnd ();
 
 }
 
@@ -5063,6 +5108,8 @@ void Host_Shutdown(void)
 		return;
 	}
 	isdown = true;
+
+	FrameCapture_Shutdown (); // saves a capture cut short by quitting
 
 // keep Con_Printf from trying to update the screen
 	scr_disabled_for_loading = true;

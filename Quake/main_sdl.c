@@ -232,7 +232,11 @@ int QSSM_Main(int argc, char *argv[])
 
 		// The idle cap sleeps even with sys_throttle < 0, or it would only spin. #idlefps
 		if ((time < sys_throttle.value || Host_IdleFrameInterval () > 0) && !cls.timedemo)
+		{
+			FRAMECAPTURE_BEGIN (FC_THROTTLE);
 			Host_Throttle (Sys_DoubleTime () - newtime);
+			FRAMECAPTURE_END ();
+		}
 
 		oldtime = newtime;
 	}
