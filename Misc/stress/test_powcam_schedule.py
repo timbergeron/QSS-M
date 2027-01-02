@@ -175,6 +175,7 @@ static int WordFilter_Check (const char *text, char *dest, size_t size)
 #define q_snprintf snprintf
 ''' + name_helper + block + caption + r'''
 static struct itemtimer_s quad, pent;
+static model_name_t quad_model = {"progs/quaddama.mdl"};
 static void it (struct itemtimer_s *t, const char *name, int ent, float x, float y, float z, double now, float duration)
 {
 	t->timername = (char *)name;
@@ -259,7 +260,10 @@ int main (void)
 	CHECK (powcam.start == 65);
 	CHECK (shown (65));
 	CHECK (shown (69.9) && powcam.end >= POWCAM_NONE);
+	entities[5].model = &quad_model;
+	entities[5].origin[2] = 24;
 	CHECK (shown (75));	/* spawned, nobody took it yet: stays up */
+	CHECK (SCR_PowcamRingTimer () == &quad);
 	CHECK (!powcam.camera.handplaced && powcam.camera.ok);
 	{	/* automatic camera: inside the room, looking down and back at the item */
 		const float *o = powcam.camera.origin;
@@ -268,6 +272,7 @@ int main (void)
 	}
 
 	/* griffin takes it at 80: outro until 83.5, then the next window opens at 135 */
+	entities[5].model = NULL;
 	cl.scores[1].tinfo.time = 1000;
 	cl.scores[1].tinfo.items = IT_QUAD;
 	cl.scores[1].tinfo.origin[2] = 30;
@@ -490,6 +495,8 @@ int main (void)
 	CHECK (!shown (3065.6));
 	SCR_PowcamNewMap ();
 	it (&quad, "quad", 5, 952, 296, 32, 4000, 58);	/* respawned at 4058, still up */
+	entities[5].model = &quad_model;
+	VectorCopy (quad.origin, entities[5].origin);
 	CHECK (shown (4060) && powcam.start == 4060);
 	CHECK (shown (4070));
 	CHECK (shown (4069.9999) && powcam.start == 4060 && powcam.end >= POWCAM_NONE);
@@ -505,6 +512,33 @@ int main (void)
 	cls.demospeed = 1;
 	CHECK (shown (4080) && powcam.start == 4071.95);
 	cls.demoplayback = 0;
+
+	/* Lost pickup update: a single missed snapshot is OK, but the empty
+	 * quad must neither stay up nor get reselected ahead of a later pent. */
+	cl.mtime[0] = 4080.1;
+	CHECK (shown (4080.1));
+	CHECK (!shown (4080.4) && !powcam.timer);
+	CHECK (!shown (4081));
+	entities[5].msgtime = cl.mtime[0];
+	entities[5].origin[0] += 128;	/* entity moved away */
+	CHECK (!shown (4082));
+	entities[5].model = NULL;
+	it (&pent, "pent", 6, 952, 296, 32, 3788, 300);
+	quad.next = &pent;
+	CHECK (shown (4083) && powcam.type == POWCAM_PENT);
+	CHECK (shown (4089));	/* allow a late spawn */
+	CHECK (!shown (4090) && !powcam.timer);
+	quad.next = NULL;
+	it (&quad, "quad", 5, 952, 296, 32, 4091, 60);
+	CHECK (!shown (4092) && powcam.start == 4146);
+	CHECK (shown (4147));
+	cl.mtime[0] = 0;
+	/* A backdated pickup or a disabled timer can't leave the cam open. */
+	it (&quad, "quad", 5, 952, 296, 32, 4145.99, 60);
+	CHECK (!shown (4147.1) && powcam.start > 4200);
+	CHECK (shown (4201));
+	it (&quad, "quad", 5, 952, 296, 32, 4201, FLT_MAX);
+	CHECK (!shown (4201.1) && !powcam.timer);
 
 	/* A pause seen in one step by the cam and frame by frame by the timers can
 	 * leave the two pickup times a rounding error apart. With the window opened
@@ -703,7 +737,9 @@ int main (void)
 		strcpy (blue_flag, "carried");
 		carrier_at (1, IT_KEY1, 300);
 		cl.time = 1400;
+		powcam.timer = &quad;
 		CHECK (SCR_CapcamUpdate (true) && capcam.start_transition == 1400);
+		CHECK (!SCR_PowcamRingTimer ());
 		carrier_at (1, IT_KEY1, 0);
 		SCR_CapcamUpdate (true);
 		strcpy (blue_flag, "at base");
@@ -712,6 +748,7 @@ int main (void)
 		CHECK (SCR_CapcamUpdate (true));
 		cl.time = 1402.8;
 		CHECK (!SCR_CapcamUpdate (true));
+		CHECK (SCR_PowcamRingTimer () == &quad);
 	}
 
 	printf ("PASS: powcam schedule, outro, holder, pent tie, pause, gate, cameras, captures\n");

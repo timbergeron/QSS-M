@@ -97,6 +97,8 @@ extern cvar_t scr_obsitems;
 void SCR_RenderPowcam (void); // woods #powcam -- observer powerup cam, 3D part (after V_RenderView)
 void SCR_DrawPowcam (void); // woods #powcam -- its frame and caption (2D)
 void SCR_PowcamNewMap (void); // woods #powcam -- R_NewMap: drop the schedule and automatic cameras
+int SCR_PowcamMatchOffset (void);
+const struct itemtimer_s *SCR_PowcamRingTimer (void);
 
 extern	cvar_t		scr_sbaralpha; //johnfitz
 extern	cvar_t		scr_sbaralphaqwammo; // woods #sbarstyles

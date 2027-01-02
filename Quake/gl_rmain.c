@@ -4425,10 +4425,12 @@ static itemtimer_decal_t *R_ItemTimerGeometry (struct itemtimer_s *timer)
 static void R_DrawItemTimers (void)
 {
 	struct itemtimer_s *timer;
+	const struct itemtimer_s *target = r_powcam_drawing ? SCR_PowcamRingTimer () : NULL;
+	qboolean rings = ((int)scr_obsitems.value & OBSITEMS_RINGS) != 0;
 	qboolean drawing = false;
 	char mode[32];
 	extern qboolean qeintermission, crxintermission;
-	if (!((int)scr_obsitems.value & OBSITEMS_RINGS) || !cl.itemtimers || !cl.worldmodel || skyroom_drawing ||
+	if ((!rings && !target) || !cl.itemtimers || !cl.worldmodel || skyroom_drawing ||
 		(!cls.demoplayback && cl.notobserver) || cl.intermission || qeintermission || crxintermission ||
 		(!strcmp(Info_GetKey(cl.serverinfo, "playmode", mode, sizeof(mode)), "match") && !cl.matchinp && cl.match_pause_time <= 0))
 		return;
@@ -4439,8 +4441,9 @@ static void R_DrawItemTimers (void)
 		itemtimer_decal_t *decal;
 		float percent, opacity;
 		size_t v;
-		if (timer->duration <= 0 || timer->duration == FLT_MAX ||
-			cl.time < timer->start || cl.time >= timer->end)
+		// The cam marks its own spawn even with main-view rings disabled.
+		if (timer->duration <= 0 || timer->duration == FLT_MAX || cl.time < timer->start ||
+			(timer != target && (!rings || cl.time >= timer->end)))
 			continue;
 		decal = R_ItemTimerGeometry(timer);
 		if (!decal || !decal->numverts || R_CullBox(decal->mins, decal->maxs))
@@ -4448,6 +4451,13 @@ static void R_DrawItemTimers (void)
 		if (!R_ItemTimerCreateShader())
 			break;
 		R_ItemTimerColor(timer, color);
+		if (timer == target)
+		{
+			// Dark pickup skins disappear against the floor at inset size.
+			float peak = q_max(color[0], q_max(color[1], color[2]));
+			if (peak > 0 && peak < 0.85f)
+				VectorScale(color, 0.85f / peak, color);
+		}
 		if (!drawing)
 		{
 			GL_DisableMultitexture();
@@ -4461,8 +4471,9 @@ static void R_DrawItemTimers (void)
 			drawing = true;
 		}
 		percent = CLAMP(0.0, (cl.time - timer->start) / timer->duration, 1.0);
-		opacity = CLAMP(0.0, (cl.time - timer->start) / 0.12, 1.0) *
-			CLAMP(0.0, (timer->end - cl.time) / 0.10, 1.0);
+		opacity = CLAMP(0.0, (cl.time - timer->start) / 0.12, 1.0);
+		if (timer != target)
+			opacity *= CLAMP(0.0, (timer->end - cl.time) / 0.10, 1.0);
 		GL_Uniform1fFunc(itemtimer_opacity, opacity);
 		GL_Uniform1fFunc(itemtimer_held, timer->held_fraction);
 		glColor4f(color[0], color[1], color[2], percent);

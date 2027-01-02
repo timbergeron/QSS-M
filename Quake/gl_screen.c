@@ -7120,6 +7120,7 @@ cvar_t scr_powcam_outro = {"scr_powcam_outro", "3.5", CVAR_ARCHIVE};	// woods #p
 #define POWCAM_FOV			110		// the hub's cameras are framed for this fov
 #define POWCAM_NONE			1e30	// unscheduled timestamp
 #define POWCAM_REWIND		0.1		// a backward time step at least this big is a demo seek
+#define POWCAM_SPAWN_GRACE	2.0		// allow for timer/snapshot skew before requiring the item
 
 // Pauses shift the item timers frame by frame and the cam's copy in one step
 // when it missed frames (loading, dialogs), so equal pickups may differ by rounding.
@@ -7148,7 +7149,7 @@ typedef struct
 static const powcam_spot_t powcam_spots[] =
 {
 	{"dm2",			POWCAM_QUAD, {1920, -704, 184},		{1846, -585, 355},	{71, 0, 0}},
-	{"dm3",			POWCAM_QUAD, {952, 296, 56},		{986, 316, 91},		{27, 225, 0}},
+	{"dm3",			POWCAM_QUAD, {952, 296, 56},		{986, 316, 109},	{46, 225, 0}}, // higher to fit both Quad and its floor ring
 	{"dm3",			POWCAM_PENT, {1008, 800, -296},		{1239, 664, 113},	{51, 139, 0}},
 	{"e1m2",		POWCAM_QUAD, {400, -1360, 432},		{332, -1243, 515},	{41, 11, 0}},
 	{"e2m2",		POWCAM_QUAD, {-184, 1512, 144},		{-266, 1582, 172},	{23, 322, 0}},
@@ -7191,6 +7192,7 @@ static struct
 	powcam_camera_t camera;
 	double start, start_transition, end_transition, end;
 	double pickup;				// timer->start when this window was scheduled
+	double last_seen;			// last snapshot with the powerup still at this spawn
 	double holder_until;		// keep looking for who took it until then
 	char holder[MAX_SCOREBOARDNAME];
 	float intro, outro;
@@ -7234,6 +7236,7 @@ static void SCR_PowcamReset (void)
 	powcam.type = POWCAM_NOTYPE;
 	powcam.start = powcam.start_transition = powcam.end_transition = powcam.end = POWCAM_NONE;
 	powcam.pickup = 0;
+	powcam.last_seen = 0;
 	powcam.holder_until = 0;
 	powcam.holder[0] = 0;
 }
@@ -7411,9 +7414,27 @@ static struct itemtimer_s *SCR_PowcamLiveTimer (void)
 {
 	struct itemtimer_s *timer;
 	for (timer = cl.itemtimers; timer; timer = timer->next)
-		if (timer == powcam.timer && timer->entnum == powcam.entnum && VectorCompare (timer->origin, powcam.item))
+		if (timer == powcam.timer && timer->entnum == powcam.entnum && VectorCompare (timer->origin, powcam.item) &&
+			SCR_PowcamTimerType (timer) == powcam.type)
 			return timer;
 	return NULL;
+}
+
+// An expired //it stays in the list until the next pickup. If that update
+// never comes, only keep watching a spawn backed by a current item entity.
+static qboolean SCR_PowcamSpawnPresent (const struct itemtimer_s *timer, powcam_type_t type)
+{
+	const entity_t *ent;
+	vec3_t delta;
+
+	if (!cl.entities || timer->entnum <= cl.maxclients || timer->entnum >= cl.num_entities)
+		return false;
+	ent = &cl.entities[timer->entnum];
+	if (!ent->model || ent->msgtime != cl.mtime[0] ||
+		strcmp (ent->model->name, type == POWCAM_QUAD ? "progs/quaddama.mdl" : "progs/invulner.mdl"))
+		return false;
+	VectorSubtract (ent->origin, timer->origin, delta);
+	return DotProduct (delta, delta) < 64 * 64;
 }
 
 // hub PowcamSelectNext: the earliest respawn, pent on a tie.
@@ -7426,7 +7447,7 @@ static void SCR_PowcamSelectNext (void)
 	for (timer = cl.itemtimers; timer; timer = timer->next)
 	{
 		powcam_type_t type = SCR_PowcamTimerType (timer);
-		if (!type)
+		if (!type || (cl.time >= timer->end + POWCAM_SPAWN_GRACE && !SCR_PowcamSpawnPresent (timer, type)))
 			continue;
 		if (!best || timer->end < best->end || (type == POWCAM_PENT && timer->end == best->end))
 		{
@@ -7527,6 +7548,8 @@ static struct itemtimer_s *SCR_PowcamUpdate (void)
 		powcam.start += delta;
 		powcam.start_transition += delta;
 		powcam.pickup += delta;
+		if (powcam.last_seen)
+			powcam.last_seen += delta;
 		if (powcam.end < POWCAM_NONE)
 		{
 			powcam.end += delta;
@@ -7550,8 +7573,18 @@ static struct itemtimer_s *SCR_PowcamUpdate (void)
 	}
 
 	timer = SCR_PowcamLiveTimer ();
-	if (timer && powcam.end < POWCAM_NONE && cl.time >= powcam.end)
-		timer = NULL;	// outro finished: move on
+	if (timer && powcam.end >= POWCAM_NONE && cl.time >= timer->end)
+	{
+		if (SCR_PowcamSpawnPresent (timer, powcam.type))
+			powcam.last_seen = cl.time;
+		else if (cl.time >= timer->end + POWCAM_SPAWN_GRACE && cl.time - powcam.last_seen >= 0.25)
+			timer = NULL;	// no pickup update and no item: let another spawn take over
+	}
+	// A corrected timer can start just before the window we opened. It
+	// belongs to a new countdown, not an outro or the old open window.
+	if (timer && (cl.time >= powcam.end ||
+		(timer->start < powcam.start && !POWCAM_SAME_PICKUP (timer->start, powcam.pickup))))
+		timer = NULL;
 	if (!timer || cl.time < powcam.start)
 	{
 		SCR_PowcamSelectNext ();
@@ -7928,6 +7961,12 @@ static qboolean SCR_CapcamUpdate (qboolean powerup_up)
 	return capcam.active;
 }
 
+// Only the powerup being filmed keeps its completed ring after respawn.
+const struct itemtimer_s *SCR_PowcamRingTimer (void)
+{
+	return capcam.active ? NULL : powcam.timer;
+}
+
 /*
 ==============
 SCR_RenderPowcam -- woods #powcam
@@ -8015,6 +8054,18 @@ void SCR_RenderPowcam (void)
 	powcam.view_bottom = r_refdef.vrect.y + r_refdef.vrect.height;
 }
 
+// Move the clock, scores and flag status together, following the visible
+// bottom of the sliding frame (including the caption) in window pixels.
+int SCR_PowcamMatchOffset (void)
+{
+	float font, bottom;
+	if (powcam.drawn_frame != host_framecount || !powcam.scene.height)
+		return 0;
+	font = 8.0f * CLAMP(1.0f, scr_sbarscale.value, (float)glwidth / 320.0f);
+	bottom = powcam.scene.y + powcam.scene.height + powcam.margin / 4 + font;
+	return (int)ceilf (q_min (bottom, powcam.view_bottom));
+}
+
 // One frame strip in window pixels, cut to the main view's vertical bounds like
 // the 3D view itself (R_RenderPowcamView's scissor) while the cam slides in or out.
 static void SCR_PowcamFill (float x, float y, float w, float h, const float rgba[4], float s, float top, float bottom)
@@ -8096,18 +8147,18 @@ void SCR_DrawPowcam (void)
 		blue ? quad_bg : pent_bg, s, top, bottom);
 	SCR_PowcamFillRing (r->x - m / 16, r->y - m / 16, r->width + m / 8, r->height + m / 8, r, border, s, top, bottom);
 
+	maxchars = (int)(r->width / font);
 	if (powcam.drawn_capture)
-		SCR_CapcamCaption (text, sizeof(text), (int)(r->width / font));
+		SCR_CapcamCaption (text, sizeof(text), maxchars);
 	else if (powcam.end >= POWCAM_NONE && cl.time < timer->end)
 		q_snprintf (text, sizeof(text), "%s in %i sec", item, (int)q_min (ceil (timer->end - cl.time), 999.0));
 	else if (powcam.end < POWCAM_NONE && powcam.holder[0])
-		q_snprintf (text, sizeof(text), "%s's %s", powcam.holder, item);
+		q_snprintf (text, sizeof(text), "%.*s's %s", q_max (0, maxchars - 7), powcam.holder, item);
 	else if (powcam.end < POWCAM_NONE)
 		q_snprintf (text, sizeof(text), "%s taken", item);
 	else
 		q_snprintf (text, sizeof(text), "%s spawned!", item);
 
-	maxchars = (int)(r->width / font);
 	if (maxchars < (int)sizeof(text) && maxchars >= 0)
 		text[maxchars] = 0;
 	memset (&grey, 0, sizeof(grey));

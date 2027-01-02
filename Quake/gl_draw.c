@@ -4028,17 +4028,17 @@ void GL_SetCanvas (canvastype newcanvas)
 	case CANVAS_TOPRIGHT2: // woods for upper right match clock placement #matchhud
 		s = ((float)glwidth / vid.conwidth) * 2; //use console scale
 		glOrtho(0, 320, 200, 0, -99999, 99999);
-		glViewport(glx + glwidth - 320 * s, gly + glheight - 16 * s, 320 * s, 200 * s);
+		glViewport(glx + glwidth - 320 * s, gly + glheight - 16 * s - SCR_PowcamMatchOffset(), 320 * s, 200 * s);
 		break;
 	case CANVAS_TOPRIGHT3: // woods for upper right match scores and colors placement #matchhud #flagstatus
 		s = ((float)glwidth / vid.conwidth) * 2; //use console scale
 		glOrtho(0, 320, 200, 0, -99999, 99999);
-		glViewport(glx + glwidth - 48 * s, (gly + glheight - 212 * s), 320 * s, 200 * s);
+		glViewport(glx + glwidth - 48 * s, gly + glheight - 212 * s - SCR_PowcamMatchOffset(), 320 * s, 200 * s);
 		break;
 	case CANVAS_TOPRIGHT4: // woods #hud_diff
 		s = ((float)glwidth / vid.conwidth); //use console scale
 		glOrtho(0, 320, 200, 0, -99999, 99999);
-		glViewport(glx + glwidth - 200 * s, (gly + glheight - 200 * s), 320 * s, 200 * s);
+		glViewport(glx + glwidth - 200 * s, gly + glheight - 200 * s - SCR_PowcamMatchOffset(), 320 * s, 200 * s);
 		break;
 	default:
 		Sys_Error ("GL_SetCanvas: bad canvas type");
