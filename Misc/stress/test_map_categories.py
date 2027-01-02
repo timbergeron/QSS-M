@@ -64,8 +64,15 @@ void ExtraMaps_ParseDescriptions(void) { ExtraMaps_Init(); descriptionsParsed = 
 qboolean isSpecialMap(const char *name) { return !strcmp(name, "authmdl"); }
 void SaveMapDescriptionsToJSON(filelist_item_t *levels) { (void)levels; }
 qboolean Mod_LoadMapDescription(char *out, size_t size, const char *name) {
-    (void)size; (void)name; out[0] = 0; return true;
+    if (!strncmp(name, "b_", 2)) { out[0] = 0; return false; }
+    if (!strcmp(name, "small"))
+        q_snprintf(out, size, "Tiny map title");
+    else
+        out[0] = 0;
+    return true;
 }
+void COM_BeginLoadCache(void) {}
+void COM_EndLoadCache(void) {}
 void Con_DPrintf(const char *fmt, ...) { (void)fmt; }
 void Con_DPrintf2(const char *fmt, ...) { (void)fmt; }
 double Sys_DoubleTime(void) { return 0; }
@@ -107,6 +114,9 @@ for declaration in (
     "static void COM_MountPack(", "static qboolean COM_AddPackage(",
 ):
     source += function(common, declaration)
+start = host.index("#define EXTRAMAPS_MAX_CHECK")
+end = host.index("static void ExtraMaps_Add (", start)
+source += host[start:end]
 for declaration in (
     "void FileList_Add (", "static void FileList_Clear (",
     "static void ExtraMaps_Add (",
@@ -213,6 +223,7 @@ int main(int argc, char **argv)
         { .name = "maps/start.bsp", .filelen = 40000 },
         { .name = "maps/official.bsp", .filelen = 40000 },
         { .name = "maps/small.bsp", .filelen = 1024 },
+        { .name = "maps/b_box.bsp", .filelen = 40000 },
         { .name = "maps/authmdl.bsp", .filelen = 40000 },
         { .name = "models/stray.bsp", .filelen = 40000 },
         { .name = "maps/subdir/stray.bsp", .filelen = 40000 },
@@ -224,7 +235,7 @@ int main(int argc, char **argv)
         { .name = "maps/end.bsp", .filelen = 40000 },
         { .name = "maps/dm1.bsp", .filelen = 40000 },
     };
-    pack_t modpak = { .numfiles = 6, .files = modfiles };
+    pack_t modpak = { .numfiles = 7, .files = modfiles };
     pack_t idpak = { .numfiles = 5, .files = idfiles };
     searchpath_t idpack = { .path_id = 1, .purename = "id1/pak0.pak", .pack = &idpak };
     // Auto-mounted # directories can share an ID with an unrelated mod.
@@ -262,28 +273,31 @@ int main(int argc, char **argv)
     ExtraMaps_Init();
     M_Maps_Init();
     const char *expected[] = {
-        "intro", "start", "custom2", "custom10", "customdm2", "customend", "official",
+        "intro", "start", "custom2", "custom10", "customdm2", "customend", "official", "small",
         "dep_intro", "dependency", "basecustom", "dm1", "e1m1", "e2m1", "end", "nested_bonus"
     };
     expect_maps(expected, sizeof(expected) / sizeof(*expected));
     assert(mapsmenu.list.cursor == row("intro"));
     assert(!strcmp(FindLevelInList(extralevels, "start")->map_gamedir, "ad"));
     assert(!strcmp(FindLevelInList(extralevels, "nested_bonus")->map_gamedir, "id1/#extra"));
+    assert(FindLevelInList(extralevels, "small")->has_desc);
+    assert(!strcmp(FindLevelInList(extralevels, "small")->data, "Tiny map title"));
     assert(row("ad") == 0 && !M_Maps_IsSelectable(row("ad")));
     assert(row("ad") < row("quoth") && row("quoth") < row("id1"));
     assert(row("id1/#extra") > row("end"));
     assert(row("nested_bonus") > row("id1/#extra"));
     assert(row("start") == row("intro") + 1); // loose and packaged start maps together
     assert(row("e2m1") == row("e1m1") + 1); // no original-episode separators
-    assert(row("stray") < 0 && row("authmdl") < 0 && row("small") < 0);
+    assert(row("small") >= 0);
+    assert(row("stray") < 0 && row("authmdl") < 0 && row("b_box") < 0 && row("b_loose") < 0);
     assert(M_Maps_IsStart("INTRO") && M_Maps_IsStart("Start2"));
     assert(M_Maps_IsStart("ad_start") && !M_Maps_IsStart("ad_end"));
 
-    mapsmenu.list.cursor = row("official");
+    mapsmenu.list.cursor = row("small");
     press(K_DOWNARROW);
     assert(mapsmenu.list.cursor == row("dep_intro"));
     press(K_UPARROW);
-    assert(mapsmenu.list.cursor == row("official"));
+    assert(mapsmenu.list.cursor == row("small"));
     for (int i = 0; i < 50; ++i) { press(K_DOWNARROW); press(K_PGDN); press(K_PGUP); }
     press(K_HOME);
     assert(mapsmenu.list.cursor == row("intro"));
@@ -314,7 +328,7 @@ int main(int argc, char **argv)
 
     downloads = true;
     M_Maps_Init();
-    assert(row("Download") == 0 && M_Maps_ContentCount() == 15);
+    assert(row("Download") == 0 && M_Maps_ContentCount() == 16);
     assert(M_Maps_HasDownloadGap() && M_Maps_MouseYInDownloadGap(12));
     search("Download");
     assert(mapsmenu.list.numitems == 1 && !M_Maps_HasDownloadGap());
@@ -332,6 +346,8 @@ int main(int argc, char **argv)
     FILE *file = fopen(path, "wb"); assert(file); fclose(file);
     FileList_Add_MapDesc("download2");
     assert(!strcmp(FindLevelInList(extralevels, "download2")->map_gamedir, "ad"));
+    FileList_Add_MapDesc("b_dlbox");
+    assert(FindLevelInList(extralevels, "b_dlbox") == NULL);
     snprintf(path, sizeof(path), "%s/maps/download_base.bsp", argv[2]);
     file = fopen(path, "wb"); assert(file); fclose(file);
     FileList_Add_MapDesc("download_base");
@@ -396,7 +412,7 @@ int main(int argc, char **argv)
 
 with tempfile.TemporaryDirectory(prefix="qssm-map-categories-") as temp:
     temp = Path(temp)
-    for gamedir, maps in (("mod", ("intro", "custom10", "custom2", "customend", "customdm2")),
+    for gamedir, maps in (("mod", ("intro", "custom10", "custom2", "customend", "customdm2", "b_loose")),
                          ("id1", ("basecustom",)), ("id1/#extra", ("nested_bonus",)),
                          ("mod/paks/extra.pk3dir", ("extracted_bonus",)),
                          ("mod/user", ("user_bonus", "start"))):

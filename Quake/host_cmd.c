@@ -765,21 +765,58 @@ static void FileList_Clear (filelist_item_t **list)
 filelist_item_t	*extralevels;
 static qboolean extramaps_initialized;
 
-static void ExtraMaps_Add (const char *name, const searchpath_t *source)
+#define EXTRAMAPS_MAX_CHECK	(1024*1024)	// brush models are far smaller than this
+
+/*
+==================
+ExtraMaps_IsPlayable
+
+Ammo boxes, barrels and other brush models are .bsp files too, so look for
+entities that only a map has. Opening hundreds of files is slow, and reading a
+compressed one unpacks all of it, so assume the big ones are maps.
+==================
+*/
+static qboolean ExtraMaps_IsPlayable (const char *name, qofs_t filelen, char *desc, size_t descsize, qboolean *got_desc)
+{
+	*desc = '\0';
+	*got_desc = false;
+	if (isSpecialMap(name))
+		return false;
+	if (filelen > EXTRAMAPS_MAX_CHECK)
+		return true;
+	if (!Mod_LoadMapDescription(desc, descsize, name))
+		return false;
+	*got_desc = true;
+	return true;
+}
+
+static void ExtraMaps_Add (const char *name, const searchpath_t *source, qofs_t filelen, filelist_item_t **hidden)
 {
 	filelist_item_t *item;
+	char desc[sizeof(extralevels->data)];
+	qboolean got_desc;
 
 	// The first match is the file the engine will load. Lower-priority copies
 	// must not change its gamedir (notably a mod's replacement start.bsp).
 	for (item = extralevels; item; item = item->next)
 		if (!q_strcasecmp(name, item->name))
 			return;
+	for (item = *hidden; item; item = item->next)
+		if (!q_strcasecmp(name, item->name))
+			return;
 
-	FileList_Add(name, NULL, &extralevels);
+	if (!ExtraMaps_IsPlayable(name, filelen, desc, sizeof(desc), &got_desc))
+	{
+		FileList_Add(name, NULL, hidden);
+		return;
+	}
+
+	FileList_Add(name, got_desc ? desc : NULL, &extralevels);
 	for (item = extralevels; item; item = item->next)
 		if (!q_strcasecmp(name, item->name))
 		{
 			item->map_gamedir = source->gamedir;
+			item->has_desc = got_desc;
 			break;
 		}
 }
@@ -794,7 +831,8 @@ void ExtraMaps_Init (void)
 	struct dirent	*dir_t;
 #endif
 	char		filestring[MAX_OSPATH];
-	char		mapname[32];
+	char		mapname[MAX_QPATH];
+	filelist_item_t	*hidden = NULL;
 	searchpath_t	*search;
 	pack_t		*pak;
 	int		i;
@@ -802,6 +840,8 @@ void ExtraMaps_Init (void)
 	if (extramaps_initialized)
 		return;
 	extramaps_initialized = true;
+
+	COM_BeginLoadCache ();	// each map is looked up again to read it
 
 	for (search = com_searchpaths; search; search = search->next)
 	{
@@ -815,7 +855,7 @@ void ExtraMaps_Init (void)
 			do
 			{
 				COM_StripExtension(fdat.cFileName, mapname, sizeof(mapname));
-				ExtraMaps_Add (mapname, search);
+				ExtraMaps_Add (mapname, search, qofs_Make(fdat.nFileSizeLow, fdat.nFileSizeHigh), &hidden);
 			} while (FindNextFile(fhnd, &fdat));
 			FindClose(fhnd);
 #else
@@ -828,7 +868,7 @@ void ExtraMaps_Init (void)
 				if (q_strcasecmp(COM_FileGetExtension(dir_t->d_name), "bsp") != 0)
 					continue;
 				COM_StripExtension(dir_t->d_name, mapname, sizeof(mapname));
-				ExtraMaps_Add (mapname, search);
+				ExtraMaps_Add (mapname, search, 0, &hidden);	// size unknown, but files open quickly here
 			}
 			closedir(dir_p);
 #endif
@@ -842,15 +882,14 @@ void ExtraMaps_Init (void)
 					!strcmp(COM_FileGetExtension(pak->files[i].name), "bsp"))
 				{
 					COM_StripExtension(pak->files[i].name + 5, mapname, sizeof(mapname));
-
-					if (pak->files[i].filelen > 32*1024 && !isSpecialMap(mapname))
-					{ // don't list files under 32k (ammo boxes etc) or certain names (ex. authmdl are larger) -- woods
-						ExtraMaps_Add (mapname, search);
-					}
+					ExtraMaps_Add (mapname, search, pak->files[i].filelen, &hidden);
 				}
 			}
 		}
 	}
+
+	COM_EndLoadCache ();
+	FileList_Clear (&hidden);
 }
 
 static void ExtraMaps_Clear (void)
@@ -1183,28 +1222,35 @@ void ExtraMaps_ParseDescriptions(void)
 		filelist_item_t* json_level = FindLevelInList(extralevels_from_json, level->name);
 		if (json_level)
 		{
-			// Trust the cached empty-description status
-			if (strcmp(json_level->data, "empty-description") == 0)
+			if (!level->has_desc)
 			{
-				level->data[0] = '\0'; // Keep it empty
-			}
-			else
-			{
-				// Use cached description
-				strncpy(level->data, json_level->data, sizeof(level->data) - 1);
-				level->data[sizeof(level->data) - 1] = '\0';
+				// Trust the cached empty-description status
+				if (strcmp(json_level->data, "empty-description") == 0)
+				{
+					level->data[0] = '\0'; // Keep it empty
+				}
+				else
+				{
+					// Use cached description
+					strncpy(level->data, json_level->data, sizeof(level->data) - 1);
+					level->data[sizeof(level->data) - 1] = '\0';
+				}
 			}
 
 			FileList_CopyMapSizeCache(level, json_level);
 		}
 		else
 		{
-			// Only load from .bsp for new/uncached maps
-			char mapdesc[MAXDESC];
-			Mod_LoadMapDescription(mapdesc, sizeof(mapdesc), level->name);
-			Q_strncpy(level->data, mapdesc, sizeof(level->data) - 1);
+			if (!level->has_desc)
+			{
+				// Only load from .bsp for new/uncached maps not already read during ExtraMaps_Init
+				char mapdesc[MAXDESC];
+				Mod_LoadMapDescription(mapdesc, sizeof(mapdesc), level->name);
+				Q_strncpy(level->data, mapdesc, sizeof(level->data) - 1);
+				level->data[sizeof(level->data) - 1] = '\0';
+				level->has_desc = true;
+			}
 			Con_DPrintf("cached new map description %s\n", level->name);
-			level->data[sizeof(level->data) - 1] = '\0';
 			FileList_ClearMapSizeCache(level);
 		}
 	}
@@ -1225,18 +1271,23 @@ void FileList_Add_MapDesc (const char* levelName) // for a map download
 
 	if (!descriptionsParsed)
 		ExtraMaps_ParseDescriptions();
-	
-	UpdateMaxWordLength (levelName);
 
 	char mapdesc[MAXDESC];
-	Mod_LoadMapDescription (mapdesc, sizeof(mapdesc), levelName);
+	if (!Mod_LoadMapDescription (mapdesc, sizeof(mapdesc), levelName) || isSpecialMap (levelName))
+		return; // a downloaded brush model
+
+	UpdateMaxWordLength (levelName);
 
 	FileList_Add (levelName, mapdesc, &extralevels);
 	level = FindLevelInList(extralevels, levelName);
 	q_snprintf(mappath, sizeof(mappath), "maps/%s.bsp", levelName);
 	source = COM_FileSearchPath(mappath);
-	if (level && source)
-		level->map_gamedir = source->gamedir;
+	if (level)
+	{
+		level->has_desc = true;
+		if (source)
+			level->map_gamedir = source->gamedir;
+	}
 
 	SaveMapDescriptionsToJSON(extralevels); // save the updated extralevels list to mapdesc.json
 }
