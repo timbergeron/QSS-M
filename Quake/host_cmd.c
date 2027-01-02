@@ -13419,6 +13419,8 @@ static void Host_Download_f(void)
 		qboolean csprogs = allow_download.value && !strcmp(fname, "csprogs.dat") &&
 			*Info_GetKey(svs.serverinfo, "*csprogs", csprogshash, sizeof(csprogshash));
 
+		host_client->signon_download = true;	// don't hold the reply back until prespawn
+
 		if (host_client->download.file)
 		{	//abort the current download if the previous didn't terminate properly.
 			SV_ClientPrintf("cancelling previous download\n");

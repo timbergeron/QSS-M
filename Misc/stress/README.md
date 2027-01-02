@@ -52,6 +52,15 @@ client limits and rejecting missing entries without reading adjacent fields.
 It requires a C compiler and SDL3; no window or game data is needed.
 Use `--baseline REV --case NAME` to reproduce an individual pre-fix failure.
 
+## Legacy client map changes
+
+`python3 Misc/stress/test_legacy_signon.py --pak /path/to/id1/pak0.pak` joins a
+real dedicated server with scripted NetQuake clients and changes the map. It
+checks that clients without the FTE/QSS extensions get nothing reliable while
+they load, that queued chat never shares a message with the serverinfo, that
+held updates arrive afterwards, and that a legacy download still completes
+during loading. `--bin` selects the server build. Traffic stays on loopback.
+
 ## Triggers in collision lists
 
 `python3 Misc/stress/test_trigger_clipping.py` checks production area-list

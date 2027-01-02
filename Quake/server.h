@@ -200,6 +200,7 @@ typedef struct client_s
 	enum sendsignon_e	sendsignon;			// only valid before spawned
 	enum client_signon_phase_e signon_phase;	// client command progress for the current map
 	qboolean		spawnprepared;		// final spawn response has already been queued
+	qboolean		signon_download;	// asked for a download during this signon, so it is waiting on reliable replies
 	int				signonidx;
 	unsigned int	signon_sounds;		//
 	unsigned int	signon_models;		//
@@ -215,8 +216,8 @@ typedef struct client_s
 	sizebuf_t		message;			// can be added to at any time,
 										// copied and clear once per frame
 	byte			msgbuf[MAX_MSGLEN];
-	sizebuf_t		signon_preamble;	// reliable data ordered before the final spawn response
-	sizebuf_t		signon_response;	// isolated final spawn response
+	sizebuf_t		signon_preamble;	// reliable data ordered before signon_response
+	sizebuf_t		signon_response;	// isolated final spawn response, or a serverinfo still waiting to be sent
 	edict_t			*edict;				// EDICT_NUM(clientnum+1)
 	unsigned int	antilag_epoch;		// changes whenever old collision history becomes invalid
 	qboolean		antilag_alive;		// tracks death/respawn transitions even at the same origin

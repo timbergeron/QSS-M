@@ -2527,6 +2527,40 @@ int SV_SendClientReliable (client_t *client, qboolean *completed_signon)
 
 /*
 ================
+SV_IsLegacyClient
+
+True once a client has turned out to have none of the FTE/QSS extensions.
+================
+*/
+static qboolean SV_IsLegacyClient (const client_t *client)
+{
+	return !client->protocol_pext1 && !client->protocol_pext2;
+}
+
+/*
+================
+SV_AppendSignonMessage
+
+Add to one of the temporary reliable messages that go out ahead of
+client->message.
+================
+*/
+static void SV_AppendSignonMessage (sizebuf_t *buf, const sizebuf_t *msg)
+{
+	byte *data = (byte *) realloc (buf->data, buf->cursize + msg->cursize);
+
+	if (!data)
+		Sys_Error ("SV_AppendSignonMessage: out of memory (%d bytes)", buf->cursize + msg->cursize);
+	memcpy (data + buf->cursize, msg->data, msg->cursize);
+	buf->data = data;
+	buf->cursize += msg->cursize;
+	buf->maxsize = buf->cursize;
+	buf->allowoverflow = false;
+	buf->overflowed = false;
+}
+
+/*
+================
 SV_SendServerinfo
 
 Sends the first message from the server to a connected client.
@@ -2547,6 +2581,7 @@ void SV_SendServerinfo (client_t *client)
 	SV_MinPing_Reset (client);	// signon is stop-and-wait; held acks would stall it
 	client->spawned = false;		// need prespawn, spawn, etc
 	client->spawnprepared = false;
+	client->signon_download = false;
 	client->signon_phase = CLIENT_SIGNON_NONE;
 	client->forceunderwater = false;
 	client->sent_forceunderwater = false;
@@ -2669,6 +2704,13 @@ void SV_SendServerinfo (client_t *client)
 				SZ_Clear (&client->message);
 				client->last_message = realtime;
 			}
+		}
+		// Vanilla derived clients copy the message holding the serverinfo into an
+		// 8k stack buffer while they load, so keep anything else out of it.
+		if (client->message.cursize && !client->message.overflowed && SV_IsLegacyClient (client))
+		{
+			SV_AppendSignonMessage (&client->signon_preamble, &client->message);
+			SZ_Clear (&client->message);
 		}
 	}
 
@@ -2806,7 +2848,7 @@ retry:
 	}
 
 	//try and flush the reliable NOW, in case the qc is evil
-	if (NET_CanSendMessage (client->netconnection))
+	if (!client->signon_preamble.cursize && NET_CanSendMessage (client->netconnection))
 	{
 		if (NET_SendMessage (client->netconnection, &client->message) == 1)
 		{
@@ -2815,6 +2857,12 @@ retry:
 			client->sendsignon = PRESPAWN_DONE;
 			SV_FinishClientSignonMessage (client);
 		}
+	}
+	// still queued: stop later updates from being added to the same message
+	if (client->sendsignon == PRESPAWN_FLUSH && !client->message.overflowed && SV_IsLegacyClient (client))
+	{
+		SV_AppendSignonMessage (&client->signon_response, &client->message);
+		SZ_Clear (&client->message);
 	}
 
 	if (truncated)
@@ -4888,6 +4936,23 @@ int SV_SendPrespawnBaselines(int idx)
 	return idx;
 }
 
+/*
+=======================
+SV_HoldClientReliable
+
+Vanilla derived clients (Qrack, ProQuake) Host_Error with "CL_KeepaliveMessage:
+received a message" if any reliable arrives while they load the map, so updates
+wait until they ask for prespawn. Clients that download mid-signon need the
+replies before they can get that far.
+=======================
+*/
+static qboolean SV_HoldClientReliable (const client_t *client)
+{
+	return client->signon_phase == CLIENT_SIGNON_WAIT_PRESPAWN &&
+		SV_IsLegacyClient (client) &&
+		!client->signon_download && !client->signon_preamble.cursize;	// a queued reconnect must always go out
+}
+
 static void SV_PumpClientSignon (client_t *client, qboolean send_keepalive)
 {
 	host_client = client;
@@ -4902,7 +4967,7 @@ static void SV_PumpClientSignon (client_t *client, qboolean send_keepalive)
 		if (!host_client->sendsignon)
 		{
 			if (!host_client->pextknown ||
-				(!SV_ClientHasPendingReliable (host_client) &&
+				((!SV_ClientHasPendingReliable (host_client) || SV_HoldClientReliable (host_client)) &&
 				 !host_client->message.overflowed && !host_client->dropasap))
 			{
 				if (send_keepalive && realtime - host_client->last_message > 5)
@@ -5345,16 +5410,9 @@ static const sizebuf_t *SV_ReconnectMessageFor (const client_t *client, const si
 
 static void SV_QueueReconnectPreamble (client_t *client, const sizebuf_t *msg)
 {
-	if (!client || !msg || !msg->cursize || client->signon_preamble.data)
+	if (!client || !msg || !msg->cursize)
 		return;
-	client->signon_preamble.data = (byte *) malloc (msg->cursize);
-	if (!client->signon_preamble.data)
-		Sys_Error ("SV_QueueReconnectPreamble: out of memory (%d bytes)", msg->cursize);
-	memcpy (client->signon_preamble.data, msg->data, msg->cursize);
-	client->signon_preamble.maxsize = msg->cursize;
-	client->signon_preamble.cursize = msg->cursize;
-	client->signon_preamble.allowoverflow = false;
-	client->signon_preamble.overflowed = false;
+	SV_AppendSignonMessage (&client->signon_preamble, msg);	// after anything left over from the old map
 }
 
 /*
