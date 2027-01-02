@@ -1891,6 +1891,250 @@ void IN_DemoScrubCapture(qboolean capture)
 	demoscrub_mouse_captured = capture;
 }
 
+/*
+================
+IN_MouseTest
+
+in_mousetest counts the mouse reports that reach the game and the time between
+them, using SDL's event timestamps so the frame rate doesn't matter. A mouse
+only reports while it moves, and a slow hand leaves some reports with nothing
+to say, so only stretches of fast movement count.
+================
+*/
+#define MOUSETEST_SECONDS		5
+#define MOUSETEST_MAX_SECONDS	30
+#define MOUSETEST_WINDOW		(SDL_NS_PER_SECOND / 10)	// reports are counted over this long
+#define MOUSETEST_MIN_WINDOWS	5
+#define MOUSETEST_BIN			(5 * SDL_NS_PER_US)
+#define MOUSETEST_BINS			4000	// a longer gap (20 ms) is tracked separately from active motion
+#define MOUSETEST_GAP_LIMIT		((Uint64)MOUSETEST_BINS * MOUSETEST_BIN)
+
+static struct
+{
+	qboolean		active;
+	int				duration_seconds;
+	int				countdown_left;
+	Uint64			end;
+	SDL_MouseID		mouse;
+	Uint64			window_start, last;	// last is 0 before the first report
+	int				window_reports;
+	double			window_moved;
+	Uint64			window_max_gap;
+	unsigned short	window_gaps[4096];	// in bins
+	float			rates[MOUSETEST_MAX_SECONDS * 10];
+	int				numrates;
+	unsigned int	gaps[MOUSETEST_BINS + 1];
+	unsigned int	numgaps;
+	Uint64			max_active_gap;
+	unsigned int	long_gaps;
+	Uint64			max_long_gap;
+} mousetest;
+
+static void IN_MouseTest_StartWindow (Uint64 timestamp)
+{
+	mousetest.window_start = mousetest.last = timestamp;
+	mousetest.window_reports = 0;
+	mousetest.window_moved = 0;
+	mousetest.window_max_gap = 0;
+}
+
+static void IN_MouseTest_Cancel (const char *reason)
+{
+	if (!mousetest.active)
+		return;
+	mousetest.active = false;
+	IN_UpdateGrabs ();
+	Con_Printf ("in_mousetest: %s\n", reason);
+}
+
+static void IN_MouseTest_Motion (const SDL_MouseMotionEvent *motion)
+{
+	Uint64 gap, elapsed;
+	unsigned int bin;
+	int i;
+
+	if (motion->which == SDL_TOUCH_MOUSEID)
+		return;
+	if (!mousetest.last || motion->which != mousetest.mouse || motion->timestamp < mousetest.last)
+	{
+		mousetest.mouse = motion->which;
+		IN_MouseTest_StartWindow (motion->timestamp);
+		return;
+	}
+
+	gap = motion->timestamp - mousetest.last;
+	if (gap > MOUSETEST_GAP_LIMIT)
+	{
+		mousetest.long_gaps++;
+		if (gap > mousetest.max_long_gap)
+			mousetest.max_long_gap = gap;
+		IN_MouseTest_StartWindow (motion->timestamp);
+		return;
+	}
+	if (mousetest.window_reports == Q_COUNTOF(mousetest.window_gaps))
+	{
+		IN_MouseTest_StartWindow (motion->timestamp);
+		return;
+	}
+
+	mousetest.last = motion->timestamp;
+	bin = (unsigned int)((gap + MOUSETEST_BIN / 2) / MOUSETEST_BIN);
+	if (bin > MOUSETEST_BINS)
+		bin = MOUSETEST_BINS;
+	mousetest.window_gaps[mousetest.window_reports++] = (unsigned short)bin;
+	if (gap > mousetest.window_max_gap)
+		mousetest.window_max_gap = gap;
+	mousetest.window_moved += fabs (motion->xrel) + fabs (motion->yrel);
+
+	elapsed = motion->timestamp - mousetest.window_start;
+	if (elapsed < MOUSETEST_WINDOW)
+		return;
+	if (mousetest.window_moved >= 2.0 * mousetest.window_reports && mousetest.numrates < (int)Q_COUNTOF(mousetest.rates))
+	{
+		mousetest.rates[mousetest.numrates++] = (float)(mousetest.window_reports * (double)SDL_NS_PER_SECOND / elapsed);
+		for (i = 0; i < mousetest.window_reports; i++)
+			mousetest.gaps[mousetest.window_gaps[i]]++;
+		mousetest.numgaps += mousetest.window_reports;
+		if (mousetest.window_max_gap > mousetest.max_active_gap)
+			mousetest.max_active_gap = mousetest.window_max_gap;
+	}
+	IN_MouseTest_StartWindow (motion->timestamp);
+}
+
+static int IN_MouseTest_CompareRates (const void *a, const void *b)
+{
+	float x = *(const float *)a, y = *(const float *)b;
+	return (x > y) - (x < y);
+}
+
+// Milliseconds between active reports that this fraction of intervals stay within.
+static double IN_MouseTest_Gap (double fraction)
+{
+	unsigned int rank = (unsigned int)(fraction * (mousetest.numgaps - 1)), seen = 0;
+	int i;
+
+	for (i = 0; i <= MOUSETEST_BINS; i++)
+	{
+		seen += mousetest.gaps[i];
+		if (seen > rank)
+			break;
+	}
+	if (i > MOUSETEST_BINS)
+		i = MOUSETEST_BINS;
+	return i * (double)MOUSETEST_BIN / SDL_NS_PER_MS;
+}
+
+static void IN_MouseTest_Report (void)
+{
+	static const int standard[] = {125, 250, 500, 1000, 2000, 4000, 8000};
+	float typical, best;
+	double consistency = 0.0;
+	int i, nearest = standard[0], consistency_pct, decimals;
+
+	if (mousetest.numrates < MOUSETEST_MIN_WINDOWS)
+	{
+		Con_Printf ("in_mousetest: not enough fast movement. Try again, moving the mouse in quick circles.\n");
+		return;
+	}
+
+	qsort (mousetest.rates, mousetest.numrates, sizeof(mousetest.rates[0]), IN_MouseTest_CompareRates);
+	typical = mousetest.rates[mousetest.numrates / 2];
+	best = mousetest.rates[(mousetest.numrates - 1) * 9 / 10];	// not the very top, which may be a burst
+	for (i = 1; i < (int)Q_COUNTOF(standard); i++)
+		if (fabs (log (best / standard[i])) < fabs (log (best / nearest)))
+			nearest = standard[i];
+	for (i = 0; i < mousetest.numrates; i++)
+		consistency += q_min (mousetest.rates[i], (float)nearest) / (double)nearest;
+	consistency_pct = (int)(consistency * 100.0 / mousetest.numrates + 0.5);
+	decimals = (nearest >= 4000) ? 3 : 2;
+
+	Con_Printf ("\nMouse input test - %d second%s\n\n",
+		mousetest.duration_seconds, mousetest.duration_seconds == 1 ? "" : "s");
+	Con_Printf ("  Observed rate      %5.0f Hz (peak %.0f Hz)\n", typical, best);
+	Con_Printf ("  Closest standard   %5d Hz\n", nearest);
+	Con_Printf ("  Rate consistency   %5d%%\n\n", consistency_pct);
+	Con_Printf ("  Median interval   %6.*f ms\n", decimals, IN_MouseTest_Gap (0.5));
+	Con_Printf ("  95th percentile   %6.*f ms\n", decimals, IN_MouseTest_Gap (0.95));
+	Con_Printf ("  Longest active    %6.*f ms\n", decimals, mousetest.max_active_gap / (double)SDL_NS_PER_MS);
+	if (mousetest.long_gaps)
+		Con_Printf ("  Gaps over 20 ms   %6u (longest %.2f ms; may include hand pauses)\n",
+			mousetest.long_gaps, mousetest.max_long_gap / (double)SDL_NS_PER_MS);
+	else
+		Con_Printf ("  Gaps over 20 ms   %6u\n", 0u);
+	Con_Printf ("\n  Based on %.1fs of fast movement. Measured SDL events; hardware polling may differ.\n",
+		mousetest.numrates * 0.1);
+	Con_Printf ("  Reports read together are spaced evenly.\n");
+#ifdef __APPLE__
+	if (hid_mouse_active && in_disablemacosxmouseaccel.value == 2)
+		Con_Printf ("  Raw Input is on, so aiming uses HID motion. This measured SDL's events instead.\n");
+#endif
+}
+
+static void IN_MouseTest_Frame (void)
+{
+	Uint64 now;
+	int remaining;
+
+	if (!mousetest.active)
+		return;
+	if (!windowhasfocus)
+	{
+		IN_MouseTest_Cancel ("stopped because the window lost focus.");
+		return;
+	}
+	now = SDL_GetTicksNS ();
+	if (now >= mousetest.end)
+	{
+		IN_MouseTest_Report ();
+		mousetest.active = false;
+		IN_UpdateGrabs ();
+		return;
+	}
+	remaining = (int)((mousetest.end - now + SDL_NS_PER_SECOND - 1) / SDL_NS_PER_SECOND);
+	if (remaining < mousetest.countdown_left && remaining > 0)
+	{
+		mousetest.countdown_left = remaining;
+		Con_Printf ("in_mousetest: %d...\n", remaining);
+	}
+}
+
+static void IN_MouseTest_f (void)
+{
+	int seconds;
+
+	if (Cmd_Argc () == 2 && !q_strcasecmp (Cmd_Argv (1), "stop"))
+	{
+		if (mousetest.active)
+			IN_MouseTest_Cancel ("cancelled.");
+		else
+			Con_Printf ("in_mousetest: not running.\n");
+		return;
+	}
+
+	seconds = (Cmd_Argc () > 1) ? atoi (Cmd_Argv (1)) : MOUSETEST_SECONDS;
+	if (Cmd_Argc () > 2 || seconds < 1)
+	{
+		Con_Printf ("usage: in_mousetest [seconds|stop]\n");
+		Con_Printf ("  measures observed mouse report rate and intervals (press Esc to cancel)\n");
+		return;
+	}
+	if (no_mouse || !windowhasfocus)
+	{
+		Con_Printf ("in_mousetest: %s\n", no_mouse ? "mouse input is off" : "the window needs focus");
+		return;
+	}
+
+	seconds = q_min (seconds, MOUSETEST_MAX_SECONDS);
+	memset (&mousetest, 0, sizeof(mousetest));
+	mousetest.active = true;
+	mousetest.duration_seconds = seconds;
+	mousetest.countdown_left = seconds;
+	mousetest.end = SDL_GetTicksNS () + (Uint64)seconds * SDL_NS_PER_SECOND;
+	IN_UpdateGrabs ();	// Windows merges reports unless the mouse is held
+	Con_Printf ("in_mousetest: move the mouse in quick circles for %d second%s (press Esc to cancel).\n",
+		seconds, seconds == 1 ? "" : "s");
+}
+
 static void IN_UpdateGrabs_Internal(qboolean forecerelease)
 {
 	qboolean wantcursor;	//we're trying to get a cursor here...
@@ -1924,6 +2168,9 @@ static void IN_UpdateGrabs_Internal(qboolean forecerelease)
 
 	if (pong_active) // woods #pong
 		freemouse = true;
+
+	if (mousetest.active && windowhasfocus)
+		freemouse = wantcursor = false;
 
 	needevents = (!wantcursor) || key_dest == key_game || key_dest == key_console || key_dest == key_message; // woods #conselection
 
@@ -2714,6 +2961,7 @@ void IN_Init (void)
 	Cvar_RegisterVariable(&gyro_noise_thresh);
 
 	Cmd_AddCommand("in_mouseinfo", IN_MouseInfo_f);
+	Cmd_AddCommand("in_mousetest", IN_MouseTest_f);
 	Cmd_AddCommand("+gyroaction", IN_GyroActionDown);
 	Cmd_AddCommand("-gyroaction", IN_GyroActionUp);
 	Cmd_AddCommand("gamecontrollerdb_reload", IN_ReloadControllerMappings_f);
@@ -7117,6 +7365,12 @@ static void IN_SendKeyEvents_Internal (qboolean full)
 		// are based on key position, not the label on the key cap.
 			key = IN_ScancodeToQuakeKey(event.key.scancode);
 
+			if (mousetest.active && down && key == K_ESCAPE)
+			{
+				IN_MouseTest_Cancel ("cancelled.");
+				break;
+			}
+
 			if (Wheel_IsOpen () && down && key == K_ESCAPE && key_dest == key_game)
 			{
 				Wheel_Cancel ();
@@ -7229,6 +7483,12 @@ static void IN_SendKeyEvents_Internal (qboolean full)
 			if (event.motion.which && event.motion.which != SDL_TOUCH_MOUSEID)
 				last_mouse = event.motion.which;
 			lastactivetype = KD_MOUSE;
+			if (mousetest.active)
+			{
+				IN_MouseTest_Motion(&event.motion);
+				if (key_dest != key_game)
+					break;	// there is no cursor to move during the test
+			}
 			if (IN_DemoScrubHandleMotion(&event))
 				break;
 			if (key_dest == key_menu) // woods #mousemenu
@@ -7419,6 +7679,8 @@ static void IN_SendKeyEvents_Internal (qboolean full)
 	SDL_WindowFlags focus = window ? SDL_GetWindowFlags(window) : 0;
 	Key_UpdateQCInputFocus((focus & SDL_WINDOW_MOUSE_FOCUS) != 0,
 		(focus & SDL_WINDOW_INPUT_FOCUS) != 0);
+
+	IN_MouseTest_Frame();
 
 	IN_DemoScrubRefreshCursor();
 
