@@ -107,20 +107,56 @@ Cvar_List_f -- johnfitz
 */
 static const char *Cvar_DisplayString (const cvar_t *var, const char *value);	// woods #remotecmd
 
+typedef struct
+{
+	cvar_t			*cvar;
+	const cvarhist_t	*hist;
+} cvarlist_row_t;
+
+static int Cvar_ListRowCompareDesc (const void *pa, const void *pb)
+{
+	const cvarlist_row_t *a = (const cvarlist_row_t *)pa;
+	const cvarlist_row_t *b = (const cvarlist_row_t *)pb;
+	return CvarHist_CompareDateDesc (a->hist, a->cvar->name, b->hist, b->cvar->name);
+}
+
+static qboolean Cvar_ParsePositiveInt (const char *s, int *out)
+{
+	const char *p;
+	int val = 0;
+
+	if (!s || !*s)
+		return false;
+	for (p = s; *p; p++)
+	{
+		if (*p < '0' || *p > '9')
+			return false;
+		if (val > 100000)
+			return false;
+		val = val * 10 + (*p - '0');
+	}
+	if (val <= 0)
+		return false;
+	*out = val;
+	return true;
+}
+
 void Cvar_List_f (void)
 {
 	cvar_t	*cvar;
-	const char 	*partial;
-	int		i, len, count, modified, archived, serverinfo;
-	qboolean	filter_modified, filter_archived, filter_serverinfo;
+	const char 	*partial = NULL;
+	const char	*engine_filter = NULL;
+	const char	*date_filter = NULL;
+	const char	*since_version = NULL;
+	int		i, len = 0, count, shown, modified, archived, serverinfo;
+	int		limit = 0;
+	qboolean	filter_modified = false, filter_archived = false, filter_serverinfo = false;
 	qboolean	changed_only = false, show_defaults = false, wildcard = false;
+	qboolean	sort_latest = false, show_history = false;
 
-	partial = NULL;
-	len = 0;
-	filter_modified = filter_archived = filter_serverinfo = false;
-
-	// args may be filter flags (any combination of !, *, s — combined like "*!s" or as separate args)
-	// and/or a partial name prefix. A token made up entirely of flag chars is treated as flags.
+	// args may be filter flags (any combination of !, *, s — combined like "*!s" or as separate args),
+	// options (-c, -v, -d, -f archive, -l, -n count, -e engine), a year or release version,
+	// and/or a partial name prefix/wildcard.
 	for (i = 1; i < Cmd_Argc(); i++)
 	{
 		const char	*arg = Cmd_Argv(i);
@@ -141,6 +177,23 @@ void Cvar_List_f (void)
 				case 'c': filter_modified = changed_only = true; break;
 				case 'v': break; // current values are always displayed
 				case 'd': show_defaults = true; break;
+				case 'l': sort_latest = show_history = true; break;
+				case 'n':
+					if (++i >= Cmd_Argc() || !Cvar_ParsePositiveInt (Cmd_Argv(i), &limit))
+					{
+						Con_SafePrintf ("cvarlist: -n requires a positive number\n");
+						return;
+					}
+					break;
+				case 'e':
+					if (++i >= Cmd_Argc() || !CvarHist_IsValidEngineFilter (Cmd_Argv(i)))
+					{
+						Con_SafePrintf ("cvarlist: -e requires an engine (qssm, qss, qs, fitz, quake)\n");
+						return;
+					}
+					engine_filter = Cmd_Argv(i);
+					show_history = true;
+					break;
 				case 'f':
 					if (++i >= Cmd_Argc() || strcmp(Cmd_Argv(i), "archive"))
 					{
@@ -150,9 +203,13 @@ void Cvar_List_f (void)
 					filter_archived = true;
 					break;
 				case 'h':
-					Con_SafePrintf ("cvarlist [-cvd] [-f archive] [changed] [! * s] [prefix or wildcard]\n"
+					Con_SafePrintf ("cvarlist [-cvdl] [-n count] [-e engine] [-f archive] [changed] [! * s] [year|version] [prefix or wildcard]\n"
 						"  -c, changed: non-default, writable cvars\n"
 						"  -v: current values (always shown); -d: also show defaults\n"
+						"  -l: sort by date added (newest first)\n"
+						"  -n count: show at most count cvars\n"
+						"  -e engine: filter by engine (qssm, qss, qs, fitz, quake)\n"
+						"  year|version: filter by year (2026) or added since release (1.7.0)\n"
 						"  !: non-default cvars; *: archived; s: serverinfo\n");
 					return;
 				default:
@@ -181,6 +238,16 @@ void Cvar_List_f (void)
 				else if (*c == 's') filter_serverinfo = true;
 			}
 		}
+		else if (!since_version && CvarHist_IsVersionToken (arg))
+		{
+			since_version = (arg[0] == 'v' || arg[0] == 'V') ? (arg + 1) : arg;
+			sort_latest = show_history = true;
+		}
+		else if (!date_filter && CvarHist_IsYearToken (arg))
+		{
+			date_filter = arg;
+			sort_latest = show_history = true;
+		}
 		else if (!partial && *arg)
 		{
 			partial = arg;
@@ -189,43 +256,171 @@ void Cvar_List_f (void)
 		}
 	}
 
-	count = modified = archived = serverinfo = 0;
-	for (cvar = cvar_vars ; cvar ; cvar = cvar->next)
+	if (show_history && !CvarHist_Available ())
 	{
-		qboolean is_modified, is_archived, is_serverinfo;
+		Con_SafePrintf ("cvarlist: history is unavailable (misc/history.json missing from qssm.pak)\n");
+		return;
+	}
 
-		if (partial && (wildcard ? !wildcmp(partial, cvar->name) : Q_strncmp(partial, cvar->name, len)))
+	count = shown = modified = archived = serverinfo = 0;
+	if (sort_latest)
+	{
+		int total_vars = 0;
+		cvarlist_row_t *rows;
+
+		for (cvar = cvar_vars ; cvar ; cvar = cvar->next)
+			total_vars++;
+		rows = total_vars ? (cvarlist_row_t *)malloc ((size_t)total_vars * sizeof (*rows)) : NULL;
+		if (total_vars && !rows)
 		{
-			continue;
+			Con_SafePrintf ("cvarlist: out of memory\n");
+			return;
 		}
-		is_modified   = cvar->default_string && strcmp(cvar->string, cvar->default_string);
-		if (changed_only && (cvar->flags & CVAR_ROM)) continue;
-		is_archived   = (cvar->flags & CVAR_ARCHIVE) != 0;
-		is_serverinfo = (cvar->flags & CVAR_NOTIFY)  != 0;
 
-		if (filter_modified   && !is_modified)   continue;
-		if (filter_archived   && !is_archived)   continue;
-		if (filter_serverinfo && !is_serverinfo) continue;
+		for (cvar = cvar_vars ; cvar ; cvar = cvar->next)
+		{
+			qboolean is_modified, is_archived, is_serverinfo;
+			const cvarhist_t *hist;
 
-		Con_SafePrintf ("%s%s%s %s \"%s\"",
-			is_modified  ? "!" : " ",
-			is_archived  ? "*" : " ",
-			is_serverinfo ? "s" : " ",
-			cvar->name,
-			Cvar_DisplayString (cvar, cvar->string));
-		if (show_defaults && cvar->default_string)
-			Con_SafePrintf (", default \"%s\"", Cvar_DisplayString (cvar, cvar->default_string));
-		Con_SafePrintf ("\n");
-		count++;
-		if (is_modified)   modified++;
-		if (is_archived)   archived++;
-		if (is_serverinfo) serverinfo++;
+			if (partial && (wildcard ? !wildcmp(partial, cvar->name) : Q_strncmp(partial, cvar->name, len)))
+				continue;
+			is_modified   = cvar->default_string && strcmp(cvar->string, cvar->default_string);
+			if (changed_only && (cvar->flags & CVAR_ROM)) continue;
+			is_archived   = (cvar->flags & CVAR_ARCHIVE) != 0;
+			is_serverinfo = (cvar->flags & CVAR_NOTIFY)  != 0;
+
+			if (filter_modified   && !is_modified)   continue;
+			if (filter_archived   && !is_archived)   continue;
+			if (filter_serverinfo && !is_serverinfo) continue;
+
+			hist = CvarHist_Find (cvar->name, CVARHIST_CVAR);
+			if (engine_filter && (!hist || !CvarHist_MatchEngine (hist->engine, engine_filter)))
+				continue;
+			if (date_filter && !CvarHist_MatchDate (hist, date_filter))
+				continue;
+			if (since_version && !CvarHist_AddedSinceVersion (hist, since_version))
+				continue;
+
+			rows[count].cvar = cvar;
+			rows[count].hist = hist;
+			count++;
+			if (is_modified)   modified++;
+			if (is_archived)   archived++;
+			if (is_serverinfo) serverinfo++;
+		}
+
+		if (count > 1)
+			qsort (rows, (size_t)count, sizeof (*rows), Cvar_ListRowCompareDesc);
+
+		if (count > 0)
+		{
+			Con_SafePrintf ("%-15s  %-10s      %s\n", "First seen", "Engine", "Cvar");
+			Con_SafePrintf ("-------------------------------------------------------\n");
+		}
+		for (i = 0; i < count; i++)
+		{
+			qboolean is_modified, is_archived, is_serverinfo;
+
+			if (limit > 0 && shown >= limit)
+				break;
+			cvar = rows[i].cvar;
+			is_modified   = cvar->default_string && strcmp(cvar->string, cvar->default_string);
+			is_archived   = (cvar->flags & CVAR_ARCHIVE) != 0;
+			is_serverinfo = (cvar->flags & CVAR_NOTIFY)  != 0;
+
+			Con_SafePrintf ("%-15s  %-10s  %s%s%s %s \"%s\"",
+				CvarHist_DateDisplay (rows[i].hist),
+				CvarHist_EngineShort (rows[i].hist ? rows[i].hist->engine : NULL),
+				is_modified  ? "!" : " ",
+				is_archived  ? "*" : " ",
+				is_serverinfo ? "s" : " ",
+				cvar->name,
+				Cvar_DisplayString (cvar, cvar->string));
+			if (show_defaults && cvar->default_string)
+				Con_SafePrintf (", default \"%s\"", Cvar_DisplayString (cvar, cvar->default_string));
+			Con_SafePrintf ("\n");
+			shown++;
+		}
+		free (rows);
+	}
+	else
+	{
+		for (cvar = cvar_vars ; cvar ; cvar = cvar->next)
+		{
+			qboolean is_modified, is_archived, is_serverinfo;
+			const cvarhist_t *hist = NULL;
+
+			if (partial && (wildcard ? !wildcmp(partial, cvar->name) : Q_strncmp(partial, cvar->name, len)))
+			{
+				continue;
+			}
+			is_modified   = cvar->default_string && strcmp(cvar->string, cvar->default_string);
+			if (changed_only && (cvar->flags & CVAR_ROM)) continue;
+			is_archived   = (cvar->flags & CVAR_ARCHIVE) != 0;
+			is_serverinfo = (cvar->flags & CVAR_NOTIFY)  != 0;
+
+			if (filter_modified   && !is_modified)   continue;
+			if (filter_archived   && !is_archived)   continue;
+			if (filter_serverinfo && !is_serverinfo) continue;
+
+			if (show_history)
+			{
+				hist = CvarHist_Find (cvar->name, CVARHIST_CVAR);
+				if (engine_filter && (!hist || !CvarHist_MatchEngine (hist->engine, engine_filter)))
+					continue;
+				if (date_filter && !CvarHist_MatchDate (hist, date_filter))
+					continue;
+				if (since_version && !CvarHist_AddedSinceVersion (hist, since_version))
+					continue;
+			}
+
+			count++;
+			if (is_modified)   modified++;
+			if (is_archived)   archived++;
+			if (is_serverinfo) serverinfo++;
+
+			if (limit > 0 && shown >= limit)
+				continue;
+
+			if (show_history)
+			{
+				if (shown == 0)
+				{
+					Con_SafePrintf ("%-15s  %-10s      %s\n", "First seen", "Engine", "Cvar");
+					Con_SafePrintf ("-------------------------------------------------------\n");
+				}
+				Con_SafePrintf ("%-15s  %-10s  %s%s%s %s \"%s\"",
+					CvarHist_DateDisplay (hist),
+					CvarHist_EngineShort (hist ? hist->engine : NULL),
+					is_modified  ? "!" : " ",
+					is_archived  ? "*" : " ",
+					is_serverinfo ? "s" : " ",
+					cvar->name,
+					Cvar_DisplayString (cvar, cvar->string));
+			}
+			else
+			{
+				Con_SafePrintf ("%s%s%s %s \"%s\"",
+					is_modified  ? "!" : " ",
+					is_archived  ? "*" : " ",
+					is_serverinfo ? "s" : " ",
+					cvar->name,
+					Cvar_DisplayString (cvar, cvar->string));
+			}
+			if (show_defaults && cvar->default_string)
+				Con_SafePrintf (", default \"%s\"", Cvar_DisplayString (cvar, cvar->default_string));
+			Con_SafePrintf ("\n");
+			shown++;
+		}
 	}
 
 	Con_SafePrintf ("\n");
 	Con_SafePrintf (" ^m!^m modified   ^m*^m archived   ^ms^m serverinfo\n");
 	Con_SafePrintf ("\n");
-	Con_SafePrintf (" ^m%i^m cvars", count);
+	if (limit > 0 && shown < count)
+		Con_SafePrintf (" showing ^m%i^m of ^m%i^m cvars", shown, count);
+	else
+		Con_SafePrintf (" ^m%i^m cvars", count);
 	if (filter_modified || filter_archived || filter_serverinfo)
 	{
 		Con_SafePrintf (" with ^m%s%s%s^m",
@@ -233,6 +428,12 @@ void Cvar_List_f (void)
 			filter_archived   ? "*" : "",
 			filter_serverinfo ? "s" : "");
 	}
+	if (since_version)
+		Con_SafePrintf (" since ^m%s^m", since_version);
+	if (date_filter)
+		Con_SafePrintf (" from ^m%s^m", date_filter);
+	if (engine_filter)
+		Con_SafePrintf (" (%s)", engine_filter);
 	if (partial)
 	{
 		Con_SafePrintf (" matching \"^m%s^m\"", partial);

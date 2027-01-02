@@ -314,6 +314,7 @@ typedef struct
 #include "netgraph.h" // woods #netgraph
 #include "framecapture.h" // woods #framecapture
 #include "descriptions.h"
+#include "cvarhistory.h" // woods #cvarhistory
 
 #include "cmd.h"
 #include "crc.h"

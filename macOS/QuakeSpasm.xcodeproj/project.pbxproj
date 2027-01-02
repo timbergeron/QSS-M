@@ -79,6 +79,7 @@
 		6BD5EDE347F4709D4D5A668E /* netgraph.c in Sources */ = {isa = PBXBuildFile; fileRef = 45D9CF338A0A499756A18226 /* netgraph.c */; };
 		29172426F81D44F0879493AB /* framecapture.c in Sources */ = {isa = PBXBuildFile; fileRef = 50FE796941C5405392EDD69C /* framecapture.c */; };
 		E31A689E06E3C40AB1047548 /* descriptions.c in Sources */ = {isa = PBXBuildFile; fileRef = 1B968A4F804632F0BA7128A2 /* descriptions.c */; };
+		C4A815700000000000000A02 /* cvarhistory.c in Sources */ = {isa = PBXBuildFile; fileRef = C4A815700000000000000A01 /* cvarhistory.c */; };
 		664D98C319CF6B78000D395C /* net_loop.c in Sources */ = {isa = PBXBuildFile; fileRef = 48728D2A0D3004A80004D61B /* net_loop.c */; };
 		664D98C419CF6B78000D395C /* snd_dma.c in Sources */ = {isa = PBXBuildFile; fileRef = 486577C80D31A22A00E7920A /* snd_dma.c */; };
 		664D98C519CF6B78000D395C /* snd_mem.c in Sources */ = {isa = PBXBuildFile; fileRef = 486577C90D31A22A00E7920A /* snd_mem.c */; };
@@ -369,6 +370,8 @@
 		45D9CF338A0A499756A18226 /* netgraph.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = netgraph.c; path = ../Quake/netgraph.c; sourceTree = SOURCE_ROOT; };
 		50FE796941C5405392EDD69C /* framecapture.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = framecapture.c; path = ../Quake/framecapture.c; sourceTree = SOURCE_ROOT; };
 		1B968A4F804632F0BA7128A2 /* descriptions.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = descriptions.c; path = ../Quake/descriptions.c; sourceTree = SOURCE_ROOT; };
+		C4A815700000000000000A01 /* cvarhistory.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = cvarhistory.c; path = ../Quake/cvarhistory.c; sourceTree = SOURCE_ROOT; };
+		C4A815700000000000000A03 /* cvarhistory.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = cvarhistory.h; path = ../Quake/cvarhistory.h; sourceTree = SOURCE_ROOT; };
 		48728D290D3004A80004D61B /* net_dgrm.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = net_dgrm.h; path = ../Quake/net_dgrm.h; sourceTree = SOURCE_ROOT; };
 		48728D2A0D3004A80004D61B /* net_loop.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; name = net_loop.c; path = ../Quake/net_loop.c; sourceTree = SOURCE_ROOT; };
 		48728D2B0D3004A80004D61B /* net_loop.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = net_loop.h; path = ../Quake/net_loop.h; sourceTree = SOURCE_ROOT; };
@@ -801,6 +804,8 @@
 				45D9CF338A0A499756A18226 /* netgraph.c */,
 				50FE796941C5405392EDD69C /* framecapture.c */,
 				1B968A4F804632F0BA7128A2 /* descriptions.c */,
+				C4A815700000000000000A01 /* cvarhistory.c */,
+				C4A815700000000000000A03 /* cvarhistory.h */,
 				48728D2A0D3004A80004D61B /* net_loop.c */,
 				483A783F0D2EEAAB00CB2E4C /* net_main.c */,
 				D15A00110000000000000001 /* net_address.c */,
@@ -1109,6 +1114,7 @@
 				6BD5EDE347F4709D4D5A668E /* netgraph.c in Sources */,
 				29172426F81D44F0879493AB /* framecapture.c in Sources */,
 				E31A689E06E3C40AB1047548 /* descriptions.c in Sources */,
+				C4A815700000000000000A02 /* cvarhistory.c in Sources */,
 				664D98C319CF6B78000D395C /* net_loop.c in Sources */,
 				664D98C419CF6B78000D395C /* snd_dma.c in Sources */,
 				FD07DF972782B50C005CB9D9 /* location.c in Sources */,

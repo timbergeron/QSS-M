@@ -1117,6 +1117,7 @@ static void Host_FinishStartupConfig_f (void)
 		return;
 	host_startup_config_pending = false;
 	Cvar_MarkArchiveSaved ();
+	CvarHist_CheckUpdateOnStartup (); // woods #cvarhistory
 }
 
 /*
@@ -1472,6 +1473,7 @@ static char *Config_FindTrailingComment (char *line)
 static qboolean Config_IsEngineComment (const char *line)
 {
 	static const char verprefix[] = "// QSS-M ";
+	static const char histprefix[] = "// history-seen ";
 	size_t len = strlen (line);
 
 	// borders, banner and section headings
@@ -1486,6 +1488,9 @@ static qboolean Config_IsEngineComment (const char *line)
 	if (!strcmp (line, "// " ENGINE_NAME_AND_VER))
 		return true;
 	if (!strncmp (line, verprefix, sizeof (verprefix) - 1) && !strchr (line + sizeof (verprefix) - 1, ' '))
+		return true;
+	// "// history-seen <YYYY-MM-DD>" -- woods #cvarhistory
+	if (!strncmp (line, histprefix, sizeof (histprefix) - 1) && !strchr (line + sizeof (histprefix) - 1, ' '))
 		return true;
 	return false;
 }
@@ -1862,6 +1867,11 @@ static void Config_PrintPreamble(FILE* f)
 	Config_PrintBorder(f);
 	fprintf(f, "\n// %s's config (%s)\n", cl_name.string, str);
 	fprintf(f, "// "ENGINE_NAME_AND_VER"\n");
+	{
+		const char *hist_latest = CvarHist_LatestDate (); // woods #cvarhistory
+		if (hist_latest && *hist_latest)
+			fprintf(f, "// history-seen %s\n", hist_latest);
+	}
 	fprintf(f, "%s\n", CFG_NOTE_KEEP); // woods #cfgcomments
 
 }
@@ -4967,6 +4977,7 @@ void Host_Init (void)
 	COM_InitFilesystem ();
 	Host_InitLocal ();
 	Desc_Init ();
+	CvarHist_Init (); // woods #cvarhistory
 	W_LoadWadFile (); //johnfitz -- filename is now hard-coded for honesty
 	if (cls.state != ca_dedicated)
 	{

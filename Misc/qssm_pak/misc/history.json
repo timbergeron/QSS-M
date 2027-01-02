@@ -1,0 +1,6029 @@
+{
+ "schema": 1,
+ "generated_at": 1798863435,
+ "digest": "fc6a479fb2bb6b847865f99e602db2ab1fca64765ea974a35d0641c1b5fea498",
+ "releases": [
+  {
+   "version": "1.4.1",
+   "date": "2022-01-13"
+  },
+  {
+   "version": "1.5.5",
+   "date": "2023-03-21"
+  },
+  {
+   "version": "1.6.5",
+   "date": "2025-06-16"
+  },
+  {
+   "version": "1.7.0",
+   "date": "2026-11-12"
+  }
+ ],
+ "entries": [
+  {
+   "name": "+altmodifier",
+   "kind": "cmd",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "+attack",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+back",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+button3",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "+button4",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "+button5",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "+button6",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "+button7",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "+button8",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "+forward",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+gyroaction",
+   "kind": "cmd",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "+impulsemenu",
+   "kind": "cmd",
+   "date": "2026-12-05",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "+jump",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+klook",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+left",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+lookdown",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+lookup",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+mlook",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+movedown",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+moveleft",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+moveright",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+moveup",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+right",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+showscores",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+speed",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+strafe",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+use",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "+voip",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "+weaponwheel",
+   "kind": "cmd",
+   "date": "2026-05-17",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "+zoom",
+   "kind": "cmd",
+   "date": "2022-09-03",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "-altmodifier",
+   "kind": "cmd",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "-attack",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-back",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-button3",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "-button4",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "-button5",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "-button6",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "-button7",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "-button8",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "-forward",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-gyroaction",
+   "kind": "cmd",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "-impulsemenu",
+   "kind": "cmd",
+   "date": "2026-12-05",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "-jump",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-klook",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-left",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-lookdown",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-lookup",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-mlook",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-movedown",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-moveleft",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-moveright",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-moveup",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-right",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-showscores",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-speed",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-strafe",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-use",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "-voip",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "-weaponwheel",
+   "kind": "cmd",
+   "date": "2026-05-17",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "-zoom",
+   "kind": "cmd",
+   "date": "2022-09-03",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "_cl_color",
+   "kind": "cmd",
+   "date": "2020-09-02",
+   "engine": "QSS"
+  },
+  {
+   "name": "_cl_name",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "_netdiag_after",
+   "kind": "cmd",
+   "date": "2026-10-07",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "_netdiag_autoreport",
+   "kind": "cmd",
+   "date": "2026-10-07",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "_netdiag_autostatus",
+   "kind": "cmd",
+   "date": "2026-10-07",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "_netdiag_disconnect_after",
+   "kind": "cmd",
+   "date": "2026-10-07",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "_netdiag_ignorefocus",
+   "kind": "cmd",
+   "date": "2026-10-07",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "_netdiag_replay",
+   "kind": "cmd",
+   "date": "2026-10-07",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "_netdiag_stall",
+   "kind": "cmd",
+   "date": "2026-10-07",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "_snd_mixahead",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "addloc",
+   "kind": "cmd",
+   "date": "2024-09-18",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "alias",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "aliasedit",
+   "kind": "cmd",
+   "date": "2024-09-24",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "aliaslist",
+   "kind": "cmd",
+   "date": "2023-01-01",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "allow_download",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "allow_download_sky",
+   "kind": "cvar",
+   "date": "2025-07-18",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "ambient_fade",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "ambient_level",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "apropos",
+   "kind": "cmd",
+   "date": "2017-04-02",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "audiofiles",
+   "kind": "cmd",
+   "date": "2026-07-15",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "b_switch",
+   "kind": "cvar",
+   "date": "2022-09-06",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "ban",
+   "kind": "cmd",
+   "date": "2010-06-21",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "begin",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "bf",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "bgm_extmusic",
+   "kind": "cvar",
+   "date": "2011-01-10",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "bgmvolume",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "bind",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "bindedit",
+   "kind": "cmd",
+   "date": "2024-09-24",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "bindlist",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "bookmark",
+   "kind": "cmd",
+   "date": "2024-06-11",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "bottomcolor",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "campaign",
+   "kind": "cvar",
+   "date": "2021-08-22",
+   "engine": "QSS"
+  },
+  {
+   "name": "centerview",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cfg_convert",
+   "kind": "cmd",
+   "date": "2026-12-10",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "cfg_save_aliases",
+   "kind": "cvar",
+   "date": "2024-10-29",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "cfg_unbindall",
+   "kind": "cvar",
+   "date": "2012-09-12",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "changelevel",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "chase_active",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "chase_back",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "chase_modelangles",
+   "kind": "cvar",
+   "date": "2026-05-22",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "chase_right",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "chase_up",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cl_afk",
+   "kind": "cvar",
+   "date": "2022-03-21",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "cl_aliasoverlap",
+   "kind": "cvar",
+   "date": "2025-03-12",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "cl_alwaysrun",
+   "kind": "cvar",
+   "date": "2017-08-23",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "cl_ambient",
+   "kind": "cvar",
+   "date": "2022-12-01",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "cl_anglespeedkey",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cl_announce_transfer",
+   "kind": "cvar",
+   "date": "2026-10-12",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_autodemo",
+   "kind": "cvar",
+   "date": "2021-10-13",
+   "engine": "QSS-M",
+   "version": "1.4.1"
+  },
+  {
+   "name": "cl_autovote",
+   "kind": "cvar",
+   "date": "2024-12-06",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "cl_autovote_list",
+   "kind": "cvar",
+   "date": "2026-03-16",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_backspeed",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cl_beams_polygons",
+   "kind": "cvar",
+   "date": "2025-12-02",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_bob",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cl_bobbing",
+   "kind": "cvar",
+   "date": "2023-01-10",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "cl_bobcycle",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cl_bobup",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cl_chat_autocomplete",
+   "kind": "cvar",
+   "date": "2026-08-19",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_chatmode",
+   "kind": "cvar",
+   "date": "2026-07-14",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_confirmquit",
+   "kind": "cvar",
+   "date": "2026-09-07",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_contentfilter",
+   "kind": "cvar",
+   "date": "2025-03-03",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "cl_crmod_vote_keys",
+   "kind": "cvar",
+   "date": "2026-12-05",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "cl_ctf_pub_modelswap",
+   "kind": "cvar",
+   "date": "2026-05-18",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_damagehue",
+   "kind": "cvar",
+   "date": "2021-10-12",
+   "engine": "QSS-M",
+   "version": "1.4.1"
+  },
+  {
+   "name": "cl_damagehuecolor",
+   "kind": "cvar",
+   "date": "2023-10-11",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "cl_deadbodyfilter",
+   "kind": "cvar",
+   "date": "2022-08-12",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "cl_demo_eyecam",
+   "kind": "cvar",
+   "date": "2026-03-04",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_demo_format",
+   "kind": "cvar",
+   "date": "2026-03-26",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_demo_minframes",
+   "kind": "cvar",
+   "date": "2026-05-17",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_demoeyes",
+   "kind": "cvar",
+   "date": "2025-12-08",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_demoreel",
+   "kind": "cvar",
+   "date": "2021-09-09",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_demoreel_playback_controls",
+   "kind": "cvar",
+   "date": "2026-08-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_discord_presence",
+   "kind": "cvar",
+   "date": "2026-07-22",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_display_server_hostnames",
+   "kind": "cvar",
+   "date": "2026-07-12",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_download_csprogs",
+   "kind": "cvar",
+   "date": "2026-12-02",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "cl_forwardspeed",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cl_gun_drift",
+   "kind": "cvar",
+   "date": "2026-01-29",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_gun_fovscale",
+   "kind": "cvar",
+   "date": "2021-09-02",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "cl_gunx",
+   "kind": "cvar",
+   "date": "2026-08-02",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_guny",
+   "kind": "cvar",
+   "date": "2026-08-02",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_gunz",
+   "kind": "cvar",
+   "date": "2026-08-02",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_idle",
+   "kind": "cvar",
+   "date": "2022-07-17",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "cl_idledisconnect",
+   "kind": "cvar",
+   "date": "2026-11-21",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "cl_idlefps",
+   "kind": "cvar",
+   "date": "2026-11-21",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "cl_iDrive",
+   "kind": "cvar",
+   "date": "2025-07-17",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_lightning_zadjust",
+   "kind": "cvar",
+   "date": "2026-06-22",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_lowlatency",
+   "kind": "cvar",
+   "date": "2026-12-06",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "cl_lowlatency_status",
+   "kind": "cmd",
+   "date": "2026-12-15",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "cl_mapshots",
+   "kind": "cvar",
+   "date": "2026-08-11",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_mapshots_brightness",
+   "kind": "cvar",
+   "date": "2026-08-11",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_maxpitch",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cl_maxroll",
+   "kind": "cvar",
+   "date": "2026-07-22",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_menucrosshair",
+   "kind": "cvar",
+   "date": "2024-07-30",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "cl_migration_schema",
+   "kind": "cvar",
+   "date": "2026-05-13",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_minpitch",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cl_modmenu",
+   "kind": "cvar",
+   "date": "2026-07-09",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_movespeedkey",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cl_muzzleflash",
+   "kind": "cvar",
+   "date": "2022-12-27",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "cl_noclip_speed",
+   "kind": "cvar",
+   "date": "2026-05-26",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_nocsqc",
+   "kind": "cvar",
+   "date": "2018-05-01",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_nolerp",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cl_nopext",
+   "kind": "cvar",
+   "date": "2016-10-27",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_nopred",
+   "kind": "cvar",
+   "date": "2023-07-25",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "cl_onload",
+   "kind": "cvar",
+   "date": "2025-02-14",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "cl_ping",
+   "kind": "cvar",
+   "date": "2026-12-26",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "cl_ping_status",
+   "kind": "cmd",
+   "date": "2026-12-26",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "cl_pitchspeed",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cl_pong",
+   "kind": "cvar",
+   "date": "2025-05-05",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "cl_portpingprobe_delay",
+   "kind": "cvar",
+   "date": "2026-03-04",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_portpingprobe_enable",
+   "kind": "cvar",
+   "date": "2026-03-04",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_portpingprobe_port_probes",
+   "kind": "cvar",
+   "date": "2026-07-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_portpingprobe_probes",
+   "kind": "cvar",
+   "date": "2026-03-04",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_predict",
+   "kind": "cvar",
+   "date": "2022-07-17",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "cl_r2g",
+   "kind": "cvar",
+   "date": "2023-08-13",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "cl_recordingdemo",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_rollangle",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cl_rollspeed",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cl_rot",
+   "kind": "cvar",
+   "date": "2025-12-06",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_screenangle",
+   "kind": "cvar",
+   "date": "2023-10-29",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "cl_screenangle_speed",
+   "kind": "cvar",
+   "date": "2023-10-29",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "cl_shownet",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cl_sidespeed",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cl_smartspawn",
+   "kind": "cvar",
+   "date": "2022-12-18",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "cl_smoothcam_cubic",
+   "kind": "cvar",
+   "date": "2026-07-17",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_status",
+   "kind": "cmd",
+   "date": "2026-12-03",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "cl_truelightning",
+   "kind": "cvar",
+   "date": "2021-10-12",
+   "engine": "QSS-M",
+   "version": "1.4.1"
+  },
+  {
+   "name": "cl_upspeed",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cl_voip_autogain",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_voip_bitrate",
+   "kind": "cvar",
+   "date": "2020-07-08",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_voip_capturingvol",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_voip_codec",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_voip_codecs",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_voip_ducking",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_voip_micamp",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_voip_noisefilter",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_voip_play",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_voip_send",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_voip_showmeter",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_voip_test",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_voip_vad_delay",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_voip_vad_threshhold",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_warncmd",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "cl_web_download_url",
+   "kind": "cvar",
+   "date": "2024-01-09",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "cl_web_download_url2",
+   "kind": "cvar",
+   "date": "2024-01-09",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "cl_wheel_order",
+   "kind": "cvar",
+   "date": "2026-05-18",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cl_yawspeed",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "clear",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "clearhistory",
+   "kind": "cmd",
+   "date": "2026-06-23",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "clearlocs",
+   "kind": "cmd",
+   "date": "2024-09-18",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "cmd",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cmdcycle",
+   "kind": "cmd",
+   "date": "2026-09-08",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "cmdline",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cmdlist",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cmdtoggle",
+   "kind": "cmd",
+   "date": "2022-10-05",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "color",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "com_protocolname",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "con_autohint",
+   "kind": "cvar",
+   "date": "2026-07-14",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "con_clear_input_on_toggle",
+   "kind": "cvar",
+   "date": "2026-07-14",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "con_coldirection",
+   "kind": "cvar",
+   "date": "2024-01-18",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "con_colmax",
+   "kind": "cvar",
+   "date": "2024-01-18",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "con_cursorcolor",
+   "kind": "cvar",
+   "date": "2026-01-09",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "con_filter",
+   "kind": "cvar",
+   "date": "2022-07-17",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "con_line_spacing",
+   "kind": "cvar",
+   "date": "2026-12-27",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "con_logcenterprint",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "con_mm1mute",
+   "kind": "cvar",
+   "date": "2022-09-09",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "con_notifydiscord",
+   "kind": "cvar",
+   "date": "2025-09-11",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "con_notifydiscord_joins",
+   "kind": "cvar",
+   "date": "2026-12-17",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "con_notifyfade",
+   "kind": "cvar",
+   "date": "2023-08-06",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "con_notifyfadetime",
+   "kind": "cvar",
+   "date": "2023-08-06",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "con_notifylines",
+   "kind": "cvar",
+   "date": "2022-11-08",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "con_notifylist",
+   "kind": "cvar",
+   "date": "2022-09-04",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "con_notifyposition",
+   "kind": "cvar",
+   "date": "2023-05-29",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "con_notifytime",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "con_savehistory",
+   "kind": "cvar",
+   "date": "2026-06-23",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "con_typing",
+   "kind": "cvar",
+   "date": "2025-12-03",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "condump",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "connect",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "contrast",
+   "kind": "cvar",
+   "date": "2016-02-12",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "coop",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "crosshair",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cvarlist",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "cycle",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "deathmatch",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "demos",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "describe",
+   "kind": "cmd",
+   "date": "2026-12-02",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "developer",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "devstats",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "dir",
+   "kind": "cmd",
+   "date": "2021-03-18",
+   "engine": "QSS"
+  },
+  {
+   "name": "disablecsqc",
+   "kind": "cmd",
+   "date": "2020-09-04",
+   "engine": "QSS"
+  },
+  {
+   "name": "disassemble",
+   "kind": "cmd",
+   "date": "2026-11-27",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "disconnect",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "download",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "echo",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "edgefriction",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "edict",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "edictcount",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "edictfind",
+   "kind": "cmd",
+   "date": "2026-11-27",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "edictlinks",
+   "kind": "cmd",
+   "date": "2026-11-27",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "edicts",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "enablecsqc",
+   "kind": "cmd",
+   "date": "2020-09-04",
+   "engine": "QSS"
+  },
+  {
+   "name": "entdump",
+   "kind": "cmd",
+   "date": "2022-07-28",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "entities",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "exec",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "external_ents",
+   "kind": "cvar",
+   "date": "2011-09-15",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "external_ents_dir",
+   "kind": "cvar",
+   "date": "2024-08-25",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "external_lits_dir",
+   "kind": "cvar",
+   "date": "2025-09-11",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "external_vis",
+   "kind": "cvar",
+   "date": "2021-08-27",
+   "engine": "QSS"
+  },
+  {
+   "name": "f_status",
+   "kind": "cvar",
+   "date": "2023-03-03",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "find",
+   "kind": "cmd",
+   "date": "2017-07-19",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "flocate",
+   "kind": "cmd",
+   "date": "2021-03-18",
+   "engine": "QSS"
+  },
+  {
+   "name": "flush",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "fly",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "fog",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "fov",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "fov_adapt",
+   "kind": "cvar",
+   "date": "2013-01-31",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "fraglimit",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "framecapture",
+   "kind": "cmd",
+   "date": "2026-12-31",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "game",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gamecfg",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gamecontrollerdb_reload",
+   "kind": "cmd",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gamedir",
+   "kind": "cmd",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "games",
+   "kind": "cmd",
+   "date": "2010-02-27",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "gamma",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "give",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_affinemodels",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_alias_instancing",
+   "kind": "cvar",
+   "date": "2026-08-08",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gl_bmodel_instancing",
+   "kind": "cvar",
+   "date": "2026-06-09",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gl_caustics",
+   "kind": "cvar",
+   "date": "2025-05-05",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "gl_clear",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_cshift_contents_auto",
+   "kind": "cvar",
+   "date": "2026-06-01",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gl_cshiftpercent",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_cshiftpercent_bonus",
+   "kind": "cvar",
+   "date": "2017-10-03",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "gl_cshiftpercent_contents",
+   "kind": "cvar",
+   "date": "2017-10-03",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "gl_cshiftpercent_damage",
+   "kind": "cvar",
+   "date": "2017-10-03",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "gl_cshiftpercent_dead",
+   "kind": "cvar",
+   "date": "2025-07-17",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gl_cshiftpercent_powerup",
+   "kind": "cvar",
+   "date": "2017-10-03",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "gl_cull",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_describetexturemodes",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_enemycolor",
+   "kind": "cvar",
+   "date": "2022-09-02",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "gl_farclip",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_finish",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_flashblend",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_fullbrights",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_info",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_laserpoint",
+   "kind": "cvar",
+   "date": "2022-12-14",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "gl_laserpoint_alpha",
+   "kind": "cvar",
+   "date": "2022-12-14",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "gl_lightning_alpha",
+   "kind": "cvar",
+   "date": "2021-10-12",
+   "engine": "QSS-M",
+   "version": "1.4.1"
+  },
+  {
+   "name": "gl_load24bit",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "gl_load24bit_hud",
+   "kind": "cvar",
+   "date": "2024-04-24",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "gl_load24bit_skins",
+   "kind": "cvar",
+   "date": "2023-06-11",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "gl_load24bit_strict",
+   "kind": "cvar",
+   "date": "2027-01-01",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "gl_loadlitfiles",
+   "kind": "cvar",
+   "date": "2023-03-10",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "gl_max_size",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_motion_blur",
+   "kind": "cvar",
+   "date": "2025-07-18",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gl_nocolors",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_overbright",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_overbright_models",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_picmip",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_playermip",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_polyblend",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_powerupshells",
+   "kind": "cvar",
+   "date": "2025-04-01",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "gl_powerupshells_alpha",
+   "kind": "cvar",
+   "date": "2025-09-30",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gl_powerupshells_glow",
+   "kind": "cvar",
+   "date": "2026-10-13",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gl_powerupshells_width",
+   "kind": "cvar",
+   "date": "2026-10-14",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gl_simpleitems",
+   "kind": "cvar",
+   "date": "2026-12-06",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "gl_simpleitems_size",
+   "kind": "cvar",
+   "date": "2026-12-06",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "gl_smoothmodels",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_subdivide_size",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_teamcolor",
+   "kind": "cvar",
+   "date": "2022-09-02",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "gl_texture_anisotropy",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_texturemode",
+   "kind": "cvar",
+   "date": "2012-01-20",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "gl_triplebuffer",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "gl_waterfog",
+   "kind": "cvar",
+   "date": "2026-05-12",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gl_waterfog_density",
+   "kind": "cvar",
+   "date": "2026-05-12",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gl_zfix",
+   "kind": "cvar",
+   "date": "2011-08-24",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "god",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "goto",
+   "kind": "cmd",
+   "date": "2026-05-11",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gyro_calibration_x",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gyro_calibration_y",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gyro_calibration_z",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gyro_enable",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gyro_mode",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gyro_noise_thresh",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gyro_pitchsensitivity",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gyro_turning_axis",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "gyro_yawsensitivity",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "help",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "hints",
+   "kind": "cmd",
+   "date": "2023-03-28",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "history",
+   "kind": "cmd",
+   "date": "2023-01-01",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "horde",
+   "kind": "cvar",
+   "date": "2022-02-12",
+   "engine": "QuakeSpasm",
+   "version": "1.5.5"
+  },
+  {
+   "name": "host_cvar_migrate",
+   "kind": "cmd",
+   "date": "2026-05-13",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "host_framerate",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "host_maxfps",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "host_speeds",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "host_timescale",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "hostname",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "hunk_print",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "identify",
+   "kind": "cmd",
+   "date": "2021-10-13",
+   "engine": "QSS-M",
+   "version": "1.4.1"
+  },
+  {
+   "name": "if",
+   "kind": "cmd",
+   "date": "2023-08-06",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "if_exists",
+   "kind": "cmd",
+   "date": "2026-12-09",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "ignore",
+   "kind": "cmd",
+   "date": "2026-03-25",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "imagedump",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "imagelist",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "impulse",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "in_bind",
+   "kind": "cmd",
+   "date": "2018-07-07",
+   "engine": "QSS"
+  },
+  {
+   "name": "in_debugkeys",
+   "kind": "cvar",
+   "date": "2014-10-14",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "in_disablemacosxmouseaccel",
+   "kind": "cvar",
+   "date": "2012-01-07",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "in_menutextinput",
+   "kind": "cvar",
+   "date": "2026-09-04",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "in_mouseinfo",
+   "kind": "cmd",
+   "date": "2025-07-16",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "in_mousesources",
+   "kind": "cvar",
+   "date": "2026-09-15",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "in_unbind",
+   "kind": "cmd",
+   "date": "2018-07-07",
+   "engine": "QSS"
+  },
+  {
+   "name": "inc",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "ip",
+   "kind": "cmd",
+   "date": "2024-10-01",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "ipdump",
+   "kind": "cmd",
+   "date": "2021-10-13",
+   "engine": "QSS-M",
+   "version": "1.4.1"
+  },
+  {
+   "name": "ipmerge",
+   "kind": "cmd",
+   "date": "2021-10-13",
+   "engine": "QSS-M",
+   "version": "1.4.1"
+  },
+  {
+   "name": "ipnames",
+   "kind": "cmd",
+   "date": "2026-03-16",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "joy_always_active",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "joy_deadzone_look",
+   "kind": "cvar",
+   "date": "2023-03-05",
+   "engine": "QuakeSpasm",
+   "version": "1.6.5"
+  },
+  {
+   "name": "joy_deadzone_move",
+   "kind": "cvar",
+   "date": "2023-03-05",
+   "engine": "QuakeSpasm",
+   "version": "1.6.5"
+  },
+  {
+   "name": "joy_deadzone_trigger",
+   "kind": "cvar",
+   "date": "2016-03-01",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "joy_device",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "joy_enable",
+   "kind": "cvar",
+   "date": "2016-03-01",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "joy_exponent",
+   "kind": "cvar",
+   "date": "2016-03-01",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "joy_exponent_move",
+   "kind": "cvar",
+   "date": "2018-02-05",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "joy_flick",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "joy_flick_adjust_speed",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "joy_flick_deadzone",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "joy_flick_noise_thresh",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "joy_flick_recenter",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "joy_flick_time",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "joy_invert",
+   "kind": "cvar",
+   "date": "2016-03-01",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "joy_outer_threshold_look",
+   "kind": "cvar",
+   "date": "2023-03-05",
+   "engine": "QuakeSpasm",
+   "version": "1.6.5"
+  },
+  {
+   "name": "joy_outer_threshold_move",
+   "kind": "cvar",
+   "date": "2023-03-05",
+   "engine": "QuakeSpasm",
+   "version": "1.6.5"
+  },
+  {
+   "name": "joy_rumble",
+   "kind": "cvar",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "joy_rumble_triggers",
+   "kind": "cvar",
+   "date": "2026-07-13",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "joy_sensitivity_pitch",
+   "kind": "cvar",
+   "date": "2016-03-01",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "joy_sensitivity_yaw",
+   "kind": "cvar",
+   "date": "2016-03-01",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "joy_swapmovelook",
+   "kind": "cvar",
+   "date": "2016-03-01",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "joy_touchpad",
+   "kind": "cvar",
+   "date": "2026-07-13",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "jumpdemo",
+   "kind": "cmd",
+   "date": "2026-03-25",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "kick",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "kill",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "lastid",
+   "kind": "cmd",
+   "date": "2021-10-13",
+   "engine": "QSS-M",
+   "version": "1.4.1"
+  },
+  {
+   "name": "levelview",
+   "kind": "cmd",
+   "date": "2026-06-24",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "like",
+   "kind": "cmd",
+   "date": "2023-02-07",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "listen",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "load",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "loadas8bit",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "loadloc",
+   "kind": "cmd",
+   "date": "2024-09-18",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "lookspring",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "lookstrafe",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "ls",
+   "kind": "cmd",
+   "date": "2021-03-18",
+   "engine": "QSS"
+  },
+  {
+   "name": "m_forward",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "m_pitch",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "m_side",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "m_yaw",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "map",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "maplock_status",
+   "kind": "cmd",
+   "date": "2026-05-22",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "mapname",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "maps",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "mapshot",
+   "kind": "cmd",
+   "date": "2026-08-11",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "mapsize",
+   "kind": "cmd",
+   "date": "2026-03-29",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "markdemo",
+   "kind": "cmd",
+   "date": "2026-03-27",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "massacre",
+   "kind": "cmd",
+   "date": "2025-09-11",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "max_edicts",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "maxplayers",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "mcache",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "menu_audiobrowser",
+   "kind": "cmd",
+   "date": "2026-07-15",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_bookmarks",
+   "kind": "cmd",
+   "date": "2024-06-11",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "menu_cmd",
+   "kind": "cmd",
+   "date": "2020-07-02",
+   "engine": "QSS"
+  },
+  {
+   "name": "menu_colorpicker",
+   "kind": "cmd",
+   "date": "2025-12-03",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_config",
+   "kind": "cmd",
+   "date": "2025-06-08",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "menu_console",
+   "kind": "cmd",
+   "date": "2025-01-14",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "menu_controller",
+   "kind": "cmd",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_controller_test",
+   "kind": "cmd",
+   "date": "2026-04-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_credits",
+   "kind": "cmd",
+   "date": "2021-08-24",
+   "engine": "QSS"
+  },
+  {
+   "name": "menu_crosshair",
+   "kind": "cmd",
+   "date": "2025-01-14",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "menu_demooptions",
+   "kind": "cmd",
+   "date": "2026-03-27",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_demos",
+   "kind": "cmd",
+   "date": "2024-02-21",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "menu_demos_priority",
+   "kind": "cvar",
+   "date": "2026-11-28",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "menu_demos_sort",
+   "kind": "cvar",
+   "date": "2026-11-28",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "menu_discord",
+   "kind": "cmd",
+   "date": "2026-08-20",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_downloadmaps",
+   "kind": "cmd",
+   "date": "2026-05-15",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_downloadmods",
+   "kind": "cmd",
+   "date": "2026-06-19",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_game",
+   "kind": "cmd",
+   "date": "2025-01-14",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "menu_graphics",
+   "kind": "cmd",
+   "date": "2025-01-14",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "menu_history",
+   "kind": "cmd",
+   "date": "2024-07-30",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "menu_hud",
+   "kind": "cmd",
+   "date": "2025-01-14",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "menu_keys",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "menu_load",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "menu_main",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "menu_maps",
+   "kind": "cmd",
+   "date": "2024-02-29",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "menu_misc",
+   "kind": "cmd",
+   "date": "2025-01-14",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "menu_modelviewer",
+   "kind": "cmd",
+   "date": "2026-05-25",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_modmenu",
+   "kind": "cmd",
+   "date": "2026-07-09",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_mods",
+   "kind": "cmd",
+   "date": "2024-02-17",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "menu_mouse",
+   "kind": "cmd",
+   "date": "2025-01-14",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "menu_multiplayer",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "menu_namehistory",
+   "kind": "cmd",
+   "date": "2026-08-04",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_namemaker",
+   "kind": "cmd",
+   "date": "2024-07-30",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "menu_options",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "menu_pakloading",
+   "kind": "cmd",
+   "date": "2025-12-05",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_playerxray",
+   "kind": "cmd",
+   "date": "2026-08-09",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_presets",
+   "kind": "cmd",
+   "date": "2026-12-07",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "menu_quit",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "menu_restart",
+   "kind": "cmd",
+   "date": "2020-07-02",
+   "engine": "QSS"
+  },
+  {
+   "name": "menu_save",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "menu_saving",
+   "kind": "cmd",
+   "date": "2026-06-18",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_search",
+   "kind": "cmd",
+   "date": "2026-07-16",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_search_debug",
+   "kind": "cvar",
+   "date": "2026-07-16",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_search_enable",
+   "kind": "cvar",
+   "date": "2026-07-16",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_search_validate",
+   "kind": "cmd",
+   "date": "2026-07-16",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_servers_priority",
+   "kind": "cvar",
+   "date": "2026-11-28",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "menu_servers_sort",
+   "kind": "cvar",
+   "date": "2026-11-28",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "menu_setup",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "menu_shortcuts",
+   "kind": "cmd",
+   "date": "2026-06-12",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_singleplayer",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "menu_skill",
+   "kind": "cmd",
+   "date": "2025-01-14",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "menu_sky",
+   "kind": "cmd",
+   "date": "2026-08-09",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_skyboxviewer",
+   "kind": "cmd",
+   "date": "2026-08-09",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_skywind",
+   "kind": "cmd",
+   "date": "2026-08-09",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_slist",
+   "kind": "cmd",
+   "date": "2025-02-14",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "menu_sound",
+   "kind": "cmd",
+   "date": "2025-01-14",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "menu_startup",
+   "kind": "cmd",
+   "date": "2025-12-05",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_tooltips",
+   "kind": "cvar",
+   "date": "2026-12-02",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "menu_translate",
+   "kind": "cmd",
+   "date": "2026-10-12",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_version",
+   "kind": "cmd",
+   "date": "2026-03-29",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_video",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "menu_voip",
+   "kind": "cmd",
+   "date": "2026-04-13",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "menu_weaponwheel",
+   "kind": "cmd",
+   "date": "2026-05-18",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "messagemode",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "messagemode2",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "mod_ignorelmscale",
+   "kind": "cvar",
+   "date": "2017-12-15",
+   "engine": "QSS"
+  },
+  {
+   "name": "mod_lightgrid",
+   "kind": "cvar",
+   "date": "2023-11-04",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "mod_lightscale_broken",
+   "kind": "cvar",
+   "date": "2023-11-02",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "mod_retain_textures",
+   "kind": "cvar",
+   "date": "2026-10-03",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "mods",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "mods_validate",
+   "kind": "cmd",
+   "date": "2026-09-01",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "modvote",
+   "kind": "cmd",
+   "date": "2026-04-23",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "modvote_startmap",
+   "kind": "cmd",
+   "date": "2026-04-23",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "music",
+   "kind": "cmd",
+   "date": "2011-01-05",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "music_jump",
+   "kind": "cmd",
+   "date": "2021-02-04",
+   "engine": "QSS"
+  },
+  {
+   "name": "music_loop",
+   "kind": "cmd",
+   "date": "2011-01-05",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "music_pause",
+   "kind": "cmd",
+   "date": "2011-01-05",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "music_preview",
+   "kind": "cmd",
+   "date": "2026-07-15",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "music_resume",
+   "kind": "cmd",
+   "date": "2011-01-05",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "music_stop",
+   "kind": "cmd",
+   "date": "2011-01-05",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "mute",
+   "kind": "cmd",
+   "date": "2022-01-07",
+   "engine": "QSS-M",
+   "version": "1.4.1"
+  },
+  {
+   "name": "muteall",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "name",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "name",
+   "kind": "cvar",
+   "date": "2020-09-02",
+   "engine": "QSS"
+  },
+  {
+   "name": "namebk",
+   "kind": "cmd",
+   "date": "2022-03-21",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "namehistory",
+   "kind": "cmd",
+   "date": "2026-04-05",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "namemaker",
+   "kind": "cmd",
+   "date": "2023-01-10",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "net_connectattempts",
+   "kind": "cvar",
+   "date": "2024-12-17",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "net_connectsearch",
+   "kind": "cvar",
+   "date": "2026-04-21",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "net_connecttimeout",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "net_getdomainname",
+   "kind": "cvar",
+   "date": "2026-04-21",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "net_ice_show",
+   "kind": "cmd",
+   "date": "2025-06-22",
+   "engine": "QSS",
+   "version": "1.7.0"
+  },
+  {
+   "name": "net_master1",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "net_master2",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "net_master3",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "net_master4",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "net_master_ignore",
+   "kind": "cvar",
+   "date": "2026-04-03",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "net_masterextra1",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "net_masterextra2",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "net_masterextra3",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "net_messagetimeout",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "net_stats",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "netdrops",
+   "kind": "cmd",
+   "date": "2026-06-29",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "netfps_probe",
+   "kind": "cmd",
+   "date": "2026-06-17",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "netgraph",
+   "kind": "cmd",
+   "date": "2026-10-07",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "nextdl",
+   "kind": "cmd",
+   "date": "2026-06-04",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "noclip",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "noexit",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "nomonsters",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "nosound",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "notarget",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "open",
+   "kind": "cmd",
+   "date": "2022-02-28",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "password",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "path",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "pausable",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "pause",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "pext",
+   "kind": "cmd",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "ping",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "pings",
+   "kind": "cmd",
+   "date": "2026-06-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "play",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "play2",
+   "kind": "cmd",
+   "date": "2018-07-07",
+   "engine": "QSS"
+  },
+  {
+   "name": "playdemo",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "playvol",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "pm_airstep",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "pm_autobunny",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "pm_bunnyfriction",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "pm_bunnyspeedcap",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "pm_edgefriction",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "pm_flyfriction",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "pm_ktjump",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "pm_pground",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "pm_slidefix",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "pm_slidyslopes",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "pm_stepdown",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "pm_stepheight",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "pm_walljump",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "pm_watersinkspeed",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "pointfile",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "port",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "powcam",
+   "kind": "cmd",
+   "date": "2026-12-23",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "pq_lag",
+   "kind": "cvar",
+   "date": "2022-07-26",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "pr_checkextension",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "pr_dumpplatform",
+   "kind": "cmd",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "pr_engine",
+   "kind": "cvar",
+   "date": "2020-07-08",
+   "engine": "QSS"
+  },
+  {
+   "name": "precache",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "prespawn",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "printtxt",
+   "kind": "cmd",
+   "date": "2022-12-16",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "profile",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "quit",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "qwatch_aura",
+   "kind": "cvar",
+   "date": "2026-08-08",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "qwatch_pair",
+   "kind": "cmd",
+   "date": "2026-08-08",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "qwatch_port",
+   "kind": "cvar",
+   "date": "2026-08-08",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "qwatch_status",
+   "kind": "cmd",
+   "date": "2026-08-08",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "qwmaplist",
+   "kind": "cmd",
+   "date": "2026-05-15",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_aliasalphapixels",
+   "kind": "cvar",
+   "date": "2026-12-12",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "r_aliaslightcache",
+   "kind": "cvar",
+   "date": "2026-06-09",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_alphasort",
+   "kind": "cvar",
+   "date": "2026-01-09",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_ambient",
+   "kind": "cvar",
+   "date": "2025-09-29",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_beaminfo",
+   "kind": "cmd",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_bloodstains",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_bmodelcache",
+   "kind": "cvar",
+   "date": "2026-05-27",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_bouncysparks",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_brokenturbbias",
+   "kind": "cvar",
+   "date": "2023-03-18",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "r_clearcolor",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_coloredpowerupglow",
+   "kind": "cvar",
+   "date": "2022-12-21",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "r_decal_noperpendicular",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_drawcandle",
+   "kind": "cvar",
+   "date": "2026-07-12",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_drawentities",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_drawflame",
+   "kind": "cvar",
+   "date": "2023-08-12",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "r_drawflat",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_drawviewmodel",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_drawworld",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_dynamic",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_explosionlight",
+   "kind": "cvar",
+   "date": "2024-04-16",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "r_fastsky",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_fastskycolor",
+   "kind": "cvar",
+   "date": "2024-10-09",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "r_fastturb",
+   "kind": "cvar",
+   "date": "2023-03-28",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "r_fix_tjunctions",
+   "kind": "cvar",
+   "date": "2026-11-28",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "r_flatlightstyles",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_fogalpha",
+   "kind": "cvar",
+   "date": "2025-07-17",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_fullbright",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_globalsky",
+   "kind": "cvar",
+   "date": "2026-03-29",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_grass",
+   "kind": "cvar",
+   "date": "2026-05-01",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_grass_tex",
+   "kind": "cvar",
+   "date": "2026-05-01",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_lavaalpha",
+   "kind": "cvar",
+   "date": "2015-07-26",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "r_lerpmodels",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_lerpmove",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_lightflicker",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_lightmap",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_lightmap_extra4",
+   "kind": "cvar",
+   "date": "2026-07-31",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_lightmap_format",
+   "kind": "cvar",
+   "date": "2026-02-15",
+   "engine": "QSS",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_model_light_desat",
+   "kind": "cvar",
+   "date": "2025-09-11",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_models_light_desat_list",
+   "kind": "cvar",
+   "date": "2025-09-11",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_nolerp_list",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_nooutline_list",
+   "kind": "cvar",
+   "date": "2025-03-09",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "r_norefresh",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_noshadow_list",
+   "kind": "cvar",
+   "date": "2015-05-18",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "r_novis",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_oldskyleaf",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_outline",
+   "kind": "cvar",
+   "date": "2025-03-09",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "r_outline_minpixels",
+   "kind": "cvar",
+   "date": "2026-06-16",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_part_beams",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_part_contentswitch",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_part_cullbehind",
+   "kind": "cvar",
+   "date": "2026-05-27",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_part_density",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_part_mapdecals",
+   "kind": "cvar",
+   "date": "2026-05-25",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_part_mapemitters",
+   "kind": "cvar",
+   "date": "2026-11-14",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "r_part_maxdecals",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_part_maxparticles",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_part_rain",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_part_rain_prewarm",
+   "kind": "cvar",
+   "date": "2026-09-24",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_part_rain_quantity",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_part_sparks",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_part_sparks_textured",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_part_sparks_trifan",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_part_vbo",
+   "kind": "cvar",
+   "date": "2026-05-27",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_particle_tracelimit",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_particledesc",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_particles",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_partinfo",
+   "kind": "cmd",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_partredirect",
+   "kind": "cmd",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_player_xray",
+   "kind": "cvar",
+   "date": "2026-03-03",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_pos",
+   "kind": "cvar",
+   "date": "2015-09-12",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "r_poweruplightflicker",
+   "kind": "cvar",
+   "date": "2026-08-11",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_quadparticles",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_replacemodels",
+   "kind": "cvar",
+   "date": "2021-09-06",
+   "engine": "QSS"
+  },
+  {
+   "name": "r_rocketlight",
+   "kind": "cvar",
+   "date": "2024-04-16",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "r_scale",
+   "kind": "cvar",
+   "date": "2017-05-26",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "r_scenecache",
+   "kind": "cvar",
+   "date": "2024-03-01",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "r_shadows",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_shadows_bmodels",
+   "kind": "cvar",
+   "date": "2024-12-18",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "r_shadows_buffered",
+   "kind": "cvar",
+   "date": "2026-08-05",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_shadows_groundcheck",
+   "kind": "cvar",
+   "date": "2024-09-18",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "r_showbboxes",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_showbboxes_filter",
+   "kind": "cmd",
+   "date": "2024-01-30",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "r_showfields",
+   "kind": "cvar",
+   "date": "2026-03-29",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_showhull",
+   "kind": "cvar",
+   "date": "2026-07-23",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_showlocs",
+   "kind": "cvar",
+   "date": "2024-09-18",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "r_showlocs_y",
+   "kind": "cvar",
+   "date": "2024-10-23",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "r_showtris",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_sky_quality",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_skyalpha",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_skyfog",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_skyspeed",
+   "kind": "cvar",
+   "date": "2024-12-06",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "r_skywind",
+   "kind": "cvar",
+   "date": "2026-02-05",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_slimealpha",
+   "kind": "cvar",
+   "date": "2015-07-26",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "r_softemu",
+   "kind": "cvar",
+   "date": "2026-05-27",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_softemu_lightmap_banding",
+   "kind": "cvar",
+   "date": "2026-11-18",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "r_speeds",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_stereo",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_stereodepth",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_telealpha",
+   "kind": "cvar",
+   "date": "2015-07-26",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "r_telestyle",
+   "kind": "cvar",
+   "date": "2026-09-12",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_telestyle_detail",
+   "kind": "cvar",
+   "date": "2026-09-22",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_textureless_dither",
+   "kind": "cvar",
+   "date": "2026-07-31",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "r_viewmodel_quake",
+   "kind": "cvar",
+   "date": "2017-08-19",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "r_wateralpha",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "r_waterwarp",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "randmap",
+   "kind": "cmd",
+   "date": "2017-06-23",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "random",
+   "kind": "cmd",
+   "date": "2023-08-06",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "rcon",
+   "kind": "cmd",
+   "date": "2021-08-31",
+   "engine": "QSS"
+  },
+  {
+   "name": "rcon_address",
+   "kind": "cvar",
+   "date": "2026-11-05",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "rcon_password",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "reconnect",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "record",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "registered",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "removeloc",
+   "kind": "cmd",
+   "date": "2024-09-18",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "reset",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "resetall",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "resetcfg",
+   "kind": "cmd",
+   "date": "2012-01-17",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "restart",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "resurrect",
+   "kind": "cmd",
+   "date": "2025-09-11",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "rotatemodel",
+   "kind": "cmd",
+   "date": "2025-12-06",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "s",
+   "kind": "cmd",
+   "date": "2022-08-12",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "samelevel",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "save",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "saved1",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "saved2",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "saved3",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "saved4",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "savedgamecfg",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "saveloc",
+   "kind": "cmd",
+   "date": "2024-09-18",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "say",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "say_rand0",
+   "kind": "cmd",
+   "date": "2022-11-11",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "say_rand1",
+   "kind": "cmd",
+   "date": "2022-11-11",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "say_rand2",
+   "kind": "cmd",
+   "date": "2022-11-11",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "say_rand3",
+   "kind": "cmd",
+   "date": "2022-11-11",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "say_rand4",
+   "kind": "cmd",
+   "date": "2022-11-11",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "say_rand5",
+   "kind": "cmd",
+   "date": "2022-11-11",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "say_rand6",
+   "kind": "cmd",
+   "date": "2022-11-11",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "say_rand7",
+   "kind": "cmd",
+   "date": "2022-11-11",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "say_rand8",
+   "kind": "cmd",
+   "date": "2022-11-11",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "say_rand9",
+   "kind": "cmd",
+   "date": "2022-11-11",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "say_team",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scr_autoid",
+   "kind": "cvar",
+   "date": "2024-10-23",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_autoscale",
+   "kind": "cmd",
+   "date": "2026-04-17",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "scr_centerprintbg",
+   "kind": "cvar",
+   "date": "2024-10-09",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_centertime",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scr_clock",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scr_conalpha",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scr_conback",
+   "kind": "cvar",
+   "date": "2025-07-17",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "scr_concolor",
+   "kind": "cvar",
+   "date": "2024-09-24",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_conscale",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scr_consize",
+   "kind": "cvar",
+   "date": "2022-01-31",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "scr_conspeed",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scr_conwidth",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scr_crosshair_x",
+   "kind": "cvar",
+   "date": "2025-05-22",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_crosshair_y",
+   "kind": "cvar",
+   "date": "2025-05-22",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_crosshairalpha",
+   "kind": "cvar",
+   "date": "2023-08-04",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_crosshaircolor",
+   "kind": "cvar",
+   "date": "2021-11-20",
+   "engine": "QSS-M",
+   "version": "1.4.1"
+  },
+  {
+   "name": "scr_crosshaircshift",
+   "kind": "cvar",
+   "date": "2023-08-04",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_crosshairoutline",
+   "kind": "cvar",
+   "date": "2024-07-20",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_crosshairscale",
+   "kind": "cvar",
+   "date": "2011-09-21",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "scr_customcursor",
+   "kind": "cvar",
+   "date": "2026-02-05",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "scr_damagenumbers",
+   "kind": "cvar",
+   "date": "2026-12-10",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "scr_damagenumbers_scale",
+   "kind": "cvar",
+   "date": "2026-12-10",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "scr_demobar_timeout",
+   "kind": "cvar",
+   "date": "2024-04-06",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_fade",
+   "kind": "cvar",
+   "date": "2026-06-30",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "scr_hints",
+   "kind": "cvar",
+   "date": "2023-03-28",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_match_hud",
+   "kind": "cvar",
+   "date": "2021-10-13",
+   "engine": "QSS-M",
+   "version": "1.4.1"
+  },
+  {
+   "name": "scr_matchclock",
+   "kind": "cvar",
+   "date": "2022-02-11",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "scr_matchclock_countup",
+   "kind": "cvar",
+   "date": "2026-08-07",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "scr_matchclock_x",
+   "kind": "cvar",
+   "date": "2022-02-11",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "scr_matchclock_y",
+   "kind": "cvar",
+   "date": "2022-02-11",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "scr_matchclockscale",
+   "kind": "cvar",
+   "date": "2022-02-11",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "scr_menubgstyle",
+   "kind": "cvar",
+   "date": "2026-11-24",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "scr_menuscale",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scr_movekeys",
+   "kind": "cvar",
+   "date": "2024-09-19",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_movekeys_scale",
+   "kind": "cvar",
+   "date": "2026-11-27",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "scr_movekeys_x",
+   "kind": "cvar",
+   "date": "2026-11-27",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "scr_movekeys_y",
+   "kind": "cvar",
+   "date": "2026-11-27",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "scr_obscenterprint",
+   "kind": "cvar",
+   "date": "2022-08-23",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "scr_obsitems",
+   "kind": "cvar",
+   "date": "2025-05-22",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_ofsx",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scr_ofsy",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scr_ofsz",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scr_ping",
+   "kind": "cvar",
+   "date": "2021-10-11",
+   "engine": "QSS-M",
+   "version": "1.4.1"
+  },
+  {
+   "name": "scr_powcam",
+   "kind": "cvar",
+   "date": "2026-12-23",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "scr_powcam_intro",
+   "kind": "cvar",
+   "date": "2026-12-23",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "scr_powcam_outro",
+   "kind": "cvar",
+   "date": "2026-12-23",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "scr_powcam_size",
+   "kind": "cvar",
+   "date": "2026-12-23",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "scr_printspeed",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scr_sbar",
+   "kind": "cvar",
+   "date": "2022-02-15",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "scr_sbaralpha",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scr_sbaralphaqwammo",
+   "kind": "cvar",
+   "date": "2022-08-10",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "scr_sbarfacecolor",
+   "kind": "cvar",
+   "date": "2024-04-11",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_sbarscale",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scr_sbarshowqeammo",
+   "kind": "cvar",
+   "date": "2023-07-19",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_scopealpha",
+   "kind": "cvar",
+   "date": "2025-05-05",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_scopefadespeed",
+   "kind": "cvar",
+   "date": "2025-05-05",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_scoperadius",
+   "kind": "cvar",
+   "date": "2025-05-05",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_scoreboard_teamsort",
+   "kind": "cvar",
+   "date": "2025-05-22",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_showfps",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scr_showgrenadecounter",
+   "kind": "cvar",
+   "date": "2025-12-03",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "scr_shownet",
+   "kind": "cvar",
+   "date": "2022-06-16",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "scr_showscores",
+   "kind": "cvar",
+   "date": "2022-04-04",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "scr_showspeed",
+   "kind": "cvar",
+   "date": "2021-10-17",
+   "engine": "QSS-M",
+   "version": "1.4.1"
+  },
+  {
+   "name": "scr_showspeed_y",
+   "kind": "cvar",
+   "date": "2024-01-09",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "scr_showtitle",
+   "kind": "cvar",
+   "date": "2026-09-16",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "scr_usekfont",
+   "kind": "cvar",
+   "date": "2022-04-21",
+   "engine": "QuakeSpasm",
+   "version": "1.5.5"
+  },
+  {
+   "name": "scratch1",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scratch2",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scratch3",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "scratch4",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "screenshot",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "sensitivity",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "serverhostnames",
+   "kind": "cmd",
+   "date": "2026-07-12",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "serverinfo",
+   "kind": "cmd",
+   "date": "2020-09-02",
+   "engine": "QSS"
+  },
+  {
+   "name": "serverprofile",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "set",
+   "kind": "cmd",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "seta",
+   "kind": "cmd",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "setfl",
+   "kind": "cmd",
+   "date": "2025-06-22",
+   "engine": "QSS",
+   "version": "1.7.0"
+  },
+  {
+   "name": "setinfo",
+   "kind": "cmd",
+   "date": "2020-09-02",
+   "engine": "QSS"
+  },
+  {
+   "name": "setpos",
+   "kind": "cmd",
+   "date": "2016-06-07",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "sfx_preview",
+   "kind": "cmd",
+   "date": "2026-07-15",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "showflags",
+   "kind": "cvar",
+   "date": "2026-05-21",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "showpause",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "showturtle",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "sizedown",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "sizeup",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "skill",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "sky",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "skyroom",
+   "kind": "cmd",
+   "date": "2019-11-02",
+   "engine": "QSS"
+  },
+  {
+   "name": "skywind",
+   "kind": "cmd",
+   "date": "2026-02-05",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "skywind_load",
+   "kind": "cmd",
+   "date": "2026-02-05",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "skywind_lookdir",
+   "kind": "cmd",
+   "date": "2026-02-05",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "skywind_rotate",
+   "kind": "cmd",
+   "date": "2026-02-05",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "skywind_save",
+   "kind": "cmd",
+   "date": "2026-02-05",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "slist",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "snd_filterquality",
+   "kind": "cvar",
+   "date": "2014-08-05",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "snd_mixspeed",
+   "kind": "cvar",
+   "date": "2014-08-05",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "snd_mute",
+   "kind": "cmd",
+   "date": "2026-11-27",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "snd_noextraupdate",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "snd_restart",
+   "kind": "cmd",
+   "date": "2021-10-14",
+   "engine": "QSS",
+   "version": "1.4.1"
+  },
+  {
+   "name": "snd_show",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "snd_surround",
+   "kind": "cvar",
+   "date": "2026-06-02",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "snd_unmute",
+   "kind": "cmd",
+   "date": "2026-11-27",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "snd_waterfx",
+   "kind": "cvar",
+   "date": "2022-12-05",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "sndspeed",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "soundinfo",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "soundlist",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "spawn",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "st",
+   "kind": "cmd",
+   "date": "2022-08-12",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "startdemos",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "startup",
+   "kind": "cmd",
+   "date": "2025-02-14",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "status",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "stop",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "stopdemo",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "stopdownload",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "stopsound",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "stuffcmds",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "sv_accelerate",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "sv_adminnick",
+   "kind": "cvar",
+   "date": "2023-02-28",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "sv_aim",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "sv_airaccelerate",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "sv_altnoclip",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "sv_antilag",
+   "kind": "cvar",
+   "date": "2026-08-30",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "sv_antilag_frac",
+   "kind": "cvar",
+   "date": "2026-08-30",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "sv_antilag_maxrewind",
+   "kind": "cvar",
+   "date": "2026-08-30",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "sv_autoload",
+   "kind": "cvar",
+   "date": "2024-10-09",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "sv_autosave",
+   "kind": "cvar",
+   "date": "2026-06-18",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "sv_autosave_interval",
+   "kind": "cvar",
+   "date": "2026-06-18",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "sv_cheats",
+   "kind": "cvar",
+   "date": "2022-08-28",
+   "engine": "QuakeSpasm",
+   "version": "1.6.5"
+  },
+  {
+   "name": "sv_defaultmap",
+   "kind": "cvar",
+   "date": "2023-06-23",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "sv_downloadrate",
+   "kind": "cvar",
+   "date": "2026-09-11",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "sv_external_vis_players",
+   "kind": "cvar",
+   "date": "2026-12-04",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "sv_freezenonclients",
+   "kind": "cvar",
+   "date": "2011-06-10",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "sv_friction",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "sv_fte_createareanode",
+   "kind": "cvar",
+   "date": "2026-12-04",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "sv_fullpitch",
+   "kind": "cvar",
+   "date": "2025-01-17",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "sv_gameplayfix_bouncedownslopes",
+   "kind": "cvar",
+   "date": "2021-11-08",
+   "engine": "QSS",
+   "version": "1.4.1"
+  },
+  {
+   "name": "sv_gameplayfix_elevators",
+   "kind": "cvar",
+   "date": "2026-06-19",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "sv_gameplayfix_fishcount",
+   "kind": "cvar",
+   "date": "2026-05-04",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "sv_gameplayfix_sameframeedicts",
+   "kind": "cvar",
+   "date": "2026-12-03",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "sv_gameplayfix_setmodelrealbox",
+   "kind": "cvar",
+   "date": "2018-05-01",
+   "engine": "QSS"
+  },
+  {
+   "name": "sv_gameplayfix_spawnbeforethinks",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "sv_gravity",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "sv_idealpitchscale",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "sv_map_rotation",
+   "kind": "cvar",
+   "date": "2023-03-02",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "sv_mapcrc",
+   "kind": "cvar",
+   "date": "2025-09-11",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "sv_maxspeed",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "sv_maxvelocity",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "sv_minping",
+   "kind": "cvar",
+   "date": "2026-11-26",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "sv_modvote",
+   "kind": "cvar",
+   "date": "2026-04-23",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "sv_nopunchangle",
+   "kind": "cvar",
+   "date": "2026-04-17",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "sv_nostep",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "sv_nqplayerphysics",
+   "kind": "cvar",
+   "date": "2023-07-25",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "sv_observer_vis",
+   "kind": "cvar",
+   "date": "2026-12-04",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "sv_protocol",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "sv_public",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "sv_pushcache",
+   "kind": "cvar",
+   "date": "2026-09-10",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "sv_reportheartbeats",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "sv_settimer",
+   "kind": "cmd",
+   "date": "2025-09-11",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "sv_smoothplatformlerps",
+   "kind": "cvar",
+   "date": "2026-12-04",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "sv_sound_land",
+   "kind": "cvar",
+   "date": "2020-01-12",
+   "engine": "QSS"
+  },
+  {
+   "name": "sv_sound_watersplash",
+   "kind": "cvar",
+   "date": "2020-01-12",
+   "engine": "QSS"
+  },
+  {
+   "name": "sv_spectatormaxspeed",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "sv_startdownload",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "sv_stopspeed",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "sv_voip",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "sv_voip_echo",
+   "kind": "cvar",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "sv_wateraccelerate",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "sv_waterfriction",
+   "kind": "cvar",
+   "date": "2023-07-22",
+   "engine": "QSS",
+   "version": "1.6.5"
+  },
+  {
+   "name": "svnextmap",
+   "kind": "cmd",
+   "date": "2023-03-02",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "sys_dedmouse_capture",
+   "kind": "cvar",
+   "date": "2026-03-25",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "sys_throttle",
+   "kind": "cvar",
+   "date": "2011-02-27",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "sys_ticrate",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "teamplay",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "tell",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "temp1",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "test",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "test2",
+   "kind": "cmd",
+   "date": "2010-06-21",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "tex_parallel",
+   "kind": "cvar",
+   "date": "2026-07-20",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "tex_verify",
+   "kind": "cvar",
+   "date": "2026-07-20",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "tex_workers",
+   "kind": "cvar",
+   "date": "2026-07-20",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "timedemo",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "timelimit",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "timerefresh",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "toggle",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "toggleconsole",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "togglemenu",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "togglezoom",
+   "kind": "cmd",
+   "date": "2022-09-03",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "tool_texturepointer",
+   "kind": "cmd",
+   "date": "2024-01-09",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "topcolor",
+   "kind": "cvar",
+   "date": "2016-10-26",
+   "engine": "QSS"
+  },
+  {
+   "name": "trace_any",
+   "kind": "cvar",
+   "date": "2022-12-14",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "trace_any_contains",
+   "kind": "cvar",
+   "date": "2022-12-14",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "tracepos",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "translate",
+   "kind": "cmd",
+   "date": "2026-10-12",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "ui_live_preview",
+   "kind": "cvar",
+   "date": "2026-05-20",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "unalias",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "unaliasall",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "unbind",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "unbindall",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "unignore",
+   "kind": "cmd",
+   "date": "2026-03-25",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "unmuteall",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "unpak",
+   "kind": "cmd",
+   "date": "2024-12-17",
+   "engine": "QSS-M",
+   "version": "1.6.5"
+  },
+  {
+   "name": "update",
+   "kind": "cmd",
+   "date": "2026-06-23",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "user",
+   "kind": "cmd",
+   "date": "2020-09-02",
+   "engine": "QSS"
+  },
+  {
+   "name": "v_centermove",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "v_centerspeed",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "v_cshift",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "v_gunkick",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "v_idlescale",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "v_ipitch_cycle",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "v_ipitch_level",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "v_iroll_cycle",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "v_iroll_level",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "v_iyaw_cycle",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "v_iyaw_level",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "v_kickpitch",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "v_kickroll",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "v_kicktime",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "v_viewheight",
+   "kind": "cvar",
+   "date": "2026-05-05",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "version",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "vid_apply",
+   "kind": "cmd",
+   "date": "2026-11-26",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "vid_borderless",
+   "kind": "cvar",
+   "date": "2016-02-26",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "vid_bpp",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "vid_describecurrentmode",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "vid_describemodes",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "vid_desktopfullscreen",
+   "kind": "cvar",
+   "date": "2015-02-07",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "vid_fsaa",
+   "kind": "cvar",
+   "date": "2014-08-12",
+   "engine": "QuakeSpasm"
+  },
+  {
+   "name": "vid_fullscreen",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "vid_fxaa",
+   "kind": "cvar",
+   "date": "2025-07-18",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "vid_height",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "vid_refreshrate",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "vid_restart",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "vid_saveresize",
+   "kind": "cvar",
+   "date": "2026-04-17",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "vid_test",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "vid_unlock",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "vid_vsync",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "vid_width",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "viewframe",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "viewmodel",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "viewnext",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "viewpos",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "viewprev",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "viewsize",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "vignore",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "voicetarg",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "voip",
+   "kind": "cmd",
+   "date": "2017-09-17",
+   "engine": "QSS"
+  },
+  {
+   "name": "volume",
+   "kind": "cvar",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "w_switch",
+   "kind": "cvar",
+   "date": "2022-09-06",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "wait",
+   "kind": "cmd",
+   "engine": "Quake/FitzQuake"
+  },
+  {
+   "name": "waterfog",
+   "kind": "cmd",
+   "date": "2026-05-12",
+   "engine": "QSS-M",
+   "version": "1.7.0"
+  },
+  {
+   "name": "whatsnew",
+   "kind": "cmd",
+   "date": "2027-01-01",
+   "engine": "QSS-M",
+   "version": "unreleased"
+  },
+  {
+   "name": "which",
+   "kind": "cmd",
+   "date": "2021-03-18",
+   "engine": "QSS"
+  },
+  {
+   "name": "writeconfig",
+   "kind": "cmd",
+   "date": "2022-12-29",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "zoom_fov",
+   "kind": "cvar",
+   "date": "2022-09-03",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  },
+  {
+   "name": "zoom_speed",
+   "kind": "cvar",
+   "date": "2022-09-03",
+   "engine": "QSS-M",
+   "version": "1.5.5"
+  }
+ ]
+}

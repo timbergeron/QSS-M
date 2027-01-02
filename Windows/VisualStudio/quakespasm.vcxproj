@@ -286,6 +286,7 @@
     <ClCompile Include="..\..\Quake\netgraph.c" />
     <ClCompile Include="..\..\Quake\framecapture.c" />
     <ClCompile Include="..\..\Quake\descriptions.c" />
+    <ClCompile Include="..\..\Quake\cvarhistory.c" />
     <ClCompile Include="..\..\Quake\net_hostname_cache.c" />
     <ClCompile Include="..\..\Quake\net_loop.c" />
     <ClCompile Include="..\..\Quake\net_main.c" />
@@ -378,6 +379,7 @@
     <ClInclude Include="..\..\Quake\netgraph.h" />
     <ClInclude Include="..\..\Quake\framecapture.h" />
     <ClInclude Include="..\..\Quake\descriptions.h" />
+    <ClInclude Include="..\..\Quake\cvarhistory.h" />
     <ClInclude Include="..\..\Quake\net_loop.h" />
     <ClInclude Include="..\..\Quake\net_sys.h" />
     <ClInclude Include="..\..\Quake\net_wins.h" />

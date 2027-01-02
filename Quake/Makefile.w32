@@ -203,6 +203,7 @@ OBJS := strlcat.o \
 	netgraph.o \
 	framecapture.o \
 	descriptions.o \
+	cvarhistory.o \
 	net_loop.o \
 	net_main.o \
 	chase.o \

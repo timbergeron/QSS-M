@@ -195,6 +195,8 @@ static void Desc_Describe_f (void)
 {
 	const char *name = Cmd_Argv (1);
 	const desc_t *d;
+	const cvarhist_t *hist = NULL;
+	char histline[160];
 
 	if (Cmd_Argc () != 2)
 	{
@@ -202,7 +204,14 @@ static void Desc_Describe_f (void)
 		return;
 	}
 	d = Desc_Find (name);
-	if (!d)
+	if (Cvar_FindVar (name))
+		hist = CvarHist_Find (name, CVARHIST_CVAR);
+	else if (Cmd_Exists (name) && !Cmd_IsReservedName (name))
+		hist = CvarHist_Find (name, CVARHIST_CMD);
+	if (!hist)
+		hist = CvarHist_Find (name, CVARHIST_ANY);
+
+	if (!d && !hist)
 	{
 		if (!desc_count)
 			Con_Printf ("descriptions are unavailable (%s missing from qssm.pak)\n", DESC_PATH);
@@ -211,8 +220,18 @@ static void Desc_Describe_f (void)
 		return;
 	}
 	Con_Printf ("\n");
-	Con_Printf ("\2%s\n", d->name);	// leading \2 prints the name in colored text
-	Con_Printf ("%s\n\n", d->longdesc);
+	Con_Printf ("\2%s\n", d ? d->name : hist->name);	// leading \2 prints the name in colored text
+	if (d)
+		Con_Printf ("%s\n", d->longdesc);
+	else
+		Con_Printf ("(no description available yet)\n");
+	if (hist)
+	{
+		CvarHist_FormatDescribeLine (hist, histline, sizeof (histline));
+		if (histline[0])
+			Con_Printf ("%s\n", histline);
+	}
+	Con_Printf ("\n");
 }
 
 static void Desc_Describe_Completion_f (const char *partial)

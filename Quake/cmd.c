@@ -985,41 +985,245 @@ qboolean Cmd_IsReservedName (const char* name)
 Cmd_List_f -- johnfitz
 ============
 */
+typedef struct
+{
+	cmd_function_t		*cmd;
+	const cvarhist_t	*hist;
+} cmdlist_row_t;
+
+static int Cmd_ListRowCompareDesc (const void *pa, const void *pb)
+{
+	const cmdlist_row_t *a = (const cmdlist_row_t *)pa;
+	const cmdlist_row_t *b = (const cmdlist_row_t *)pb;
+	return CvarHist_CompareDateDesc (a->hist, a->cmd->name, b->hist, b->cmd->name);
+}
+
+static qboolean Cmd_ParsePositiveInt (const char *s, int *out)
+{
+	const char *p;
+	int val = 0;
+
+	if (!s || !*s)
+		return false;
+	for (p = s; *p; p++)
+	{
+		if (*p < '0' || *p > '9')
+			return false;
+		if (val > 100000)
+			return false;
+		val = val * 10 + (*p - '0');
+	}
+	if (val <= 0)
+		return false;
+	*out = val;
+	return true;
+}
+
 void Cmd_List_f (void)
 {
 	cmd_function_t	*cmd;
-	const char	*partial;
-	int		len, count;
+	const char	*partial = NULL;
+	const char	*engine_filter = NULL;
+	const char	*date_filter = NULL;
+	const char	*since_version = NULL;
+	int		i, len = 0, count = 0, shown = 0, limit = 0;
+	qboolean	wildcard = false, sort_latest = false, show_history = false;
 
-	if (Cmd_Argc() > 1)
+	for (i = 1; i < Cmd_Argc(); i++)
 	{
-		partial = Cmd_Argv (1);
-		len = Q_strlen(partial);
+		const char *arg = Cmd_Argv(i);
+		const char *c;
+
+		if (*arg == '-' && arg[1])
+		{
+			/* Keep "-forward", "-back", etc. usable as command prefixes if not a flag. */
+			qboolean is_option = true;
+			for (c = arg + 1; *c; c++)
+			{
+				if (*c != 'l' && *c != 'n' && *c != 'e' && *c != 'h')
+				{
+					is_option = false;
+					break;
+				}
+			}
+			if (is_option)
+			{
+				for (c = arg + 1; *c; c++)
+				{
+					switch (*c)
+					{
+					case 'l': sort_latest = show_history = true; break;
+					case 'n':
+						if (++i >= Cmd_Argc() || !Cmd_ParsePositiveInt (Cmd_Argv(i), &limit))
+						{
+							Con_SafePrintf ("cmdlist: -n requires a positive number\n");
+							return;
+						}
+						break;
+					case 'e':
+						if (++i >= Cmd_Argc() || !CvarHist_IsValidEngineFilter (Cmd_Argv(i)))
+						{
+							Con_SafePrintf ("cmdlist: -e requires an engine (qssm, qss, qs, fitz, quake)\n");
+							return;
+						}
+						engine_filter = Cmd_Argv(i);
+						show_history = true;
+						break;
+					case 'h':
+						Con_SafePrintf ("cmdlist [-l] [-n count] [-e engine] [year|version] [prefix or wildcard]\n"
+							"  -l: sort by date added (newest first)\n"
+							"  -n count: show at most count commands\n"
+							"  -e engine: filter by engine (qssm, qss, qs, fitz, quake)\n"
+							"  year|version: filter by year (2026) or added since release (1.7.0)\n");
+						return;
+					}
+				}
+				continue;
+			}
+		}
+
+		if (!since_version && CvarHist_IsVersionToken (arg))
+		{
+			since_version = (arg[0] == 'v' || arg[0] == 'V') ? (arg + 1) : arg;
+			sort_latest = show_history = true;
+		}
+		else if (!date_filter && CvarHist_IsYearToken (arg))
+		{
+			date_filter = arg;
+			sort_latest = show_history = true;
+		}
+		else if (!partial && *arg)
+		{
+			partial = arg;
+			len = Q_strlen(partial);
+			wildcard = strchr(partial, '*') || strchr(partial, '?');
+		}
+	}
+
+	if (show_history && !CvarHist_Available ())
+	{
+		Con_SafePrintf ("cmdlist: history is unavailable (misc/history.json missing from qssm.pak)\n");
+		return;
+	}
+
+	if (sort_latest)
+	{
+		int total_cmds = 0;
+		cmdlist_row_t *rows;
+
+		for (cmd = cmd_functions; cmd; cmd = cmd->next)
+			total_cmds++;
+		rows = total_cmds ? (cmdlist_row_t *)malloc ((size_t)total_cmds * sizeof (*rows)) : NULL;
+		if (total_cmds && !rows)
+		{
+			Con_SafePrintf ("cmdlist: out of memory\n");
+			return;
+		}
+
+		for (cmd = cmd_functions; cmd; cmd = cmd->next)
+		{
+			const cvarhist_t *hist;
+
+			if (cmd->srctype == src_server)
+				continue;
+			if (Cmd_IsReservedName(cmd->name))
+				continue;
+			if (partial && (wildcard ? !wildcmp(partial, cmd->name) : Q_strncmp(partial, cmd->name, len)))
+				continue;
+
+			hist = CvarHist_Find (cmd->name, CVARHIST_CMD);
+			if (engine_filter && (!hist || !CvarHist_MatchEngine (hist->engine, engine_filter)))
+				continue;
+			if (date_filter && !CvarHist_MatchDate (hist, date_filter))
+				continue;
+			if (since_version && !CvarHist_AddedSinceVersion (hist, since_version))
+				continue;
+
+			rows[count].cmd = cmd;
+			rows[count].hist = hist;
+			count++;
+		}
+
+		if (count > 1)
+			qsort (rows, (size_t)count, sizeof (*rows), Cmd_ListRowCompareDesc);
+
+		if (count > 0)
+		{
+			Con_SafePrintf ("%-15s  %-10s  %s\n", "First seen", "Engine", "Command");
+			Con_SafePrintf ("-------------------------------------------------------\n");
+		}
+		for (i = 0; i < count; i++)
+		{
+			if (limit > 0 && shown >= limit)
+				break;
+			Con_SafePrintf ("%-15s  %-10s  %s\n",
+				CvarHist_DateDisplay (rows[i].hist),
+				CvarHist_EngineShort (rows[i].hist ? rows[i].hist->engine : NULL),
+				rows[i].cmd->name);
+			shown++;
+		}
+		free (rows);
 	}
 	else
 	{
-		partial = NULL;
-		len = 0;
+		for (cmd = cmd_functions; cmd; cmd = cmd->next)
+		{
+			const cvarhist_t *hist = NULL;
+
+			if (cmd->srctype == src_server)
+				continue;
+			if (Cmd_IsReservedName(cmd->name))
+				continue;
+			if (partial && (wildcard ? !wildcmp(partial, cmd->name) : Q_strncmp(partial, cmd->name, len)))
+				continue;
+
+			if (show_history)
+			{
+				hist = CvarHist_Find (cmd->name, CVARHIST_CMD);
+				if (engine_filter && (!hist || !CvarHist_MatchEngine (hist->engine, engine_filter)))
+					continue;
+				if (date_filter && !CvarHist_MatchDate (hist, date_filter))
+					continue;
+				if (since_version && !CvarHist_AddedSinceVersion (hist, since_version))
+					continue;
+			}
+
+			count++;
+			if (limit > 0 && shown >= limit)
+				continue;
+
+			if (show_history)
+			{
+				if (shown == 0)
+				{
+					Con_SafePrintf ("%-15s  %-10s  %s\n", "First seen", "Engine", "Command");
+					Con_SafePrintf ("-------------------------------------------------------\n");
+				}
+				Con_SafePrintf ("%-15s  %-10s  %s\n",
+					CvarHist_DateDisplay (hist),
+					CvarHist_EngineShort (hist ? hist->engine : NULL),
+					cmd->name);
+			}
+			else
+			{
+				Con_SafePrintf ("   %s\n", cmd->name);
+			}
+			shown++;
+		}
 	}
 
-	count=0;
-	for (cmd = cmd_functions; cmd; cmd = cmd->next)
-	{
-		if (cmd->srctype == src_server)
-			continue;
-		if (Cmd_IsReservedName(cmd->name))
-			continue;
-		if (partial && Q_strncmp(partial, cmd->name, len))
-			continue;
-		Con_SafePrintf("   %s\n", cmd->name);
-		count++;
-	}
-
-	Con_SafePrintf ("%i commands", count);
+	if (limit > 0 && shown < count)
+		Con_SafePrintf ("showing %i of %i commands", shown, count);
+	else
+		Con_SafePrintf ("%i commands", count);
+	if (since_version)
+		Con_SafePrintf (" since %s", since_version);
+	if (date_filter)
+		Con_SafePrintf (" from %s", date_filter);
+	if (engine_filter)
+		Con_SafePrintf (" (%s)", engine_filter);
 	if (partial)
-	{
-		Con_SafePrintf (" beginning with \"%s\"", partial);
-	}
+		Con_SafePrintf (wildcard ? " matching \"%s\"" : " beginning with \"%s\"", partial);
 	Con_SafePrintf ("\n");
 }
 
